@@ -1547,4 +1547,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已导入「{}」到「{}」", "“{}”, “{}” içine aktarıldı"),
     ("本文标题", "Bu belgedeki başlıklar"),
     ("找不到这个标题", "Başlık bulunamadı"),
+    ("区分大小写", "Büyük/küçük harf duyarlı"),
+    ("全词匹配", "Tam sözcük"),
+    ("只搜标题", "Yalnızca başlıklar"),
 ];
