@@ -1545,4 +1545,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已有的指南和文档保持原样", "Vos guides et documents existants restent tels quels"),
     ("未能导入开始指南", "Impossible d’importer le guide"),
     ("已导入「{}」到「{}」", "« {} » importé dans « {} »"),
+    ("本文标题", "Titres de ce document"),
+    ("找不到这个标题", "Titre introuvable"),
 ];

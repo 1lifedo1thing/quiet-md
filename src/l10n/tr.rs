@@ -1545,4 +1545,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已有的指南和文档保持原样", "Mevcut rehberleriniz ve belgeleriniz olduğu gibi kalır"),
     ("未能导入开始指南", "Rehber içe aktarılamadı"),
     ("已导入「{}」到「{}」", "“{}”, “{}” içine aktarıldı"),
+    ("本文标题", "Bu belgedeki başlıklar"),
+    ("找不到这个标题", "Başlık bulunamadı"),
 ];
