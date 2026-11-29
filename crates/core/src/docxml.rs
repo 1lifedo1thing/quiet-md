@@ -499,7 +499,7 @@ fn parse_table(e: &Element) -> Table {
             }
         }
     }
-    let mut t = Table { col_widths, header_rows, header_col, rows };
+    let mut t = Table { col_widths, header_rows, header_col, caption: e.attr("caption").filter(|c| !c.is_empty()).map(str::to_string), rows };
     t.repair();
     t
 }
@@ -1007,7 +1007,11 @@ fn fmt_num(v: f32) -> String {
 }
 
 fn write_table(t: &Table, s: &mut String, depth: usize) {
-    s.push_str("<table>\n");
+    s.push_str("<table");
+    if let Some(c) = &t.caption {
+        s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
+    }
+    s.push_str(">\n");
     indent(s, depth + 1);
     s.push_str("<colgroup>");
     for w in &t.col_widths {
@@ -1369,6 +1373,27 @@ mod tests {
         let again = parse(&out).unwrap();
         let BlockKind::Table(t2) = &again.blocks[0].kind else { panic!() };
         assert_eq!((t2.header_rows, t2.header_col, t2.rows.len()), (1, true, 3));
+    }
+
+    #[test]
+    fn table_caption_round_trips() {
+        let x = "<title>T</title>\n<table caption=\"轴承材料 &amp; 性能\">\n  <colgroup><col width=\"120\"/></colgroup>\n  <tbody>\n    <tr><td><p>a</p></td></tr>\n  </tbody>\n</table>\n";
+        let doc = parse(x).unwrap();
+        let BlockKind::Table(t) = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(t.caption.as_deref(), Some("轴承材料 & 性能"));
+        let out = serialize(&doc);
+        assert!(out.contains("<table caption=\"轴承材料 &amp; 性能\">"), "{out}");
+        let again = parse(&out).unwrap();
+        let BlockKind::Table(t2) = &again.blocks[0].kind else { panic!() };
+        assert_eq!(t2.caption.as_deref(), Some("轴承材料 & 性能"));
+        // 没有表注的表格不写这个属性，旧文件行为不变。
+        let plain = parse("<title>T</title><table><tbody><tr><td><p>a</p></td></tr></tbody></table>").unwrap();
+        assert!(!serialize(&plain).contains("caption="));
+        // 空字符串与缺失同义：不写属性，读回是 None。
+        let blank = parse("<title>T</title><table caption=\"\"><tbody><tr><td><p>a</p></td></tr></tbody></table>").unwrap();
+        let BlockKind::Table(t3) = &blank.blocks[0].kind else { panic!() };
+        assert_eq!(t3.caption, None);
+        assert!(!serialize(&blank).contains("caption="));
     }
 
     #[test]

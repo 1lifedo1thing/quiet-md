@@ -321,6 +321,9 @@ pub struct Editor {
     pub(super) tables: super::table::TableUi,
     /// Name / description fields of code blocks and images (`caption.rs`).
     pub(super) captions: HashMap<BlockId, (Entity<TextField>, Vec<Subscription>)>,
+    /// The caption field holding focus this frame: it shows its source while
+    /// the other captions render their inline formulas.
+    pub(super) caption_editing: Option<BlockId>,
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
@@ -560,6 +563,7 @@ impl Editor {
             col_anim: HashMap::default(),
             tables: Default::default(),
             captions: HashMap::new(),
+            caption_editing: None,
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),
@@ -1170,6 +1174,7 @@ impl Editor {
             col_widths: vec![100.; cols],
             header_rows: 0,
             header_col: false,
+            caption: None,
             rows: (0..rows).map(|_| (0..cols).map(|_| TableCell::empty()).collect()).collect(),
         };
         let first = t.rows[0][0].blocks[0].id;
