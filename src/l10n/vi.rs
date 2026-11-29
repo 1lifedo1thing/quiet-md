@@ -1439,7 +1439,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("，{} 篇未能导入", "，{} tài liệu không nhập được"),
     ("插入", "Chèn"),
     ("格式", "Định dạng"),
-    ("输入", "Field、Select、Textarea、Label"),
+    ("输入", "Nhập liệu"),
     ("卡片", "Card、Item、Separator、Toast"),
     ("字段名称", "Tên trường"),
     ("上移块", "Di chuyển khối lên"),
