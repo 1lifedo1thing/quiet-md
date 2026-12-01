@@ -82,7 +82,9 @@ impl Workspace {
                 // This window is being updated: the others are looked through once it is done.
                 let opener = self.opener(window);
                 cx.defer(move |cx| {
-                    crate::quick_note::show_document(id, opener, cx);
+                    // The unseen window may show this page itself (the last one read, reopened):
+                    // it is going, so the page gets a window of its own regardless.
+                    if close.is_some() { crate::quick_note::open_document(Some(id), opener, cx) } else { crate::quick_note::show_document(id, opener, cx) }
                     if let Some(h) = close { let _ = h.update(cx, |_, window, _| window.remove_window()); }
                 });
             } else { self.open(&id, window, cx); }
