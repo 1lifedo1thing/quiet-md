@@ -1079,6 +1079,8 @@ impl Editor {
                     .track_scroll(&h)
                     .relative()
                     .flex()
+                    // the field keeps its own height (stretched to the box, it had nothing to scroll)
+                    .items_start()
                     .child(self.eq_field.clone())
                     .child(crate::design::scroll::bar("equation-input", &h, crate::design::geo().area_r))
             })
