@@ -8,6 +8,9 @@ use super::style::*;
 use super::*;
 use crate::ui::ui_text;
 
+/// How far the sort's arrow (`arrow-right`) turns: down for descending, up for ascending.
+pub(crate) fn sort_turn(desc: bool) -> f32 { if desc { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 } }
+
 /// The columns of a view as laid out: ids, widths, left edges (the gutter at 0).
 pub(crate) struct Cols {
     pub ids: Vec<FieldId>,
@@ -472,7 +475,8 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                         })))
                     .into_any_element()
             })
-            .when_some(sorted, |d, desc| d.child(icon(if desc { "caret-down" } else { "caret-up" }, 12., Theme::primary())))
+            // the sort's direction as an arrow (as Supabase's head), never a chevron: beside the ▾ that opens the menu a ∨ read as two
+            .when_some(sorted, |d, desc| d.child(icon("arrow-right", 12., Theme::primary()).flex_none().with_transformation(Transformation::rotate(radians(sort_turn(desc))))))
             .child(div().id(("tb-hdr-menu", fid)).relative().flex_none().flex().items_center().justify_center().size(px(18.)).rounded(px(4.)).cursor_pointer()
                 .child(v.anchor(format!("tb-hdr-menu-{fid}")))
                 .hover(|s| s.bg(Theme::fill_hover_strong())).when(!on, |d| d.invisible().group_hover("tb-hdr", |s| s.visible()))
