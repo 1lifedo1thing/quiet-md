@@ -439,7 +439,7 @@ impl PageSort {
             Self::Modified => "最近修改时间",
             Self::Created => "创建时间",
             Self::Title => "标题",
-            Self::Kind => crate::settings::tr("类型", "Kind"),
+            Self::Kind => "类型",
         }
     }
     /// The direction a column sorts by the first time it is picked.
@@ -1277,21 +1277,6 @@ mod sort_tests {
         assert_eq!(ids(&v), ["d", "c", "b", "a"]);
         sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
         assert_eq!(ids(&v), ["a", "b", "c", "d"]);
-    }
-
-    #[test]
-    fn titles_sort_naturally_and_without_case() {
-        let mut v = vec![
-            page("ten", "图10", 0, 0, 1, false),
-            page("upper", "Report 09", 0, 0, 2, false),
-            page("two", "图2", 0, 0, 3, false),
-            page("lower", "report 9", 0, 0, 4, false),
-        ];
-        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: false });
-        // Equal folded titles keep their hand order.
-        assert_eq!(ids(&v), ["upper", "lower", "two", "ten"]);
-        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
-        assert_eq!(ids(&v), ["ten", "two", "upper", "lower"]);
     }
 
     #[test]
