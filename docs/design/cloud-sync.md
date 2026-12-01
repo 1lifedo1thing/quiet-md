@@ -1,0 +1,548 @@
+# 设计：Quiet 官方云同步
+
+状态：设计稿（2026-12-02 第三版）。用户已定：Beta 每人 2 GB；Beta 走单独的更新通道；其余按本稿建议。开发全部在长期分支 `feat/cloud-sync`（独立工作树）上进行，不进 main，用户明确同意后才合并；需要改共享代码的小而独立的改动先报总控，可能单独进 main。按最终形态写，不是最小可用版：多租户、可扩展的服务端，实时推送，服务端版本历史，配额和限流，可观测性和备份，删除账号和导出数据，协议版本，从本地迁到云端，大文件库，离线续传，全部冲突情形，三个桌面平台的完整界面，app.quiet.md 网页客户端，CLI 对等，安全评审，隐私政策和条款。
+
+用户明确排除、这次不做但要留好扩展点的：只用 Google 登录（留多身份提供方）、不做端到端加密和同步密码（留 `enc` 字段）、不做设备管理界面（留会话数据）、不收费（留 `plan` 和配额服务）、先海外（留区域字段）。
+
+工期按「智能体编码」估算：常规团队 12 个月的量 ≈ 我们 12 天。
+
+---
+
+## 0. 用户看到的
+
+原则：用户不需要理解「同步」。登录后打开开关就同步，平时只看到一个小图标；只有需要用户动手时才出声。
+
+### 0.1 桌面端（macOS、Windows、Linux 一致）
+
+- **设置 › 同步**
+  - 未登录：一句说明（「在你的所有电脑上使用这些文件夹」）和「用 Google 登录」按钮。
+  - 登录中：「请在浏览器中完成登录」和「取消」。
+  - 已登录：头像、邮箱、云空间用量条（已用 / 配额）。
+    - 下面是**本机的顶层文件夹列表**，每行一个开关，以及这个文件夹的状态（已同步 · 2 分钟前 / 正在上传 312/2,048 / 离线 / 需要处理 + 原因）。
+    - 再往下是**云端有、本机没有的文件夹**，每行一个「下载到这台电脑」，可以选位置，默认放在文稿下。
+    - 底部是「退出登录」和「管理账号…」，后者打开 app.quiet.md/account。
+- **侧栏**：同步中的顶层文件夹，标题右侧一个 12pt 的图标：
+  - 已同步：不显示，悬停时显示「已同步 · 时间」；
+  - 正在同步：细圆环转动；
+  - 离线：云朵加斜线；
+  - 需要处理：黄色圆点，点开说明原因和处理办法。
+- **文件夹的「…」菜单**：同步到云端 / 停止同步（本机文件保留）/ 从云端删除这个文件夹（二次确认）。
+- **冲突**：两台设备改了不同的块，自动合上。同一个块两边都改了，文档里这一块上方出现提示条：「这一段在 <设备名> 上也改过」，三个按钮：
+  - 保留这台设备的；
+  - 用 <设备名> 的；
+  - 都保留。
+
+  不点也不丢：两份都留着，提示条一直在。
+- **版本历史**：现有的版本抽屉里加入云端版本，标出设备名和时间，可以预览和恢复。被删除的文档在回收站里多一个「云端已删除」分组，可以找回。
+- **大文件库首次上传**：文件夹行显示进度和剩余量，可以暂停；关掉应用再开会续传。
+- **空间满了**：状态变成「需要处理」，写「云空间已满（2 GB），新改动只保存在这台电脑上」。
+- **离线**：照常编辑，图标变成离线，联网后自动补传。
+- **应用版本太旧**：出现「请更新 Quiet 以继续同步」，附更新按钮。
+
+### 0.2 app.quiet.md
+
+- **登录页**：用 Google 登录。
+- **账号页**：谁登录、云空间用量、文件夹列表（每个的大小、最后同步时间）、导出全部数据、删除账号和全部数据、退出登录。
+- **网页客户端**：在浏览器里打开和编辑云端文件夹，界面和桌面端一致（wasm 版，见第 12 节）。
+- **隐私政策**、**服务条款**、**系统状态**。
+
+### 0.3 界面上不出现的词
+
+提交、推送、拉取、分支、manifest、设备 id、同步密码。
+
+---
+
+## 1. 整体架构
+
+```text
+ 桌面端 / CLI（Rust）                                  Cloudflare（全部）
+ ┌───────────────────────────────┐   HTTPS / WSS    ┌──────────────────────────────────────────────────┐
+ │ 同步运行时 src/cloud           │ ───────────────▶ │ api.quiet.md  Worker「api」                       │
+ │  ├ 登录（浏览器+PKCE+回环）    │                  │  ├ 鉴权中间件（会话、协议版本、限流）             │
+ │  ├ 调度（改动/聚焦/推送）      │ ◀─── 推送 ─────── │  ├ 对象存储 R2「quiet-objects」                   │
+ │  ├ 文件监听（notify）          │                  │  ├ D1「quiet-accounts」：账号、身份、会话、库、     │
+ │  └ 状态模型 → 界面             │                  │  │   配额、版本索引                               │
+ │ 引擎 crates/core/remote        │                  │  ├ DO「Library」每库一个：head CAS、提交日志、      │
+ │  ├ engine::sync（已有）        │                  │  │   WebSocket 推送（可休眠）                      │
+ │  └ QuietCloudRemote（新）      │                  │  ├ DO「Account」每账号一个：用量计数、令牌桶限流   │
+ │ 钥匙串：会话 token             │                  │  ├ Queues：删除、导出、垃圾回收、版本稀疏化       │
+ └───────────────────────────────┘                  │  ├ Cron：每日 GC、D1 备份、健康检查               │
+ 浏览器 ─▶ app.quiet.md  Worker「web」：页面、Google  │  └ Analytics Engine / Logpush：指标和日志          │
+          回调、账号页、wasm 网页客户端（静态资源）    └──────────────────────────────────────────────────┘
+```
+
+- **同步单位**是顶层文件夹，云端叫「库」。一个账号有多个库，用户选哪些顶层文件夹同步。
+- **对象模型照搬 git 的思路**（第 2 节）：blob、tree、commit 都按内容寻址。`remote::engine` 的 `SyncRemote` 接口不变。
+- 两个 Worker：`api`（`api.quiet.md`）和 `web`（`app.quiet.md`）分开部署、分开限流；共用 D1 和 R2。
+- **多租户隔离**：每个请求先由会话得到 `user_id`，库和对象的访问一律按 `user_id` 过滤；R2 的键带 `user_id` 前缀，就算别人知道某个 sha 也取不到。
+- **扩展性**：
+  - 热点只在单个库的 DO（每库每秒的提交数有上限，见 5.3），库之间互不影响；
+  - D1 只放账号和索引这类小数据，单库 10 GB 上限足够数十万用户；超过时按 `user_id` 分库（`quiet-accounts-00…0f`），路由层已经按 `user_id` 取库，迁移时不用改接口。
+
+---
+
+## 2. 对象格式（引擎和服务端之间的契约）
+
+全部对象按内容寻址，id 是 git 风格的 SHA-1（`blob_sha` 已有），十六进制 40 位。对象一旦写入就不再改；删除只由垃圾回收做。
+
+| 对象 | 内容 | 说明 |
+|---|---|---|
+| blob | 文件原始字节 | 文件内容。超过 32 MB 的文件分块：blob 是一个「块列表」对象，列出各块的 sha |
+| chunk | 大文件的一块，8 MB | 只在大文件里出现 |
+| tree | 一个目录：`[{name, kind: file\|dir, sha, size, mode}]`，按名字排序，紧凑 JSON | 和 git 的 tree 一样，按目录分层 |
+| commit | `{v, tree, parent, device, device_name, time, message, enc, format, app}` | `v` 是对象格式版本；`format` 是文件夹的 FORMAT（6）；`enc` 现在固定 `"none"` |
+
+- **分层 tree 是为了大文件库**：10 万个文件、改一个文件，只需新写一个 blob、它所在路径上的几个 tree 和一个 commit。比较两次提交时，只往下走 sha 不同的子目录。
+- **大文件**：分块上传，可续传（第 6.4 节）。单文件上限 2 GB，账号配额另算。
+- `SyncRemote` 的映射：
+  - `tree(commit)` 展开整棵 tree；
+  - `changed(a, b)` 比较两棵 tree，只读不同的子树；
+  - `snapshot` = tree 加并发下载 blob；
+  - `commit` = 上传缺的对象，然后比较后交换 head。
+
+  这些都在客户端 `QuietCloudRemote` 里完成，服务端只存取对象、守住 head。
+
+---
+
+## 3. 服务端 API（`api.quiet.md`，`/v1`）
+
+通用约定：
+
+- `Authorization: Bearer <token>`；
+- `Quiet-Protocol: 1`，`Quiet-App: <版本>/<平台>`；
+- 返回 JSON；错误统一 `{error: {code, message, retry_after?}}`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/v1/auth/google` | `{id_token, device_name, platform}` → `{token, user}`（第 4 节） |
+| POST | `/v1/auth/logout` | 作废当前会话 |
+| GET | `/v1/me` | 账号、用量、配额、plan、各项限制 |
+| DELETE | `/v1/me` | 删除账号：立即作废全部会话、标记删除，后台在 24 小时内删完数据 |
+| POST / GET | `/v1/me/export`、`/v1/me/export/:id` | 生成导出包（全部库的最新状态打成 zip，可选带历史），完成后给一个一次性的下载链接，24 小时有效 |
+| GET / POST | `/v1/libraries` | 列出 / 新建库 `{name, format}` |
+| GET / PATCH / DELETE | `/v1/libraries/:id` | 详情 / 改名 / 删除（30 天内可在账号页撤销） |
+| GET | `/v1/libraries/:id/head` | `{commit, seq}` |
+| POST | `/v1/libraries/:id/head` | `{expect, commit}` 比较后交换：成功 200；head 已变则 409，附当前 head |
+| GET | `/v1/libraries/:id/log?before=&limit=` | 提交日志（版本历史用） |
+| GET | `/v1/libraries/:id/history?path=` | 一个文件的历次版本 `[{commit, sha, time, device_name}]` |
+| POST | `/v1/libraries/:id/restore` | `{commit}` 把整个库恢复到某次提交：服务端写一个新提交，不改写历史 |
+| POST | `/v1/objects/missing` | `{shas: [...]}`（每次最多 1000 个）→ 缺的那些 |
+| PUT / GET | `/v1/objects/:sha` | 上传（服务端重新算 sha，对不上就拒）/ 下载；单个请求最多 32 MB |
+| POST | `/v1/objects/batch` | `{shas}` → 打包下载多个小对象（首次下载提速，减少请求数） |
+| POST / PUT / POST | `/v1/uploads`、`/v1/uploads/:id/:part`、`/v1/uploads/:id/complete` | 大文件分块上传，走 R2 的分段上传，可续传 |
+| GET | `/v1/libraries/:id/live` | WebSocket：服务端推 `{type: "head", commit, seq}`；客户端可发 `{type: "ping"}` |
+| GET | `/v1/status` | 服务状态、最低支持的协议版本、最低支持的应用版本 |
+
+**head 写入时的校验**（Library DO 里串行执行）：
+
+- `expect` 等于当前 head；
+- 新 commit 和它引用的、比父提交多出来的 tree 和 blob 都已在 R2（只查新增部分，数量有界）；
+- 配额够；
+- commit 的 `format` 被服务端支持。
+
+通过后才移动 head，然后：
+
+- 写版本索引（第 5.2 节）；
+- 更新用量；
+- 推送给同一库的其他在线设备。
+
+---
+
+## 4. 账号和登录
+
+### 4.1 数据（D1）
+
+```sql
+users(id PK, email, name, picture, plan DEFAULT 'free', region DEFAULT 'global',
+      quota_bytes, created_at, deleted_at)
+identities(provider, subject, user_id, email, created_at, PRIMARY KEY(provider, subject))  -- 现在只有 'google'
+sessions(token_hash PK, user_id, kind,            -- 'app' | 'cli' | 'web'
+         device_id, device_name, platform, app_version, created_at, last_seen, expires_at, revoked_at)
+libraries(id PK, user_id, name, format, enc DEFAULT 'none', region, created_at, deleted_at, bytes, files)
+file_versions(library_id, path, commit, sha, size, time, device_name, deleted INTEGER,
+              PRIMARY KEY(library_id, path, commit))
+audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、恢复这类账号级操作
+```
+
+- **多身份提供方**：`identities` 表，以后加 Apple、GitHub、邮箱登录，只是多一种 `provider`。
+- **区域**：`users.region` 和 `libraries.region`。以后中国大陆是单独的一套部署（数据不出境），账号按区域路由；R2 也支持欧盟管辖。现在都是 `global`。
+- **付费**：`users.plan` 和 `quota_bytes`，配额检查集中在 Account DO 一处。以后接支付，只改 plan 和配额，不动同步协议。
+
+### 4.2 桌面端和 CLI 登录：系统浏览器 + PKCE + 本机回环地址
+
+1. 应用在 `127.0.0.1` 上开一个随机端口，生成 PKCE 的 `code_verifier`、`state` 和 `nonce`。
+2. 用系统浏览器打开 Google 授权页：
+   - `client_id` 用「桌面应用」类型的客户端；
+   - `redirect_uri=http://127.0.0.1:<端口>`；
+   - `scope=openid email profile`；
+   - 带 `code_challenge`（S256）。
+3. Google 跳回本机端口，应用核对 `state`。浏览器里显示一个页面：「已登录，可以回到 Quiet 了」，样式和 app.quiet.md 一致。
+4. 应用用 `code` + `code_verifier` 向 Google 换 `id_token`，再发给 `POST /v1/auth/google`。
+5. Worker 用 Google 的公钥（JWKS，按缓存头缓存）验签，核对：
+   - `iss`；
+   - `aud`（只认我们的客户端 id）；
+   - `exp`、`nonce`；
+   - `email_verified`。
+
+   然后按 `(google, sub)` 找到或建立账号，返回会话 token（32 字节随机数，库里只存 SHA-256）。
+6. token 存进系统钥匙串：macOS 钥匙串、Windows 凭据管理器、Linux Secret Service（`keyring` crate）。
+
+补充：
+
+- 应用会话 365 天滑动续期，CLI 会话 90 天；网页会话 30 天，用 HttpOnly cookie。
+- 为什么用回环地址、不用 `quietmd://`：Google 对桌面应用推荐回环地址，新建的桌面客户端不支持自定义 scheme；也省得在三个系统上分别注册 URL scheme。端口只在登录的那一分钟开着，只接受一次带正确 `state` 的回调。
+- 没有图形界面的机器：`quiet sync login --device` 走 Google 的设备码流程（在另一台设备上打开链接、输入代码）。
+
+### 4.3 网页登录（app.quiet.md）
+
+「Web 应用」类型的客户端，服务端用授权码换 token（带 PKCE 和 `nonce`），验证后设 cookie：
+
+- `__Host-` 前缀，HttpOnly、Secure、SameSite=Lax；
+- 所有改动类请求另外校验 `Origin`。
+
+### 4.4 要用户在 Google Cloud Console 里建的东西
+
+1. 新建项目 `quiet-sync`。
+2. **OAuth 同意屏幕**：
+   - 用户类型：External；
+   - 应用名：Quiet；支持邮箱：维护者邮箱；Logo：Quiet 图标；
+   - 首页：`https://quiet.md`；
+   - 隐私政策：`https://app.quiet.md/privacy`；服务条款：`https://app.quiet.md/terms`；
+   - 授权域名：`quiet.md`；
+   - 范围只加 `openid`、`userinfo.email`、`userinfo.profile`（都是非敏感范围，不用 Google 安全审核，只要品牌验证）；
+   - 发布状态：内测期是「测试」（最多 100 个测试用户）；公测前提交品牌验证，再切「正式」。
+3. **凭据 › 创建 OAuth 客户端 ID**，两个：
+   - **「桌面应用」**，名字 `Quiet desktop`：不用填重定向地址。
+   - **「Web 应用」**，名字 `Quiet web`：
+     - JavaScript 来源：`https://app.quiet.md`、`https://staging.app.quiet.md`；
+     - 重定向 URI：`https://app.quiet.md/auth/google/callback`、`https://staging.app.quiet.md/auth/google/callback`、`http://localhost:8787/auth/google/callback`。
+4. 把两个客户端 id 和 Web 客户端的 secret 交给同步线。secret 存进 Worker 的 secret，不进仓库。桌面客户端的 secret 按 Google 的规定不算机密，可以编进应用。
+
+---
+
+## 5. 服务端细节
+
+### 5.1 Durable Objects
+
+- **`Library`**（每库一个，用 SQLite 存储）：
+  - 当前 head 和单调递增的 `seq`，最近的提交日志；
+  - 比较后交换在 DO 内天然串行；
+  - 用可休眠的 WebSocket 管理在线设备：连接空闲时 DO 休眠、不计时长，head 一变广播给除提交者以外的连接；
+  - 每库每 10 秒最多 20 次提交，超过返回 429，客户端退避后重试。
+- **`Account`**（每账号一个）：
+  - 用量计数：新对象写入时累加，GC 时扣减；
+  - 令牌桶限流：按账号限制每分钟请求数和上传字节数；
+  - 配额检查。
+
+### 5.2 版本历史和恢复
+
+- 每次 head 移动时，Library DO 比较新旧 tree，把有变化的路径写进 D1 的 `file_versions`。这样查一个文件的历史只要一次索引查询。
+- **保留策略**：
+  - 30 天内的每次提交全部保留；
+  - 30 天到 1 年，每小时留一个；
+  - 1 年以上，每天留一个。
+
+  稀疏化由每日的 Queue 任务做：被稀疏掉的提交从日志里移除，它们独有的对象交给 GC。以后不同 plan 可以有不同的保留期。
+- **恢复**：
+  - 恢复单个文件：客户端把旧 blob 写回去，当作一次普通修改（可撤销）；
+  - 恢复整个库：`/restore` 写一个以旧 tree 为内容的新提交，不改写历史。
+
+### 5.3 配额、限制、滥用防护
+
+| 项 | 默认（免费 / 测试期） |
+|---|---|
+| 云空间 | 2 GB（Beta，用户定；含历史版本占用；界面上分开显示「当前文件」和「历史版本」） |
+| 单文件 | 2 GB |
+| 单库文件数 | 50 万 |
+| 请求 | 每账号每分钟 600 次；登录接口每 IP 每分钟 20 次 |
+| 上传 | 每账号每小时 5 GB |
+| 提交 | 每库每 10 秒 20 次 |
+
+- 超额返回 413 或 429，附 `retry_after`；客户端据此退避，并在界面上用人话说明原因。
+- 没有公开分享链接，也就没有拿来当网盘外链的滥用面。
+- 只能用验证过邮箱的 Google 账号登录。
+- Cloudflare WAF 和托管规则挡住扫描和撞库；`/v1/auth/*` 另加 IP 限流。
+- 可疑行为（短时间注册大量账号、异常上传量）记进 `audit` 并报警；提供 abuse 联系邮箱。
+
+### 5.4 垃圾回收
+
+- 对象按账号做标记-清除：从各库的保留提交出发，标出所有可达对象，没被标到、而且写入超过 7 天的对象删除。7 天宽限避免误删还在上传途中的对象。
+- 每天按账号分批由 Queue 执行，避免长时间占用 CPU。
+
+### 5.5 删除账号和导出
+
+- **删除**：
+  1. 立即作废全部会话，账号标记删除；
+  2. 后台 Queue 依次删除各库的 DO 存储、R2 对象（按 `user_id` 前缀分批 list 再 delete）、D1 行；
+  3. 24 小时内删完，完成后写审计记录（只记删除完成，不留内容）；
+  4. 备份里的数据在备份保留期（35 天）后自然过期，隐私政策里写明。
+- **导出**：Queue 任务把每个库的最新 tree 流式打成 zip 写进 R2 的 `exports/`，可选带全部历史版本（每个版本按路径和时间命名）；账号页给一个一次性的下载链接，24 小时后删除。
+
+---
+
+## 6. 客户端引擎（`crates/core`）
+
+### 6.1 `QuietCloudRemote`
+
+- 实现 `SyncRemote`，只依赖已有的 `Http` trait：桌面用 `CurlHttp`，iOS 用 NSURLSession，网页用 `fetch`。
+- 对象缓存：本机应用数据 `quiet-md/cloud/<user>/objects/`，存 tree 和 commit，blob 不缓存（磁盘上就有）。比较两次提交时只读不同的子树。
+- 下载并发 8 路，小对象用 `/objects/batch` 打包取。
+
+### 6.2 引擎要补的（`remote::engine`）
+
+- **改名检测**：FORMAT 6 的元数据分片按文档 id 记录 `path`。一个 id 在两边换了路径，就当作改名，内容照样三方合并，不变成「删一个、加一个」。
+- **冲突交给回调**：GitHub 同步继续写冲突副本；云同步写冲突记录（6.5）。
+- **大文件**：分块上传和下载；部分下载写临时文件，校验完整后再换上。
+- **断点续传**：上传前先问缺哪些对象，天然幂等；大文件分段上传的 upload id 存在本机，断了接着传。每轮同步结束才落盘 `State`，中途崩溃重来不会出错。
+
+### 6.3 同步调度和文件监听（`src/cloud/runtime`）
+
+- **文件监听**：用 `notify` crate（macOS FSEvents、Windows ReadDirectoryChangesW、Linux inotify）。有改动就把这个文件夹标脏；停顿 3 秒后同步，连续改动最多攒 30 秒。全量扫描只在启动时、监听报溢出时，以及每小时一次兜底。
+- **推送**：每个同步中的库连一条 WebSocket（`tungstenite` + rustls，约 1 MB），收到 head 变化就拉。断线按指数退避重连，最长 5 分钟；连不上时退回每 60 秒问一次 head。
+- **聚焦**：窗口回到前台时，所有库马上问一次 head。
+- **退出前**：等进行中的上传最多 5 秒，没传完的下次启动续传。
+- **省电**：电池供电且窗口在后台时，同步间隔放宽到 5 分钟。
+
+### 6.4 大文件库
+
+- 本机扫描：靠文件大小和修改时间的缓存（`engine::State` 已有），没变的文件不重新算 sha。10 万个文件全量扫描约 1–2 秒，而且有监听时很少需要全量扫描。
+- 首次上传：按目录分批提交，每批约 500 个文件或 200 MB。中途断了已经提交的不用重传，界面上能看到进度。
+- 首次下载：先下 tree，按目录分批写盘，可以边下边用（没下完的文件显示占位）。
+
+### 6.5 冲突记录
+
+- 位置：本机 `quiet-md/roots/<文件夹 key>/conflicts/<文档 id>/<时间>.json`。
+- 内容：`{path, theirs_bytes(base64), theirs_device, regions: [{block_range}], time}`。
+- 编辑器读取后在对应块上方显示提示条；处理完删除这条记录。
+- 冲突记录只存在于发现冲突的那台设备，另一台收到的是合并结果，不会重复提示。
+
+### 6.6 冲突情形全表
+
+| 情形 | 处理 |
+|---|---|
+| 两边改了同一文档的不同块 | 按块自动合并 |
+| 两边改了同一块，改法不同 | 主文件放本机版本，对方版本进冲突记录，显示提示条 |
+| 两边改成了一样的内容 | 视为没有冲突 |
+| 一边改了，另一边删了 | 改的一方胜出，文件回来；删除记录进回收站，可以再删 |
+| 两边都删了 | 删除 |
+| 一边改名（或移动），另一边改内容 | 按文档 id 认出是改名，新路径加合并后的内容 |
+| 两边改成了不同的名字 | 后写者胜（按 HLC），另一个名字记进版本历史 |
+| 改文件夹名的同时，另一边往里加文档 | 加的文档落在改名后的文件夹里（按文件夹 id 判断） |
+| 两边新建了同名文件 | 都保留，后到的加 ` (2)` |
+| 同名的一个是文件、一个是文件夹 | 文件改名为 ` (2)` 加扩展名 |
+| 图片、附件等二进制文件两边都改了 | 都保留，对方的加 `（<设备名>）` |
+| 数据表（SQLite）两边都改了 | 按行三方合并（DATA_TABLE 设计 D16）；结构看不懂时整文件后写者胜，另一份保留 |
+| 画板（`.excalidraw`）两边都改了 | 按元素合并：元素 id 加版本号，同一元素取版本高的 |
+| 元数据（置顶、收藏、排序） | 按设备分片，按字段后写者胜（FORMAT 6），没有冲突 |
+| 大小写不同的同名文件（不区分大小写的文件系统） | 后到的加 ` (2)` |
+| 文件名在 Windows 上不合法 | 照旧下载时跳过并列出（`safe_path`），提示改名 |
+| NFC 和 NFD 不同的文件名 | 一律按 NFC 比较 |
+| 设备时钟不准 | 只用 HLC，不信墙上时钟 |
+| 一台设备离线很久 | 回来后照常三方合并；对方删掉的文件，本机没改就删，改过就恢复 |
+| 同一个文件夹还开着 GitHub 同步 | 不允许，一个文件夹只能有一种同步，界面上给二选一 |
+
+---
+
+## 7. 桌面端界面（`src/cloud/ui`）
+
+- **状态模型**（运行时和界面之间的契约）：`CloudStatus { account: Option<Account>, folders: Vec<FolderSync { key, library_id, state: Synced{at} | Syncing{done, total} | Offline | Attention(Reason) | Paused }> }`。运行时改了状态就发事件，界面只读它。
+- **要做的页面和部件**：
+  - 设置 › 同步；
+  - 侧栏状态图标；
+  - 文件夹菜单里的三项；
+  - 冲突提示条；
+  - 版本抽屉里的云端版本；
+  - 回收站里的「云端已删除」分组；
+  - 首次上传和下载的进度；
+  - 各种需要处理的情况（空间满、登录过期、版本太旧、文件名不合法、文件太大），每种一句人话加一个操作按钮。
+- 全部用 `crate::design` 的组件和 token，新组件加进组件库面板；中英文和另外五种语言的文案一起加。
+- 三个平台的差异只在钥匙串和文件监听，界面一致。
+
+---
+
+## 8. CLI
+
+```text
+quiet sync login [--device]    登录（浏览器或设备码）
+quiet sync logout
+quiet sync status [--json]     账号、用量、每个文件夹的状态
+quiet sync on <文件夹>         开始同步（首次上传，可续传）
+quiet sync off <文件夹>        停止同步，本机文件保留
+quiet sync now [<文件夹>]      立即同步一次
+quiet sync list-remote         云端的库
+quiet sync clone <库> <位置>   把云端的库下载到本机
+quiet sync history <文档>      一个文档的云端版本
+quiet sync restore <文档> <版本>
+quiet sync export <位置>       导出全部云端数据
+```
+
+CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会话和本机的同步状态。同时开着时用现有的本机写锁协调。
+
+---
+
+## 9. 可观测性、备份、运维
+
+- **环境**：`dev`（本地 `wrangler dev`）、`staging`（`staging.api.quiet.md`、`staging.app.quiet.md`）、`prod`。每个环境各有一套 D1、R2、DO 命名空间，由 wrangler 的环境配置管理。部署走 CI：合进 main 自动部署 staging，打 tag 才部署 prod。
+- **日志**：Workers Logs，Logpush 写进 R2 的 `logs/`，保留 30 天。日志里只记路由、状态码、耗时、`user_id` 的哈希，不记文件名和内容。
+- **指标**：Analytics Engine，记录请求数和错误率（按路由）、提交延迟、对象上传字节、CAS 冲突率、WebSocket 连接数、配额拒绝次数。指标看板放进现有的统计看板（stats.quiet.md）。
+- **告警**：Cloudflare 通知（错误率、Worker 异常）加一个每分钟跑的健康检查 Cron（登录 → 建库 → 提交 → 读回 → 删除），失败就发通知给维护者。
+- **客户端错误上报**：同步失败的类别和次数（不含文件名和内容），沿用现有的匿名统计渠道，设置里可以关掉。
+- **备份**：
+  - D1：Time Travel 30 天时间点恢复，另外每天导出一份到独立的 R2 桶，保留 35 天；
+  - Library DO：SQLite 存储有 30 天时间点恢复；提交日志同时写进 R2，DO 丢了也能重建；
+  - R2 对象：只增不改，删除只经 GC，GC 有 7 天宽限；另设 R2 生命周期规则，GC 删的对象先进 `trash/` 前缀，保留 7 天。
+- **事故预案**：误删恢复、密钥泄露轮换、区域故障时的只读模式（服务端返回 503，客户端照常本地编辑、稍后重试）。
+- **系统状态页**：app.quiet.md/status，读健康检查的结果。
+
+---
+
+## 10. 安全评审
+
+做法：上线前由一个独立会话按下表逐项审查、写报告，修完再进封闭测试。
+
+| 面 | 措施 |
+|---|---|
+| 会话 token 被盗 | 存钥匙串；库里只存哈希；按设备单独作废；改密钥后可一键全部作废 |
+| 越权访问（IDOR） | 每个路由先按 `user_id` 取库；R2 键带 `user_id` 前缀；所有路由有越权测试 |
+| OAuth | 校验 `state`、PKCE（S256）、`nonce`、`aud`、`iss`、`exp`；回环端口只接受一次回调 |
+| 网页 | CSP 不允许内联脚本；`__Host-` cookie；改动类请求校验 `Origin`；账号页的删除需要二次确认，并要求最近 10 分钟内登录过 |
+| 上传 | 校验 sha；限制大小和频率；对象只当字节存，不解析、不执行 |
+| 资源耗尽 | 限流、配额、单个请求体上限、DO 提交频率上限 |
+| 日志隐私 | 不记内容和文件名；`user_id` 哈希化 |
+| 员工访问 | 只有维护者能进 Cloudflare 账号；不看用户内容，除非处理事故并留审计记录 |
+| 依赖 | Worker 依赖锁版本并做审计；桌面端只新增 `keyring`、`notify`、`tungstenite`、`rustls` |
+| 密钥 | Google Web 客户端的 secret 只在 Worker secret 里；没有其他服务端密钥 |
+| 传输和存储 | 全程 TLS；R2、D1 由 Cloudflare 做静态加密 |
+
+---
+
+## 11. 隐私政策和服务条款（app.quiet.md/privacy、/terms）
+
+- **隐私政策**写清：
+  - 收集什么：Google 账号的邮箱、名字、头像，同步的文件内容，设备名，用量；
+  - 用来做什么：只用来同步和显示账号信息；
+  - 存在哪：Cloudflare 的全球网络，没有加密到我们看不见的程度，这一点明说；
+  - 保留多久：历史版本按第 5.2 节，删除账号后 24 小时内删除，备份 35 天内过期；
+  - 第三方：Cloudflare（托管）、Google（登录）；
+  - 怎么导出、怎么删除；联系方式；
+  - 不卖数据，不用于训练，不放广告。
+- **服务条款**写清：Beta 性质，不保证可用性；禁止的用途；我们可以因滥用暂停账号；免责和法律适用。
+- 文字定稿要用户过目。
+
+---
+
+## 12. 网页客户端（app.quiet.md）
+
+评估结论：**可以做**，作为公测之后的一条线。
+
+- **有利**：wasm 版已经能跑完整的编辑器；引擎在 `fdl_core` 里，不依赖 GPUI，能编进 wasm；`web.rs` 已经有 `fetch`。
+- **要做**：
+  1. 给网页实现基于 `fetch` 的 `Http`。浏览器里只能异步，引擎放进 Web Worker 跑，用消息和界面线程通信，不改引擎的同步写法。
+  2. 本地持久化从内存换成 OPFS（按库存一份工作副本和对象缓存），刷新不用重新下载。
+  3. 登录走 app.quiet.md 的 cookie；`api` 对同源请求接受 cookie 会话。
+  4. 字体：中文用 canvas 回退，长文档的排版性能要单独测，必要时按需加载思源黑体的子集。
+  5. 文件监听不需要；推送用浏览器原生的 WebSocket。
+- 网页客户端只编辑云端的库，不碰本机文件。
+
+---
+
+## 13. 代码放哪
+
+```text
+cloud/                     服务端（新顶层目录，TypeScript，wrangler）
+  api/                     Worker「api」：路由、鉴权中间件、DO（Library、Account）、Queues、Cron
+  web/                     Worker「web」：页面（登录、账号、隐私、条款、状态）、Google 回调、网页客户端的静态资源
+  shared/                  对象格式、错误码、限制常量（和 Rust 侧保持一致，有对照测试）
+  migrations/              D1 迁移
+  test/                    vitest + Miniflare
+  wrangler.jsonc           dev / staging / prod 三套环境
+crates/core/src/remote/
+  cloud.rs                 QuietCloudRemote、对象格式、tree 比较、分块上传
+  engine.rs                加改名检测、冲突回调（现有文件）
+src/cloud/                 桌面端
+  auth.rs                  浏览器登录、钥匙串
+  runtime.rs               调度、文件监听、WebSocket、状态模型
+  ui/                      设置 › 同步、侧栏图标、冲突提示条、版本历史、进度、提示
+crates/cli/src/sync.rs     CLI 命令
+tools/cloud-harness/       两设备模拟、混沌测试、大文件库生成、压测
+```
+
+`store.rs` 预计只读用到现有的「列出顶层文件夹和 key」。需要改的话先报总控排队。
+
+---
+
+## 14. 并行开发：8 条线
+
+每条线有自己负责的目录和对外接口。接口在 Day 1 上午由各线一起定稿，写进 `cloud/shared/` 和 `crates/core/src/remote/cloud.rs` 的类型定义，之后各自开发。
+
+| 线 | 负责 | 对外提供 | 依赖 |
+|---|---|---|---|
+| **L1 服务端 API** | `cloud/api/`：路由、DO、对象存储、配额、限流、版本索引、GC、删除、导出 | 第 3 节的 HTTP 和 WebSocket API | 对象格式（和 L3 共定） |
+| **L2 账号和网页** | `cloud/web/`：Google 登录（服务端）、会话、账号页、隐私、条款、状态页、桌面登录成功页 | 会话 token；网页 | L1 的会话表 |
+| **L3 客户端引擎** | `crates/core/src/remote/`：`QuietCloudRemote`、对象格式、tree 比较、改名检测、冲突回调、分块上传、续传 | `SyncRemote` 实现；冲突记录格式 | L1 的 API（开发时用 L7 的假服务端） |
+| **L4 桌面同步运行时** | `src/cloud/auth.rs`、`runtime.rs`；CLI | `CloudStatus` 状态模型和事件 | L3、L2 |
+| **L5 桌面界面** | `src/cloud/ui/`；组件库面板；翻译 | 界面 | L4 的状态模型（先对着假状态开发） |
+| **L6 基础设施和安全** | wrangler 环境、CI 部署、日志、指标、告警、备份、状态检查、安全评审报告 | 三套环境、看板、告警 | L1 |
+| **L7 测试和质检** | `tools/cloud-harness/`：Rust 里的内存假服务端、两设备模拟、冲突全表测试、断网和中途杀进程、10 万文件库、压测；桌面 harness 脚本 | 假服务端（L3、L4 开发用）；回归测试 | 对象格式、API |
+| **L8 网页客户端** | wasm 版接入：fetch 版 `Http`、Web Worker、OPFS、cookie 会话 | app.quiet.md 上的编辑器 | L3、L2；公测后开始 |
+
+L1–L7 在批准后同时开工，L8 在公测前后开始。
+
+---
+
+## 15. 工期（智能体编码天数）
+
+| 天 | 内容 | 里程碑 |
+|---|---|---|
+| Day 0 | 用户确认本稿；建 Google OAuth 客户端；同意在 Cloudflare 上建 staging 环境和 `staging.*.quiet.md` 的 DNS | — |
+| Day 1 | 接口定稿（对象格式、API、状态模型、冲突记录）；L1 路由和 DO 骨架；L3 对象格式和 tree 比较；L7 假服务端；L6 三套环境 | — |
+| Day 2–3 | L1 提交、对象、推送、配额；L2 登录和会话；L3 `QuietCloudRemote` 对假服务端和本地 `wrangler dev` 跑通；L4 登录和钥匙串、调度；L5 设置页和侧栏图标（假状态） | **Day 3：两台模拟设备经本地 `wrangler dev` 同步通过；CLI 能登录** |
+| Day 4–5 | L4 文件监听和 WebSocket；L5 接上真状态；L1 版本历史、GC、删除和导出；L2 账号页；L6 部署 staging、日志和指标；L7 冲突全表和断网测试 | **Day 5：内部试用**——维护者的 Mac 和 Windows 两台电脑对着 staging 日常使用 |
+| Day 6–8 | 冲突提示条、版本历史界面、大文件库和大附件、首次上传和下载进度、各种需要处理的提示；安全评审和修复；压测；隐私政策和条款初稿 | — |
+| Day 9 | 修内部试用发现的问题；Beta 更新通道（单独的 `latest-beta/update-*.json`，Beta 用户收到 Beta 版，正式版用户不受影响）；Google 测试用户名单 | **Day 9：封闭测试版**——100 位以内的测试用户 |
+| Day 10–12 | 根据封闭测试修问题；告警阈值调好；状态页；条款定稿；提交 Google 品牌验证；部署 prod | — |
+| Day 13–14 | Google 验证通过后切正式；开放注册 | **Day 13–14：公开测试**（取决于 Google 品牌验证的时间，这一步不在我们手里，可能要几天到几周） |
+| Day 13–17 | L8 网页客户端 | 公测后上线 app.quiet.md 网页编辑 |
+
+---
+
+## 16. 费用估算
+
+按 Cloudflare 的公开价格估算，上线前再核对一次。
+
+**假设每个活跃用户**：
+
+- 云端 250 MB，含历史版本；
+- 每天约 50 次提交，每次写约 4 个对象（blob 加路径上的 tree 和 commit）；
+- 有推送，不轮询；每天约 300 次 API 请求；
+- WebSocket 大部分时间在休眠。
+
+| 项 | 单价 | 100 人 | 1,000 人 | 10,000 人 |
+|---|---|---|---|---|
+| Workers 付费计划 | $5/月，含 1000 万请求 | $5 | $5 | $5 |
+| Workers 请求（≈1 万/人/月） | $0.30/百万 | 含在内 | 含在内 | ≈$27 |
+| R2 存储 | $0.015/GB·月，前 10 GB 免费 | ≈$0.2 | ≈$4 | ≈$37 |
+| R2 写（A 类，≈6000/人/月） | $4.50/百万，前 100 万免费 | 含在内 | ≈$23 | ≈$270 |
+| R2 读（B 类） | $0.36/百万，前 1000 万免费 | 含在内 | 含在内 | ≈$18 |
+| Durable Objects（请求、休眠的 WebSocket、存储） | 按量 | ≈$0 | ≈$2 | ≈$20 |
+| D1 | 付费计划额度内 | $0 | $0 | ≈$5 |
+| Queues、Analytics Engine、Logpush | 按量 | ≈$0 | ≈$1 | ≈$10 |
+| 出口流量 | 不收费 | $0 | $0 | $0 |
+| **合计（约）** | | **≈$5/月** | **≈$35/月** | **≈$390/月** |
+
+- **一次性**：首次上传每人约 2000 个对象，1 万人约 $90。
+- **最大头是 R2 写**。可以把一次提交里的小对象打成一个包写入，读的时候按偏移取，写次数能降到约五分之一；等真的有量再做。
+
+---
+
+## 17. 扩展点一览（这次不做）
+
+| 以后要做 | 现在留的口子 |
+|---|---|
+| 端到端加密、同步密码 | commit 和库的 `enc` 字段；对象只当字节存，服务端从不解析内容 |
+| 付费、订阅 | `users.plan`、`quota_bytes`；配额检查集中在 Account DO |
+| 更多登录方式 | `identities` 表 |
+| 设备管理 | `sessions` 表已记录设备名、平台、最后活跃时间 |
+| 中国大陆 | `region` 字段；整套服务按区域部署，账号按区域路由 |
+| 移动端 | `Http` 已有 NSURLSession 实现；同步运行时的状态模型和桌面共用 |
+| 共享和协作 | 库归属一个账号；以后加 `library_members` 表 |
