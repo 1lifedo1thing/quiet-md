@@ -11,12 +11,14 @@ use gpui::{prelude::FluentBuilder, *};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// PAGE_MAIN_PADDING: the page's minimum side margin, also kept between the outline and the text.
+/// PAGE_MAIN_PADDING: the page's minimum side margin.
 const PAD: f32 = 66.;
+/// Kept between an outline in the margin and the text: the block handle (42 wide) fits in it.
+const GAP: f32 = 52.;
 /// CATALOGUE_MAX_UNFOLD_WIDTH: the widest outline; longer headings end in an ellipsis.
 const UNFOLD: f32 = 236.5;
 /// The narrowest outline (the 展开目录 button and a short heading).
-const CAT_MIN: f32 = 120.;
+const CAT_MIN: f32 = 88.;
 /// The measured width is rounded up to this step, so typing in a heading seldom changes the layout.
 const CAT_STEP: f32 = 20.;
 /// EDITOR_MIN_EXTRUDING_WIDTH: the narrowest full-width text column beside a pinned catalogue.
@@ -73,8 +75,8 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool) -> 
     }
     let c = centered(CatMode::Pinned(w));
     match max {
-        None if o - w - 2. * PAD >= EDITOR_MIN => PageLayout { ml: w + PAD, mr: PAD, content: o - w - 2. * PAD, cat: CatMode::Pinned(w) },
-        Some(_) if c.ml >= w + PAD => c,
+        None if o - w - GAP - PAD >= EDITOR_MIN => PageLayout { ml: w + GAP, mr: PAD, content: o - w - GAP - PAD, cat: CatMode::Pinned(w) },
+        Some(_) if c.ml >= w + GAP => c,
         _ => centered(CatMode::Forced),
     }
 }
@@ -347,7 +349,7 @@ impl Editor {
                 .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0())
                 // Glass over the text: the popover's face, translucent, with its ring and drop, so
                 // the list reads as a layer above the page, not as text over text.
-                .when(floating, |d| d.bg(crate::design::alpha(crate::design::color::popover(), 0.9)).rounded(px(crate::design::R)).shadow(crate::design::shadow::popover()))
+                .when(floating, |d| d.bg(crate::design::alpha(crate::design::color::popover(), 0.95)).rounded(px(crate::design::R)).shadow(crate::design::shadow::popover()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(pin)
                 .children(body)
@@ -484,12 +486,12 @@ mod tests {
     #[test]
     fn outline_fits_in_the_margin_without_moving_the_text() {
         // 标准 (820) in a wide pane: the margin holds a short outline, the column stays centred.
-        let l = page_layout(1400., Some(820.), Some(140.), true);
-        assert_eq!((l.ml, l.mr, l.cat), (290., 290., CatMode::Pinned(140.)));
-        assert_eq!(page_layout(1400., Some(820.), Some(140.), false).ml, l.ml);
+        let l = page_layout(1380., Some(820.), Some(140.), true);
+        assert_eq!((l.ml, l.mr, l.cat), (280., 280., CatMode::Pinned(140.)));
+        assert_eq!(page_layout(1380., Some(820.), Some(140.), false).ml, l.ml);
         // a long outline in the same pane floats instead of pushing the column
-        let l = page_layout(1400., Some(820.), Some(236.5), true);
-        assert_eq!((l.ml, l.mr, l.cat), (290., 290., CatMode::Forced));
+        let l = page_layout(1380., Some(820.), Some(236.5), true);
+        assert_eq!((l.ml, l.mr, l.cat), (280., 280., CatMode::Forced));
     }
 
     #[test]
@@ -517,13 +519,14 @@ mod tests {
     #[test]
     fn full_width_narrows_for_the_outline_while_readable() {
         let l = page_layout(1200., None, Some(160.), true);
-        assert_eq!((l.ml, l.mr, l.cat), (226., 66., CatMode::Pinned(160.)));
+        assert_eq!((l.ml, l.mr, l.cat), (212., 66., CatMode::Pinned(160.)));
         assert_eq!(page_layout(700., None, Some(160.), true).cat, CatMode::Forced);
     }
 
     #[test]
     fn widths_round_up_within_bounds() {
         assert_eq!(cat_width(30.), CAT_MIN);
+        assert_eq!(cat_width(90.), 100.);
         assert_eq!(cat_width(141.), 160.);
         assert_eq!(cat_width(400.), UNFOLD);
     }
