@@ -223,6 +223,8 @@ None of the platform backends are omitted. gpui_web serves the website's live no
 
 - `vendor/xim-ctext` replaces crates.io's xim-ctext 0.3.0 through `[patch.crates-io]`. GPUI's X11 input method client, zed-xim, unwraps its decoder's result, and the decoder failed on every compound text except UTF-8 and JIS. Rime through IBus sends GB2312, and Quiet.md crashed on the first committed candidate (#465). The copy decodes all of COMPOUND_TEXT and never fails. Because it is a workspace member, its tests run with the app's. See `vendor/xim-ctext/README.md`.
 
+- `vendor/pele-rs` is nexmoe/pele-rs (`06674734`), the Mermaid renderer behind `src/mermaid.rs`, copied without its 68 MB of test fixtures and built with 13 of its diagram features. It is a path dependency, not a workspace member: its in-source tests need those fixtures, and the app's `mermaid::tests` cover what Quiet uses. Source, credits and how to update it are in `vendor/pele-rs/README.md`, which also lists local changes (none so far).
+
 ## Removed vendor directories
 
 - `vendor/taffy` patched the beyond-limits stage in 0.9.0 with a fix backported from 0.13. Upstream GPUI uses taffy 0.15, which includes the fix.
