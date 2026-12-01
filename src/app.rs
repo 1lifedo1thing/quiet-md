@@ -717,7 +717,7 @@ impl Workspace {
         })
         .detach();
         let settings = store.settings();
-        let (sidebar_open, sidebar_width) = if quick { crate::quick_note::new_window_sidebar(opener, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) } else { (true, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) };
+        let (sidebar_open, sidebar_width) = if quick { crate::quick_note::new_window_sidebar(opener, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) } else { (!crate::settings::prefs().sidebar_closed, settings.sidebar_width.unwrap_or(theme::SIDEBAR_WIDTH)) };
         let history_limit = store.history_limit();
         let mut ws = Workspace {
             quick_note: quick,
@@ -2049,10 +2049,7 @@ impl Workspace {
                         .ml(px(4.))
                         .icon("sidebar")
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                        .on_click(cx.listener(|w, _, _, cx| {
-                            w.sidebar_open = true;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
                 .child(div().mx(px(12.)).child(divider()))
             })
@@ -2334,9 +2331,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &crate::focus::ToggleFocus, window, cx| w.toggle_focus(window, cx)))
             .on_action(cx.listener(|w, _: &ToggleSidebar, window, cx| {
                 // 专注模式 has no sidebar: asking for it leaves, with the sidebar shown
-                if w.focus_mode.on() { w.leave_focus(window, cx); w.sidebar_open = true; cx.notify(); return; }
-                w.sidebar_open = !w.sidebar_open;
-                cx.notify();
+                if w.focus_mode.on() { w.leave_focus(window, cx); w.set_sidebar(true, cx); return; }
+                let open = !w.sidebar_open;
+                w.set_sidebar(open, cx);
             }))
             .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {
