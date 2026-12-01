@@ -425,8 +425,10 @@ impl Editor {
                 let Some(Menu::Equation { block, offset }) = this.menu.clone() else { return };
                 match ev {
                     TextFieldEvent::Changed => {
-                        let src = field.read(cx).text.clone();
+                        let (src, at_end) = { let f = field.read(cx); (f.text.clone(), f.caret() == f.text.len()) };
                         this.core.set_equation_source(Pos::new(block, offset), &src);
+                        // typing or pasting at the end of a long source keeps it in sight (#516)
+                        if at_end { crate::design::scroll::handle("equation-input").scroll_to_bottom(); }
                         this.changed(window, cx);
                     }
                     TextFieldEvent::Cancel | TextFieldEvent::RightEdge => this.close_equation_editor(true, window, cx),
