@@ -124,7 +124,7 @@ impl Workspace {
     /// hidden, 添加文件夹 after it, the 更新 pill after that.
     pub(crate) fn sidebar_header(&self, first: impl IntoElement, cx: &mut Context<Self>) -> Div {
         let toggle = crate::ui::header_icon("collapse-sidebar", "sidebar")
-            .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+            .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         let head = div()
             .h(px(crate::app::HEADER_H))

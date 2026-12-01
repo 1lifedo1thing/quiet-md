@@ -179,6 +179,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
             ],
             disabled: false,
         },
+        crate::nav_history::menu(),
         Menu {
             name: tr("窗口", "Window").into(),
             items: vec![
@@ -204,7 +205,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-]", ToggleSidebar, None),
+        KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-j", FocusSearch, None),
         KeyBinding::new("cmd-f", FindInDoc, None),
@@ -257,6 +258,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::typewriter::bind_keys(cx);
     crate::zoom::bind_keys(cx);
     crate::focus::bind_keys(cx);
+    crate::nav_history::bind_keys(cx);
 }
 
 /// 退出: the open document is saved first; when that fails its dialog asks
@@ -447,6 +449,8 @@ pub struct Workspace {
     pub row_menu: Option<RowMenu>,
     pub rename: Option<Rename>,
     pub(crate) file_history: crate::file_history::FileHistory,
+    /// 前往 › 后退 / 前进.
+    pub(crate) nav: crate::nav_history::NavHistory,
     /// Last-frame bounds of each row's "…" button, to hang its menu from.
     pub more_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Header "…" menu and its open submenu.
@@ -797,6 +801,7 @@ impl Workspace {
             row_menu: None,
             rename: None,
             file_history: Default::default(),
+            nav: Default::default(),
             more_bounds: Default::default(),
             doc_menu: false,
             on_top: false,
@@ -1249,6 +1254,7 @@ impl Workspace {
         // Web images pasted earlier whose download landed after it closed (#220).
         if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.adopt_remote(cx)); }
         crate::quick_note::used(id, cx);
+        self.nav.visit(id);
         self.reveal_in_tree(id);
         self.sync_sub_pages(cx);
         self.status = SaveStatus::Idle;
@@ -2159,7 +2165,7 @@ impl Workspace {
                         .no_drag()
                         .ml(px(4.))
                         .icon("sidebar")
-                        .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+                        .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
                 .when_some(pill, |d, p| d.child(div().ml(px(8.)).flex().child(p)))
@@ -2432,6 +2438,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &OpenSettings, _, cx| w.show_view(View::Settings, cx)))
             .on_action(cx.listener(|w, _: &OpenAbout, _, cx| w.open_settings(crate::settings::Page::About, cx)))
             .on_action(cx.listener(|w, _: &CheckForUpdates, _, cx| { w.open_settings(crate::settings::Page::About, cx); crate::update::check(true, cx); }))
+            .on_action(cx.listener(|w, _: &crate::nav_history::GoBack, window, cx| w.go(crate::nav_history::Dir::Back, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::nav_history::GoForward, window, cx| w.go(crate::nav_history::Dir::Forward, window, cx)))
             .on_action(cx.listener(|w, _: &NewDoc, window, cx| w.new_doc(window, cx)))
             .on_action(cx.listener(|w, _: &ImportDoc, window, cx| w.open_import(window, cx)))
             .on_action(cx.listener(|w, _: &OpenFile, window, cx| w.open_file_dialog(window, cx)))

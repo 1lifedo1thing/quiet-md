@@ -1574,4 +1574,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("转换为 Quiet 文档？", "Convertir en document Quiet ?"),
     ("转换后会丢失：{}。原文件会移到回收站，可以从那里恢复。", "La conversion supprime : {}. Le fichier d’origine va dans la Corbeille, d’où vous pouvez le restaurer."),
     ("转换", "Convertir"),
+    ("前往", "Aller"),
+    ("后退", "Précédent"),
+    ("前进", "Suivant"),
 ];

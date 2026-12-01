@@ -1574,4 +1574,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("转换为 Quiet 文档？", "Quiet belgesine dönüştürülsün mü?"),
     ("转换后会丢失：{}。原文件会移到回收站，可以从那里恢复。", "Dönüştürünce şunlar kaybolur: {}. Özgün dosya Çöp Kutusu’na gider, oradan geri yükleyebilirsiniz."),
     ("转换", "Dönüştür"),
+    ("前往", "Git"),
+    ("后退", "Geri"),
+    ("前进", "İleri"),
 ];
