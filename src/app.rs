@@ -2023,7 +2023,9 @@ impl Workspace {
         // Too narrow for the path: it folds into one "…" (the path on hover),
         // and the title keeps the room. Left: the sidebar's buttons when it is
         // closed; right: the three actions.
-        let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. };
+        // The sidebar's 更新 pill (a downloaded update), by its button while it is hidden.
+        let pill = if self.sidebar_open { None } else { crate::settings::update_pill(cx) };
+        let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { 72. } else { 0. } };
         let room = pane_w - left - crate::ui::header_right_inset() - 3. * HEADER_ACTIONS_H - 8. - 16.;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
@@ -2051,6 +2053,7 @@ impl Workspace {
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
+                .when_some(pill, |d, p| d.child(div().ml(px(8.)).flex().child(p)))
                 .child(div().mx(px(12.)).child(divider()))
             })
             .child(

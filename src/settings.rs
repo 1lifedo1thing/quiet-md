@@ -1821,32 +1821,28 @@ impl Workspace {
 /// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
-/// The sidebar bar's 更新 pill, only while a new version is on offer:
-/// 更新 downloads it (the pill then fills with its progress), 重启更新
-/// installs it. Labels stay short: the bar keeps 72pt for it at the
-/// narrowest sidebar, and a longer one ellipsizes rather than clips.
+/// The 更新 pill in the window's header, only once a new version has
+/// downloaded and verified in the background (update.rs): one click restarts
+/// into it. Over the sidebar, beside its buttons; with the sidebar hidden, by
+/// the button that shows it again. Labels stay short: the bar keeps 72pt for
+/// it at the narrowest sidebar, and a longer one ellipsizes rather than clips.
 pub(crate) fn update_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> {
     use crate::update::State;
     let state = crate::update::state(cx);
     let (label, tip) = match &state {
-        State::Available(m) => (tr("更新", "Update").to_string(), crate::localized_format!("下载 Quiet {}", "Download Quiet {}", m.version)),
-        State::Downloading(m) => (format!("{:.0}%", crate::update::progress(m) * 100.), crate::localized_format!("正在下载 {}…", "Downloading {}…", m.version)),
-        State::Ready(m, _) => (tr("重启更新", "Restart").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
+        State::Ready(m, _) => (tr("更新", "Update").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
         State::Installing(m) => (tr("即将更新", "Updating").to_string(), crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version)),
         _ => return None,
     };
-    let fill = if let State::Downloading(m) = &state { Some(crate::update::progress(m)) } else { None };
-    let busy = matches!(state, State::Downloading(_) | State::Installing(_));
+    let busy = matches!(state, State::Installing(_));
     Some(div().id("update-pill").no_drag().flex_shrink_1().min_w_0().h(px(24.)).px(px(10.)).relative().overflow_hidden().flex().items_center().justify_center().rounded_full()
         .text_size(px(theme::ui_font_small())).line_height(px(theme::ui_font_small() + 4.)).font_weight(FontWeight::MEDIUM)
         .when(!busy, |d| d.cursor_pointer().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
         .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
-        // Downloading: a fixed width (no jitter as the digits change), filled left
-        // to right behind a moving wave.
-        .when_some(fill, |d, f| d.w(px(56.)).child(ui::wave_fill(f, crate::design::color::primary().opacity(0.18))))
         .child(div().relative().min_w_0().truncate().child(label))
+        .children(crate::devtools::anchor_probe("update-pill"))
         .tip(&tip, None)
-        .on_click(move |_, _, cx| match &state { State::Available(_) => crate::update::download(cx), State::Ready(..) => crate::update::install(cx), _ => {} })
+        .on_click(move |_, _, cx| if let State::Ready(..) = &state { crate::update::install(cx) })
         .into_any_element())
 }
 
