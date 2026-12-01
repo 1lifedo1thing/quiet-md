@@ -2499,7 +2499,7 @@ pub(crate) fn check_save_safety(phase: &str, cx: &mut App) {
         for name in ["A", "B", "C"] {
             let id = store.create_from(&doc(name)).unwrap();
             let open_id = id.clone();
-            let handle = cx.open_window(WindowOptions { focus: false, ..Default::default() }, |window, cx| {
+            let handle = cx.open_window(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
                 cx.new(|cx| Workspace::new_document_window(Some(open_id), None, window, cx))
             }).unwrap();
             handle.update(cx, |ws, _, cx| {

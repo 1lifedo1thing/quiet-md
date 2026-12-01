@@ -103,6 +103,25 @@ type Frames = std::sync::mpsc::Sender<(f64, usize, usize, Vec<u8>)>;
 thread_local! { static RECORDING: std::cell::RefCell<Option<(Instant, Frames)>> = const { std::cell::RefCell::new(None) }; }
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A scripted window's options with it opening where `park` puts it first: past the right
+/// edge of the rightmost display, a sliver showing. It never shows at the remembered spot
+/// (mid-screen) while it waits to be parked. `park` still tries the other spots after.
+pub fn parked(mut options: WindowOptions, cx: &App) -> WindowOptions {
+    let _ = cx;
+    if std::env::var_os("FDL_SCRIPT").is_none() || std::env::var_os("FDL_NOPARK").is_some() { return options }
+    #[cfg(target_os = "macos")]
+    {
+        let size = match options.window_bounds { Some(WindowBounds::Windowed(b)) => b.size, _ => gpui::size(px(1280.), px(800.)) };
+        // GPUI's displays all start at 0,0: the screens' own frames say which edge is outer.
+        if let Some((display, x, y)) = native::open_spot(f32::from(size.width) as f64, f32::from(size.height) as f64) {
+            // Measured from that display's own top-left corner (main_window_options).
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds { origin: point(px(x as f32), px(y as f32)), size }));
+            options.display_id = Some(DisplayId::new(display));
+        }
+    }
+    options
+}
+
 /// Move a scripted window off screen where it still renders (unless `FDL_NOPARK`).
 async fn park(ns_view: usize, cx: &mut AsyncApp) {
     let _ = ns_view;
@@ -780,6 +799,30 @@ mod native {
     /// the windows on the main display. The caller tries them until one stays
     /// visible (a sliver behind the Dock counts as occluded).
     pub fn park_candidates(ns_view: usize) -> Vec<CGPoint> {
+        let w: CGRect = unsafe { let win: *mut Object = msg_send![ns_view as *mut Object, window]; msg_send![win, frame] };
+        spots(w.size.width, w.size.height).into_iter().map(|(_, o)| o).collect()
+    }
+
+    /// Where a scripted window of this size opens (the first of `park_candidates`):
+    /// the display's id and the top-left corner measured from that display's top-left.
+    pub fn open_spot(ww: f64, wh: f64) -> Option<(u64, f64, f64)> {
+        let (screen, o) = spots(ww, wh).into_iter().next()?;
+        unsafe {
+            let list: *mut Object = msg_send![class!(NSScreen), screens];
+            let sc: *mut Object = msg_send![list, objectAtIndex: screen];
+            let f: CGRect = msg_send![sc, frame];
+            let info: *mut Object = msg_send![sc, deviceDescription];
+            let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"NSScreenNumber".as_ptr()];
+            let number: *mut Object = msg_send![info, objectForKey: key];
+            if number.is_null() { return None }
+            let id: u32 = msg_send![number, unsignedIntValue];
+            // AppKit's y runs up from the main display's bottom; GPUI's down from the display's top.
+            Some((id as u64, o.x - f.origin.x, f.origin.y + f.size.height - (o.y + wh)))
+        }
+    }
+
+    /// `park_candidates` for a window of `ww` × `wh`, each with the index of its screen.
+    fn spots(ww: f64, wh: f64) -> Vec<(usize, CGPoint)> {
         use core_graphics::geometry::CGSize;
         const SLIVER: f64 = 24.;
         fn intersects(a: &CGRect, b: &CGRect) -> bool {
@@ -789,10 +832,6 @@ mod native {
                 && b.origin.y < a.origin.y + a.size.height
         }
         unsafe {
-            let view = ns_view as *mut Object;
-            let win: *mut Object = msg_send![view, window];
-            let w: CGRect = msg_send![win, frame];
-            let (ww, wh) = (w.size.width, w.size.height);
             let list: *mut Object = msg_send![class!(NSScreen), screens];
             let n: usize = msg_send![list, count];
             let screens: Vec<CGRect> = (0..n)
@@ -816,11 +855,11 @@ mod native {
                 ] {
                     let r = CGRect::new(&o, &CGSize::new(ww, wh));
                     if !screens.iter().enumerate().any(|(j, f)| j != i && intersects(&r, f)) {
-                        out.push(o);
+                        out.push((i, o));
                     }
                 }
             }
-            out.sort_by(|a, b| b.x.total_cmp(&a.x));
+            out.sort_by(|a, b| b.1.x.total_cmp(&a.1.x));
             out
         }
     }

@@ -27,6 +27,7 @@ mod devtools {
     pub fn scripted() -> bool { crate::selftest::active() }
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
     pub fn opened(_: &mut gpui::Window, _: &mut gpui::App) {}
+    pub fn parked(options: gpui::WindowOptions, _: &gpui::App) -> gpui::WindowOptions { options }
     pub fn take_pick() -> Option<Vec<std::path::PathBuf>> { None }
     pub fn file_drag() -> bool { false }
     pub fn rows_begin(_: &gpui::Window) {}
@@ -169,7 +170,7 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
 
 /// The main window, at `at` or else the remembered spot.
 pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &mut App) {
-    let options = main_window_options(scripted, at, cx);
+    let options = devtools::parked(main_window_options(scripted, at, cx), cx);
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
@@ -182,7 +183,7 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 /// window of its own and this one closes, so opening a file from the Finder brings up that file
 /// alone (#523).
 pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
-    let options = WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) };
+    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
     cx.open_window(options, |window, cx| {
         devtools::start(window, cx);
         cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
