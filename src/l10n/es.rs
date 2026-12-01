@@ -289,6 +289,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("切换为列表视图", "Ver como lista"),
     ("当前列表暂无内容", "Aún no hay nada aquí"),
     ("标题", "Título"),
+    ("类型", "Tipo"),
     ("空白文档", "Sin título"),
     ("退出", "Salir"),
     ("退出批量操作", "Salir de la selección"),

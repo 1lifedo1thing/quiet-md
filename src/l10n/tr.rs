@@ -302,6 +302,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("切换为列表视图", "Liste görünümü"),
     ("当前列表暂无内容", "Burada henüz hiçbir şey yok"),
     ("标题", "Başlık"),
+    ("类型", "Tür"),
     ("空白文档", "Adsız"),
     ("退出", "Çık"),
     ("退出批量操作", "Seçimden çık"),

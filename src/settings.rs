@@ -2109,6 +2109,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "切换为列表视图" => "Switch to list view",
         "当前列表暂无内容" => "Nothing here yet",
         "标题" => "Title",
+        "类型" => "Kind",
         "空白文档" => "Untitled",
         "退出" => "Exit",
         "退出批量操作" => "Exit selection mode",
