@@ -180,7 +180,12 @@ impl Workspace {
                 for (e, off) in pinned.iter().zip(offsets) {
                     rows = rows.child(self.pin_row(&e.id, off, self.doc_row(e, "pinned", 0, false, cx)));
                 }
-                fixed = fixed.child(rows);
+                // Keep the shortcuts above the main list, with room for the main rows
+                // and the footer even when there are more pins than fit in the window.
+                let scroll = window.use_keyed_state("sidebar-pinned-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
+                fixed = fixed.child(div().id("sidebar-pinned").max_h(window.viewport_size().height / 3.)
+                    .overflow_y_scroll().track_scroll(&scroll).child(rows)
+                    .child(crate::design::scroll::bar("sidebar-pinned", &scroll, 0.)));
             }
             fixed = fixed.child(div().h(px(GROUP_GAP - SECTION_TOP)));
         }
