@@ -2139,20 +2139,24 @@ impl Store {
     /// Links, data and files outside the library stay as written. `assets_only`: only
     /// those that are in a library's images folder here.
     fn sources_here(&self, id: &str, doc: &mut Document, assets_only: bool) {
-        let tops = self.library_tops(id);
+        // Looked up for the first source that needs it: walking up for the libraries took a
+        // `stat` per folder level for every page listed, most of which have no sources.
+        let tops = std::cell::OnceCell::new();
+        let tops = || tops.get_or_init(|| self.library_tops(id));
+        let assets = std::cell::OnceCell::new();
+        let assets = || assets.get_or_init(|| tops().iter().map(|t| Self::assets_in(t)).collect::<Vec<PathBuf>>());
         let here = |src: &str| -> Option<PathBuf> {
             if src.is_empty() || src.contains("://") || src.starts_with("data:") { return None }
             if !crate::paths::is_absolute_anywhere(src) {
                 // As `image_path_in` has read them: a folder in it, no scheme.
                 if !(src.contains(['/', '\\']) && !src.contains(':')) { return None }
-                let at: Vec<PathBuf> = tops.iter().map(|t| crate::paths::resolve(src, t)).collect();
+                let at: Vec<PathBuf> = tops().iter().map(|t| crate::paths::resolve(src, t)).collect();
                 return at.iter().find(|p| p.fs_exists()).or(at.first()).cloned();
             }
             if Path::new(src).fs_is_absolute() && Path::new(src).fs_exists() { return None }
-            tops.iter().find_map(|t| in_assets(t, src))
+            tops().iter().find_map(|t| in_assets(t, src))
         };
-        let assets: Vec<PathBuf> = tops.iter().map(|t| Self::assets_in(t)).collect();
-        doc.map_sources(|src| here(src).filter(|p| !assets_only || assets.iter().any(|a| p.starts_with(a))).map(|p| p.to_string_lossy().into_owned()));
+        doc.map_sources(|src| here(src).filter(|p| !assets_only || assets().iter().any(|a| p.starts_with(a))).map(|p| p.to_string_lossy().into_owned()));
     }
 
     /// `doc` with its library's own files written relative to it with `/`
