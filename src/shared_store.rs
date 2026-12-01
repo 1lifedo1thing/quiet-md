@@ -395,6 +395,10 @@ impl SharedStore {
     /// The file of `id` while it is still only in iCloud (#406).
     pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
+    pub fn markdown_load(&self, id: &str) -> Option<crate::store::MarkdownLoad> { self.on(id, |s| s.markdown_load(id)).flatten() }
+    pub fn finish_markdown_load(&self, id: &str, read: crate::store::ReadMarkdown, shared: bool) -> Result<Document> {
+        self.on_res(id, |s| s.finish_markdown_load(id, read, shared))
+    }
     pub fn forget_loaded(&self, id: &str) { self.on(id, |s| s.forget_loaded(id)); }
     pub fn recover_later(&self, doc: &Document) -> Result<()> { self.put(None, |s, _| s.recover_later(doc)) }
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> { self.on_res(id, |s| s.save(id, doc)).map(|m| self.as_row(id, m)) }

@@ -433,6 +433,11 @@ pub struct Workspace {
     /// The document being read off the main thread because it was still
     /// only in iCloud (#406); opened when it arrives unless another was.
     pub downloading: Option<String>,
+    /// A big Markdown page being read and parsed off the main thread (`Store::markdown_load`),
+    /// opened when it is ready unless another was opened, or another view shown, meanwhile;
+    /// and what was read for it, taken by `try_open`.
+    pub opening: Option<String>,
+    preloaded: Option<(String, anyhow::Result<crate::store::ReadMarkdown>)>,
     pub status: SaveStatus,
     pub row_menu: Option<RowMenu>,
     pub rename: Option<Rename>,
@@ -763,6 +768,8 @@ impl Workspace {
             window: window.window_handle(),
             search_open: false,
             downloading: None,
+            opening: None,
+            preloaded: None,
             status: SaveStatus::Idle,
             row_menu: None,
             rename: None,
@@ -1007,10 +1014,45 @@ impl Workspace {
         }).detach();
     }
 
+    /// Where the page goes while a big one is read and nothing is open yet (at launch): its title,
+    /// quietly, so the window says what it is doing.
+    fn opening_placeholder(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.opening.as_deref()?;
+        let title = self.entries.iter().find(|e| e.id == id).map(|e| e.title.to_string()).filter(|t| !t.is_empty()).unwrap_or_default();
+        let g = crate::design::geo();
+        let text = if title.is_empty() { crate::settings::tr("正在打开…", "Opening…").to_string() }
+            else { format!("{} {title}…", crate::settings::tr("正在打开", "Opening")) };
+        Some(div().absolute().inset_0().flex().items_center().justify_center()
+            .text_size(px(g.text)).text_color(crate::design::color::muted_foreground()).child(text).into_any_element())
+    }
+
+    /// Read and parse a big Markdown page on another thread, then open it: the window (and
+    /// what it shows now) stays responsive meanwhile. All that touches the library or the other
+    /// windows happens in `try_open` once it is read, as for any page.
+    fn load_then_open(&mut self, id: &str, job: crate::store::MarkdownLoad, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = Some(id.to_string());
+        let target = id.to_string();
+        let read = cx.background_spawn(async move { job.run() });
+        cx.spawn_in(window, async move |this, cx| {
+            let r = read.await;
+            let _ = this.update_in(cx, |w, window, cx| {
+                if w.opening.as_deref() != Some(target.as_str()) { return }
+                if w.view != View::Doc { w.opening = None; cx.notify(); return }
+                w.preloaded = Some((target.clone(), r));
+                w.open(&target, window, cx);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     /// Show `id`; false when it could not be opened (or the open document
     /// could not be saved first, see [`Self::save_before`]).
     pub fn try_open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let _s = crate::devtools::span("try-open");
+        // Another page asked for while a big one is read (the one on screen included): that one
+        // is not opened when it is ready.
+        if self.opening.as_deref().is_some_and(|o| o != id) { self.opening = None; self.preloaded = None; cx.notify(); }
         // A snapshot is on screen: back to the live document before anything
         // else touches the editor.
         if self.history.is_some() { self.close_history(cx); }
@@ -1048,11 +1090,19 @@ impl Workspace {
             return false;
         }
         self.downloading = None;
+        // A big Markdown page is read and parsed off the main thread first, then opened here.
+        let preloaded = self.preloaded.take().filter(|(i, _)| i == id).map(|(_, r)| r);
+        if preloaded.is_none() && let Some(job) = self.store.markdown_load(id) {
+            if self.opening.as_deref() != Some(id) { self.load_then_open(id, job, window, cx); }
+            return false;
+        }
+        self.opening = None;
         // The baseline is the library's, by id: a twin through a nested top-level folder (another library) sets its own.
         let shared = cx.windows().into_iter().filter(|w| w.window_id() != window.window_handle().window_id()).filter_map(|w| w.downcast::<Workspace>())
             .any(|w| w.update(cx, |ws, _, _| ws.current.as_deref() == Some(id)).unwrap_or(false))
             || !crate::table::note_editors(id, None).is_empty();
-        let doc = match self.store.load_for_edit(id, shared) {
+        let loaded = match preloaded { Some(r) => r.and_then(|read| self.store.finish_markdown_load(id, read, shared)), None => self.store.load_for_edit(id, shared) };
+        let doc = match loaded {
             Ok(d) => d,
             Err(e) => {
                 self.show_toast_with(crate::design::Toast::new(ToastKind::Error, crate::settings::tr("打开文档失败", "Opening the document failed")).description(crate::settings::diagnostic(&e.to_string())), cx);
@@ -2250,7 +2300,8 @@ impl Render for Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .children(self.editor.clone()),
+                                .children(self.editor.clone())
+                                .children(self.editor.is_none().then(|| self.opening_placeholder(cx)).flatten()),
                         )
                         .children(self.render_shortcuts(cx)),
                 )

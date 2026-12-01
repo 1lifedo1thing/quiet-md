@@ -577,6 +577,24 @@ struct Batch { lock: Option<WriteLock>, depth: u32, index: std::cell::Cell<bool>
 /// cannot say split by device, `.quiet/meta/<device id>.json` (`meta.rs`).
 pub const FORMAT: u32 = 6;
 
+/// Markdown pages this big are read and parsed off the main thread when opened (`Store::markdown_load`):
+/// a 100 MB file took about 0.8 s to parse, which held the window.
+pub const OFF_THREAD_BYTES: u64 = 1 << 20;
+
+/// A big Markdown page to read and parse on another thread: `run` needs nothing of the `Store`.
+pub struct MarkdownLoad { path: PathBuf, title: String, base: Option<PathBuf> }
+
+/// What `MarkdownLoad::run` read: the text, as the baseline, and the parsed page.
+pub struct ReadMarkdown { path: PathBuf, text: String, doc: Document }
+
+impl MarkdownLoad {
+    pub fn run(self) -> Result<ReadMarkdown> {
+        let text = crate::vfs::read_to_string(&self.path)?;
+        let doc = crate::markdown::parse_file(&text, &self.title, self.base.as_deref());
+        Ok(ReadMarkdown { path: self.path, text, doc })
+    }
+}
+
 /// `load` of a document still in iCloud.
 pub const NOT_DOWNLOADED: &str = "这篇文档还在从 iCloud 下载，请稍后再打开";
 /// The hidden folder holding the library's own data.
@@ -2098,7 +2116,13 @@ impl Store {
             self.sources_here(id, &mut doc, false);
             return Ok(doc);
         }
-        let mut doc = crate::markdown::parse_file(text, &self.markdown_title(id), self.base(id).as_deref());
+        let doc = crate::markdown::parse_file(text, &self.markdown_title(id), self.base(id).as_deref());
+        Ok(self.markdown_after_parse(id, text, doc))
+    }
+
+    /// What a parsed Markdown page takes from the library: the rest of `parse_doc`, also run on
+    /// a page parsed off the main thread (`MarkdownLoad`).
+    fn markdown_after_parse(&self, id: &str, text: &str, mut doc: Document) -> Document {
         // Column widths set here, which the file cannot hold.
         if let Some(w) = self.index.get(id).map(|m| &m.table_widths).filter(|w| !w.is_empty()) { crate::markdown::apply_table_widths(&mut doc.blocks, w); }
         // A library file's `![](pics/a.png)` is beside it, as anywhere else.
@@ -2111,6 +2135,25 @@ impl Store {
         // What is not beside it is the library's (`.assets/…`, as older builds wrote
         // it), or another system's absolute path to one of its files.
         if self.base(id).is_none() { self.sources_here(id, &mut doc, true); }
+        doc
+    }
+
+    /// A Markdown page of `OFF_THREAD_BYTES` or more, to read and parse off the main thread
+    /// (`MarkdownLoad::run`) and finish with `finish_markdown_load`. None for anything else, which
+    /// `load_for_edit` reads as before, its errors included.
+    pub fn markdown_load(&self, id: &str) -> Option<MarkdownLoad> {
+        if !self.index.contains_key(id) || !self.is_markdown(id) || matches!(self.kind(id), DocKind::Board | DocKind::Table) { return None }
+        let path = self.path(id);
+        if crate::vfs::is_dataless(&path) || crate::vfs::metadata(&path).ok()?.len() < OFF_THREAD_BYTES { return None }
+        Some(MarkdownLoad { title: self.markdown_title(id), base: self.base(id), path })
+    }
+
+    /// `load_for_edit` for a page `MarkdownLoad::run` read and parsed: what it takes from the
+    /// library, and the baseline it was read at. An error when the page has gone or moved since.
+    pub fn finish_markdown_load(&self, id: &str, read: ReadMarkdown, shared: bool) -> Result<Document> {
+        anyhow::ensure!(self.index.contains_key(id) && self.path(id) == read.path, "文档在读取时被移动或删除了");
+        let doc = self.markdown_after_parse(id, &read.text, read.doc);
+        if !shared { self.loaded.borrow_mut().insert(id.to_string(), read.text); self.written.borrow_mut().remove(id); }
         Ok(doc)
     }
 
