@@ -728,9 +728,41 @@ fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
 /// either the old or the new contents.
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> { write_atomic_then(path, bytes, true) }
 
+/// How far a file is pushed to the disk before it replaces the old one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Flush {
+    /// Into the drive's own storage (F_FULLFSYNC on Apple systems): once written it survives a
+    /// power cut. Documents, the 回收站, history, the FORMAT marker and migration plans.
+    Full,
+    /// Ordered before the rename that follows (F_BARRIERFSYNC on Apple systems): a power cut leaves
+    /// the old file or the new one, never a torn one, without waiting for the drive's cache. The
+    /// metadata shards (`meta::put_shard`); a write of many ends with one `Full` sync of their
+    /// folder, which flushes the drive's cache for all of them. Elsewhere the same as `Full`.
+    Ordered,
+}
+
+/// `file.sync_all()`, or with `Flush::Ordered` the barrier where the system has one.
+pub(crate) fn sync_file(file: &crate::vfs::File, flush: Flush) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    if flush == Flush::Ordered {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
+        const F_BARRIERFSYNC: i32 = 85;
+        // SAFETY: the descriptor is `file`'s own and open; F_BARRIERFSYNC takes no argument.
+        if unsafe { fcntl(file.as_raw_fd(), F_BARRIERFSYNC) } == 0 { return Ok(()) }
+        // A file system without barriers: the full sync below.
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = flush;
+    file.sync_all()
+}
+
 /// `write_atomic`; without `sync_dir` the folder's entry is left for the
 /// caller to sync (a batch syncs each folder once, before its index).
-fn write_atomic_then(path: &std::path::Path, bytes: &[u8], sync_dir: bool) -> Result<()> {
+fn write_atomic_then(path: &std::path::Path, bytes: &[u8], sync_dir: bool) -> Result<()> { write_atomic_with(path, bytes, sync_dir, Flush::Full) }
+
+/// `write_atomic_then` with the file synced as far as `flush` says before its rename.
+pub(crate) fn write_atomic_with(path: &std::path::Path, bytes: &[u8], sync_dir: bool, flush: Flush) -> Result<()> {
     if held(path) { return Err(not_written(path)) }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -740,11 +772,13 @@ fn write_atomic_then(path: &std::path::Path, bytes: &[u8], sync_dir: bool) -> Re
     let result = (|| -> Result<()> {
         let mut file = crate::vfs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        sync_file(&file, flush)?;
         drop(file);
+        #[cfg(test)]
+        if meta::crash_point() { anyhow::bail!("simulated crash before replacing {}", path.display()) }
         replace(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
         #[cfg(unix)]
-        if sync_dir && let Some(parent) = path.parent() { crate::vfs::File::open(parent)?.sync_all()?; }
+        if sync_dir && let Some(parent) = path.parent() { sync_file(&crate::vfs::File::open(parent)?, flush)?; }
         // Windows has no directory fsync; the rename is as far as it goes.
         #[cfg(not(unix))]
         let _ = sync_dir;
@@ -5489,6 +5523,55 @@ mod tests {
         meta::commit(&lib.0, &dev("bbbb"), &Default::default(), vec![(x.clone(), "pinned".into(), false.into())], &mut vec![]).unwrap();
         a.set_width(&x, PageWidth::Standard).unwrap();
         assert!(!a.list().into_iter().find(|e| e.id == x).unwrap().meta.pinned);
+    }
+
+    /// The metadata shards are ordered, not flushed, one by one (`meta::put_shard`, `Flush::Ordered`):
+    /// a write stopped part way must leave every shard as it was or as it was going to be.
+    #[test]
+    fn a_shard_write_stopped_part_way_leaves_each_shard_old_or_new() {
+        let lib = Lib::new("meta-crash");
+        let d = dev("cccc");
+        let ids: Vec<String> = (0..400).map(|i| format!("item-{i:03}")).collect();
+        let set = |on: bool| ids.iter().map(|i| (i.clone(), "pinned".to_string(), serde_json::Value::Bool(on))).collect::<Vec<_>>();
+        meta::commit(&lib.0, &d, &Default::default(), set(true), &mut vec![]).unwrap();
+        let shards = || -> Vec<PathBuf> {
+            let mut out = vec![];
+            let mut todo = vec![lib.0.clone()];
+            while let Some(dir) = todo.pop() {
+                for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let p = e.path();
+                    if p.is_dir() { todo.push(p) }
+                    else if p.parent().is_some_and(|d| d.ends_with("cccc")) && p.extension().is_some_and(|x| x == "json") && p.file_name() != Some("device.json".as_ref()) { out.push(p) }
+                }
+            }
+            out.sort();
+            out
+        };
+        // Each shard's items, all with one value: the old one or the new one.
+        let state = |p: &Path| -> Option<bool> {
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap_or_else(|e| panic!("{} torn: {e}", p.display()));
+            let pins: Vec<bool> = v["items"].as_object().unwrap().values().map(|f| f["pinned"][0].as_bool().unwrap()).collect();
+            assert!(pins.iter().all(|b| *b == pins[0]), "{} mixes old and new", p.display());
+            pins.first().copied()
+        };
+        let before = shards();
+        assert!(before.len() > 32, "the items spread over the shards: {}", before.len());
+        for stop in [0, 1, 7, 30, 63] {
+            meta::set_crash_after(Some(stop));
+            let r = meta::commit(&lib.0, &d, &Default::default(), set(false), &mut vec![]);
+            meta::set_crash_after(None);
+            assert!(r.is_err(), "the write stopped after {stop} shards");
+            let after = shards();
+            assert_eq!(after, before, "no shard lost or added");
+            let new = after.iter().filter(|p| state(p) == Some(false)).count();
+            assert!(new <= stop, "{new} shards new after {stop} written");
+            // Back to all old for the next round.
+            meta::commit(&lib.0, &d, &Default::default(), set(true), &mut vec![]).unwrap();
+        }
+        // A crash leaves its temporary file behind: it is ignored, and the whole write then lands.
+        std::fs::write(before[0].with_extension("json.0000.tmp"), b"{ torn").unwrap();
+        meta::commit(&lib.0, &d, &Default::default(), set(false), &mut vec![]).unwrap();
+        assert!(shards().iter().all(|p| state(p) == Some(false)));
     }
 
     fn loads() -> usize { META_LOADS.with(|n| n.get()) }
