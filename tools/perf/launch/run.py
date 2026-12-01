@@ -85,6 +85,8 @@ def parse(log):
         d = dict(x.split('=', 1) for x in kv if '=' in x)
         if kind == 'start':
             ev['load'] = float(d['load'])
+        elif kind == 'occlusion':
+            ev['visible'] = d['visible'] == '1'
         elif kind == 'order':
             ev['order'] = float(d['t']); ev['fps'] = int(d['fps']); ev['scale'] = float(d['scale'])
         elif kind == 'commit':
@@ -266,6 +268,15 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     for line in (work / 'qperf.log').read_text().splitlines():
         if line.startswith('qperf start'):
             start = float(re.search(r'epoch=([\d.]+)', line).group(1))
+    if ev.get('visible') is False:
+        # Covered when the run ended (the screen locked, most often): nothing was drawn to time.
+        res['occluded'] = True
+        print(f'warning: {label} {name}: the window was covered (screen locked?): no frame timings', file=sys.stderr)
+    meta = [f.stat().st_mtime for f in (lib / '.quiet' / 'meta').rglob('*') if f.is_file()] if (lib / '.quiet' / 'meta').is_dir() else []
+    if start and meta and max(meta) > start:
+        # The last metadata write of the run (a first open ends by writing every note's shard):
+        # timed from the files, so it holds behind a lock screen too.
+        res['meta_written'] = round((max(meta) - start) * 1e3, 2)
     if start and 'window_epoch' in seen:
         res['window'] = round((seen['window_epoch'] - start) * 1e3, 2)
         res['bounds'] = seen['bounds']
@@ -343,7 +354,7 @@ def main():
                     r['run'] = i
                     with results.open('a') as f:
                         f.write(json.dumps(r) + '\n')
-                    brief = {k: r.get(k) for k in ('window', 'first_present', 'content', 'footprint_mib', 'idle_cpu_pct')}
+                    brief = {k: r.get(k) for k in ('window', 'first_present', 'content', 'meta_written', 'footprint_mib', 'idle_cpu_pct')}
                     print(name, label, i, json.dumps(brief), flush=True)
                     if sc['mode'] == 'first':
                         shutil.rmtree(lib.parent, ignore_errors=True)
