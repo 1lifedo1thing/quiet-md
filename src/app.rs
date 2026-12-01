@@ -416,6 +416,9 @@ pub struct Workspace {
     /// Narrowing the window hid the sidebar (not the user): widening it until
     /// the sidebar fits shows it again.
     pub(crate) sidebar_auto_hidden: bool,
+    /// A main window opened unseen to take Markdown files from outside the library (#523): it closes
+    /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
+    pub(crate) for_files: bool,
     pub folder_current: Option<String>,
     pub create_menu: Option<(Option<String>, Point<Pixels>)>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
@@ -750,6 +753,7 @@ impl Workspace {
             widen_from: None,
             keyboard_inset: 0.,
             sidebar_auto_hidden: false,
+            for_files: false,
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
