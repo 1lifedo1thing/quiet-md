@@ -286,6 +286,8 @@ pub struct Editor {
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
+    /// The outline's measured width, and the generation and UI font it was measured for.
+    pub(super) cat_width: (Option<(u64, &'static str)>, f32),
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -535,6 +537,7 @@ impl Editor {
             sub_pages: vec![],
             cat_entries: Rc::default(),
             cat_generation: None,
+            cat_width: (None, 0.),
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -659,6 +662,7 @@ impl Editor {
         self.menu = None;
         self.slash = None;
         self.cat_generation = None;
+        self.cat_width.0 = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
         self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
