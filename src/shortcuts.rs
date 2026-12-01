@@ -32,6 +32,9 @@ pub fn mac() -> bool {
     #[cfg(not(target_family = "wasm"))] { cfg!(target_vendor = "apple") }
 }
 
+/// The ⌘ of a ⌘-click as the hints write it (`keys`): ⌘ on the Mac, Ctrl elsewhere.
+pub fn secondary(m: &gpui::Modifiers) -> bool { if mac() { m.platform } else { m.control } }
+
 pub fn init(cx: &mut App) {
     // First launch runs this twice (its pages, then `main::start`): by then the
     // bound keys are PC-mapped and customized, and mapping ctrl-a again would
@@ -618,6 +621,8 @@ mod key_text_tests {
         assert_eq!(w("⌘ + Control + C"), "Ctrl + Shift + C");
         assert_eq!(w("⌘ ⌃ C"), "Ctrl+Shift+C");
         assert_eq!(w("搜索(⌘ + J)"), "搜索(Ctrl + J)");
+        assert_eq!(w("⌘ + click"), "Ctrl + click");
+        assert_eq!(w("⌘ + 点击"), "Ctrl + 点击");
         assert_eq!(w("⌘ + ⌥ + Home"), "Ctrl + Alt + Home");
         assert_eq!(w("⌘C / ⌘X / ⌘V"), "Ctrl+C / Ctrl+X / Ctrl+V");
         assert_eq!(w("⌘⇧← / ⌘⇧↓"), "Shift+Home / Ctrl+Shift+End");

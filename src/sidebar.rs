@@ -119,23 +119,33 @@ impl Workspace {
     /// 回收站's 返回) and the toggle that hides the sidebar, HEADER_ACTIONS_GAP apart like a folder
     /// page's header buttons. The toggle sits in the same spot in every sidebar; hidden, it waits
     /// by the traffic lights.
+    /// Windows and Linux have no traffic lights (their caption buttons are at the right): the
+    /// toggle starts the row at the window's left padding, where it also waits with the sidebar
+    /// hidden, 添加文件夹 after it, the 更新 pill after that.
     pub(crate) fn sidebar_header(&self, first: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        div()
+        let toggle = crate::ui::header_icon("collapse-sidebar", "sidebar")
+            .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+            .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
+        let head = div()
             .h(px(crate::app::HEADER_H))
             .mb(px(-LIST_LIFT))
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(theme::TRAFFIC_LIGHTS_W))
+            .title_bar();
+        if !theme::TRAFFIC_LIGHTS {
+            return head.pl(px(theme::TRAFFIC_LIGHTS_W + 4.)).pr(px(SB_X + 4.))
+                .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(toggle).child(first))
+                .children(crate::settings::update_pill(cx).map(|p| div().ml(px(8.)).flex().child(p)))
+                .child(div().flex_1());
+        }
+        head.pl(px(theme::TRAFFIC_LIGHTS_W))
             .pr(px(SB_X + 4.))
-            .title_bar()
             .child(div().flex_1())
             .children(crate::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
                 .child(first)
-                .child(crate::ui::header_icon("collapse-sidebar", "sidebar")
-                    .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)))))
+                .child(toggle))
     }
 
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
