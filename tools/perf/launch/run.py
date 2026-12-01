@@ -212,11 +212,13 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     env.update({k: str(v) for k, v in sc.get('probe', {}).items()})
     if args.allocs:
         env['QPERF_ALLOCS'] = '1'
-    argv = [str(exe), '-ApplePersistenceIgnoreState', 'YES'] + ([str(lib / sc['open'])] if sc.get('open') else [])
+    if args.malloc_stacks:
+        env['MallocStackLogging'] = '1'
+    argv = [str(exe), '-ApplePersistenceIgnoreState', 'YES', *args.arg] + ([str(lib / sc['open'])] if sc.get('open') else [])
     with (work / 'app.out').open('w') as out:
         p = subprocess.Popen(argv, env=env, stdout=out, stderr=out)
     seen = {}
-    guard = subprocess.Popen([tools['winguard'], str(p.pid), str(sc['seconds'] + 15)], stdout=subprocess.PIPE, text=True)
+    guard = subprocess.Popen([tools['winguard'], str(p.pid), str((args.seconds or sc['seconds']) + 15)], stdout=subprocess.PIPE, text=True)
     def watch():
         for line in guard.stdout:
             word, *v = line.split()
@@ -227,16 +229,26 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     t = threading.Thread(target=watch); t.start()
     sampler = None
     if args.sample:
-        # A call-stack profile from launch (macOS `sample`, 1 ms interval): use a build with symbols.
-        sampler = subprocess.Popen(['sample', str(p.pid), str(args.sample), '1', '-mayDie', '-file', str(work / 'sample.txt')],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # A call-stack profile (macOS `sample`, 1 ms interval) from launch or from --sample-at seconds
+        # after it: use a build with symbols.
+        def start_sampler():
+            nonlocal sampler
+            if args.sample_at: time.sleep(args.sample_at)
+            if p.poll() is None:
+                sampler = subprocess.Popen(['sample', str(p.pid), str(args.sample), '1', '-mayDie', '-file', str(work / 'sample.txt')],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=start_sampler, daemon=True).start()
     samples = []
-    end = time.monotonic() + sc['seconds']
+    end = time.monotonic() + (args.seconds or sc['seconds'])
     while time.monotonic() < end and p.poll() is None:
         u = usage.read(p.pid)
         if u: samples.append(u)
         time.sleep(0.25)
     final = usage.read(p.pid)
+    if args.malloc_stacks and p.poll() is None:
+        # Live heap by allocating stack (MallocStackLogging): what holds the memory, by code path.
+        with (work / 'malloc_history.txt').open('w') as f:
+            subprocess.run(['malloc_history', str(p.pid), '-allBySize'], stdout=f, stderr=subprocess.DEVNULL)
     if args.footprint and p.poll() is None:
         # The memory by category (macOS `footprint`) just before the app quits.
         with (work / 'footprint.txt').open('w') as f:
@@ -282,15 +294,19 @@ def main():
     ap.add_argument('--idle-seconds', type=float, default=3, help='CPU is averaged over the last seconds of each run')
     ap.add_argument('--pause', type=float, default=1.5, help='seconds between runs')
     ap.add_argument('--park', choices=['edge', 'sliver'], default='sliver', help='sliver (default): past the outer edge, 24 pt showing; edge: the whole window against it')
-    ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile from launch, to <run>/sample.txt')
+    ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile, to <run>/sample.txt')
+    ap.add_argument('--sample-at', type=float, default=0, help='start the profile this many seconds after launch')
+    ap.add_argument('--seconds', type=float, default=0, help='run each scenario this long instead of its own time')
     ap.add_argument('--footprint', action='store_true', help='save `footprint -p` at the end of each run to <run>/footprint.txt')
     ap.add_argument('--allocs', action='store_true', help='log Metal textures and buffers of 1 MB or more with their stacks (qperf alloc lines)')
+    ap.add_argument('--malloc-stacks', action='store_true', help='MallocStackLogging, and `malloc_history -allBySize` at the end to <run>/malloc_history.txt')
+    ap.add_argument('--arg', action='append', default=[], help='an extra argument for the app (repeatable), e.g. a -Default value for this process only')
     ap.add_argument('--check', action='store_true', help='launch the first build once on an empty library and print where its window is')
     ap.add_argument('scenarios', nargs='*', choices=sorted(SCENARIOS))
     args = ap.parse_args()
     apps = [a.split('=', 1) for a in args.app]
     args.out.mkdir(parents=True, exist_ok=True)
-    tools = dict(dylib=tool(args.out, 'qperf.dylib', 'qperf.m', ['-dynamiclib', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore']),
+    tools = dict(dylib=tool(args.out, 'qperf.dylib', 'qperf.m', ['-dynamiclib', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface']),
                  winguard=tool(args.out, 'winguard', 'winguard.m', ['-fobjc-arc', '-framework', 'Cocoa']),
                  thumbdiff=tool(args.out, 'thumbdiff', 'thumbdiff.c', []))
     usage = Usage()

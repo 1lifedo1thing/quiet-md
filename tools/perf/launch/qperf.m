@@ -143,6 +143,20 @@ static void log_alloc(NSString *what, double mb) {
     }
     emit([NSString stringWithFormat:@"qperf alloc t=%.2f mb=%.1f %@ stack=%@", now_rel(), mb, what, [frames componentsJoinedByString:@" | "]]);
 }
+/// QPERF_ALLOCS also logs every IOSurface made in the process, whoever makes it (window
+/// backing stores, layers the system draws for views), by interposing IOSurfaceCreate.
+#import <IOSurface/IOSurface.h>
+static IOSurfaceRef qperf_IOSurfaceCreate(CFDictionaryRef props) {
+    IOSurfaceRef s = IOSurfaceCreate(props);
+    if (s && getenv("QPERF_ALLOCS"))
+        log_alloc([NSString stringWithFormat:@"iosurface %zux%zu fmt=%x", IOSurfaceGetWidth(s), IOSurfaceGetHeight(s), (unsigned)IOSurfaceGetPixelFormat(s)],
+                  IOSurfaceGetAllocSize(s) / 1048576.0);
+    return s;
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *replacement, *original; } qperf_interpose[] = {
+    {(const void *)qperf_IOSurfaceCreate, (const void *)IOSurfaceCreate},
+};
+
 static void hook_device(id<MTLDevice> dev) {
     static BOOL done; if (done || !getenv("QPERF_ALLOCS")) return; done = YES;
     Class cls = [(NSObject *)dev class];
