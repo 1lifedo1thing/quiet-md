@@ -120,7 +120,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
         BlockKind::Table(t) => {
             t.col_widths.iter().for_each(|w| w.to_bits().hash(h));
-            (t.header_rows, t.header_col).hash(h);
+            (t.header_rows, t.header_col, t.caption.as_ref().map(String::len)).hash(h);
             for row in &t.rows {
                 for cell in row {
                     (cell.colspan, cell.rowspan, &cell.bg, &cell.valign).hash(h);
@@ -2015,6 +2015,12 @@ impl Render for Editor {
         // the board draws, and its keys and pointer handlers sit under it).
         if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
         if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
+        // Which caption (if any) is being typed in this frame. Captions that
+        // are not focused render their inline formulas instead of the source.
+        let editing = self.captions.iter()
+            .find(|(_, (f, _))| f.read(cx).focus_handle(cx).is_focused(window))
+            .map(|(id, _)| *id);
+        self.caption_editing = (!self.read_only).then_some(editing).flatten();
         let el = self.render_editor(window, cx).into_any_element();
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el

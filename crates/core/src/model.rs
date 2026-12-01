@@ -441,6 +441,8 @@ pub struct Table {
     pub header_rows: usize,
     /// The first column is a header column (标题列).
     pub header_col: bool,
+    /// 表注: one free-text line above the table, never numbered.
+    pub caption: Option<String>,
     /// A full rows × columns grid; slots hidden under a merged cell hold
     /// [`TableCell::covered`] (DocxXML simply omits them).
     pub rows: Vec<Vec<TableCell>>,
@@ -1243,7 +1245,7 @@ mod tests {
         let rows = (0..nr)
             .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
             .collect();
-        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, rows }
+        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows }
     }
 
     fn text(t: &Table, r: usize, c: usize) -> String {

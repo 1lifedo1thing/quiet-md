@@ -4243,6 +4243,36 @@ mod tests {
     }
 
     #[test]
+    fn a_table_caption_survives_editing_saving_and_reopening() {
+        let mut c = doc("<title>T</title><table><tr><td><p>a</p></td></tr></table><p>b</p>");
+        let t = c.doc.blocks[0].id;
+        // 编辑表注:界面按 Typing 检查点后直接改表字段。
+        c.checkpoint(EditKind::Typing);
+        let Some(b) = c.block_mut(t) else { panic!() };
+        let BlockKind::Table(tt) = &mut b.kind else { panic!("table expected") };
+        tt.caption = Some("材料 $x^2$".into());
+        let saved = xml(&c);
+        assert!(saved.contains("<table caption=\"材料 $x^2$\">"), "{saved}");
+        // 保存后重开:表注仍在,原样再存一次一个字节都不变。
+        let mut c2 = doc(&saved);
+        let t2 = c2.doc.blocks[0].id;
+        let BlockKind::Table(t2t) = &c2.doc.blocks[0].kind else { panic!() };
+        assert_eq!(t2t.caption.as_deref(), Some("材料 $x^2$"));
+        assert_eq!(xml(&c2), saved);
+        // 清空表注等于没有:不写属性,读回是 None。
+        c2.checkpoint(EditKind::Typing);
+        let BlockKind::Table(t3) = &mut c2.block_mut(t2).unwrap().kind else { panic!() };
+        t3.caption = None;
+        assert!(!xml(&c2).contains("caption="), "{}", xml(&c2));
+        // 撤销回到有表注的版本。
+        assert!(c2.undo());
+        assert!(xml(&c2).contains("caption=\"材料 $x^2$\""));
+        // 最初那次编辑也只是一步撤销。
+        assert!(c.undo());
+        assert!(!xml(&c).contains("caption="));
+    }
+
+    #[test]
     fn delete_before_table_selects_it() {
         let mut c = doc("<title>T</title><p>ab</p><table><tr><td><p>x</p></td></tr></table>");
         let a = id(&c, 1);

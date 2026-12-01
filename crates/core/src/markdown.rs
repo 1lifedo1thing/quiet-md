@@ -1016,7 +1016,14 @@ fn table(t: &Table, files: &mut impl FnMut(&InlineKind) -> Option<String>) -> St
     }
     lines.push(format!("|{}", (0..cols).map(sep).collect::<String>()));
     lines.extend(rows.map(row));
-    lines.join("\n")
+    let body = lines.join("\n");
+    // 表注: Markdown has no caption slot of its own; a plain line above the
+    // table, then a blank line, keeps the text (and its `$…$` source) beside
+    // the table without claiming a new syntax.
+    match t.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => format!("{c}\n\n{body}"),
+        None => body,
+    }
 }
 
 fn indent(s: &str, prefix: &str) -> String {
@@ -1228,7 +1235,7 @@ mod tests {
         let mut text = RichText::plain("before ");
         text.push("\u{fffc}", Marks { inline: Some(crate::docxml::to_inline(InlineKind::File(file))), ..Default::default() });
         text.push(" after", Marks::default());
-        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, rows: vec![vec![TableCell::empty()]] };
+        let mut table = Table { col_widths: vec![], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty()]] };
         table.rows[0][0].blocks = vec![Block::new(BlockKind::Text, text.clone())];
         let doc = Document { blocks: vec![Block::new(BlockKind::Text, text), Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
         let out = export(&doc, &Options { assets: Some("out.assets"), library_dir: Some(&root), ..Default::default() });
@@ -1599,8 +1606,12 @@ mod tests {
     #[test]
     fn exports_tables() {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
-        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]] };
+        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]] };
         assert_eq!(table(&t, &mut |_| None), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
+        let mut captioned = t.clone();
+        captioned.caption = Some("材料 $x^2$".into());
+        assert_eq!(table(&captioned, &mut |_| None), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // Column alignment reads back from the delimiter row.
         let src = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |";
         let doc = parse_file(src, "t", None);

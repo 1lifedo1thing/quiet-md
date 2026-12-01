@@ -952,28 +952,31 @@ impl R<'_> {
         // the caption grey, centred.
         let caption_el = show_caption.then(|| {
             let wrap = div().id(("image-caption", id.0)).mt(px(6.)).w_full().flex().font_family(theme::DOC_UI_FONT);
-            match ed.caption_field(id).filter(|_| !self.ghost) {
-                Some(f) => wrap
-                    .child(f)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|e, _, _, cx| {
-                            cx.stop_propagation();
-                            e.core.clear_block_sel();
-                            e.menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                None => wrap
+            if self.ghost {
+                return wrap
                     .justify_center()
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .font_weight(FontWeight::LIGHT)
                     .text_color(Theme::caption())
                     .child(caption.clone().unwrap_or_default())
-                    .into_any_element(),
+                    .into_any_element();
             }
+            wrap
+                .child(ed.caption_view(id, super::caption::CaptionKind::Image, bw, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|e, _, _, cx| {
+                        // Keep the image selected while its caption field is
+                        // clicked: an empty caption is only drawn while the
+                        // image is active, so clearing it would remove the
+                        // field before the click can focus it.
+                        cx.stop_propagation();
+                        e.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
         });
         div()
             .w_full()
@@ -1538,7 +1541,7 @@ impl Editor {
     }
 
     /// 添加描述 / 编辑描述: shows the description and puts the caret in it.
-    fn edit_caption(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_caption(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         if self.img.crop.is_some() {
             self.save_crop(false, window, cx);
         }
