@@ -51,6 +51,20 @@ fn fps() -> f64 {
 /// A script drives this run: other apps, dialogs and the updater stay out of it.
 pub fn scripted() -> bool { std::env::var_os("FDL_SCRIPT").is_some() || crate::selftest::active() }
 
+/// Before any window opens in a script: windows stay off screen where they open (`native`).
+pub fn before_windows() {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("FDL_SCRIPT").is_some() && std::env::var_os("FDL_NOPARK").is_none() { native::keep_windows_off_screen(); }
+}
+
+/// Hide the pointer until it moves, as typing does, except in a script: that pointer is the user's,
+/// on whatever they are doing (`setHiddenUntilMouseMoves` is the whole system's).
+pub fn hide_cursor(cx: &mut App) { if !scripted() { cx.hide_cursor_until_mouse_moves(); } }
+
+/// A scripted window opens parked (`parked`): what it would be fitted to or cascaded from
+/// (another display's size) doesn't apply.
+pub fn parks() -> bool { std::env::var_os("FDL_SCRIPT").is_some() && std::env::var_os("FDL_NOPARK").is_none() }
+
 /// Time spent in the editor's `render` during the last benched frame.
 pub static RENDER_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -128,6 +142,11 @@ async fn park(ns_view: usize, cx: &mut AsyncApp) {
     cx.background_executor().timer(Duration::from_millis(800)).await;
     #[cfg(target_os = "macos")]
     if std::env::var_os("FDL_NOPARK").is_none() {
+        // Opened parked already (`parked`): kept where it is when it renders there. Moving it
+        // again had AppKit pull it onto the screen's edge, over the user's windows, for a moment.
+        native::float(ns_view);
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        if native::is_visible(ns_view) && native::off_screen(ns_view) { return }
         for origin in native::park_candidates(ns_view) {
             native::place(ns_view, origin);
             cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -768,6 +787,26 @@ mod native {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
 
+    /// Scripted windows stay where they are put: AppKit pulls a titled window ordered in mostly off
+    /// screen back onto the nearest display, with its opening animation, so each launch showed over
+    /// the user's windows until `park` moved it out again. GPUI's window class gets
+    /// `constrainFrameRect:toScreen:` that keeps the frame, and no animation. Scripts only.
+    pub fn keep_windows_off_screen() {
+        use objc::runtime::{Class, Sel, class_addMethod};
+        extern "C" fn keep(_: &Object, _: Sel, frame: CGRect, _: *mut Object) -> CGRect { frame }
+        extern "C" fn no_animation(_: &Object, _: Sel) -> isize { 2 } // NSWindowAnimationBehaviorNone
+        unsafe {
+            for name in ["GPUIWindow", "GPUIPanel"] {
+                let Some(cls) = Class::get(name) else { continue };
+                let cls = cls as *const Class as *mut Class;
+                type Keep = extern "C" fn(&Object, Sel, CGRect, *mut Object) -> CGRect;
+                type NoAnimation = extern "C" fn(&Object, Sel) -> isize;
+                class_addMethod(cls, sel!(constrainFrameRect:toScreen:), std::mem::transmute::<Keep, objc::runtime::Imp>(keep), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@".as_ptr());
+                class_addMethod(cls, sel!(animationBehavior), std::mem::transmute::<NoAnimation, objc::runtime::Imp>(no_animation), c"q@:".as_ptr());
+            }
+        }
+    }
+
     pub const MOVED: u64 = 5;
 
     /// `FDL_FRAMES`: keeps App Nap off the scripted (never active) app, as the user's own use
@@ -878,14 +917,39 @@ mod native {
     }
 
     pub fn place(ns_view: usize, origin: CGPoint) {
+        float(ns_view);
+        unsafe {
+            let win: *mut Object = msg_send![ns_view as *mut Object, window];
+            let _: () = msg_send![win, setFrameOrigin: origin];
+        }
+    }
+
+    /// Floating, on every Space, out of the window cycle: a parked window keeps rendering when the
+    /// user is in another Space or a full-screen app.
+    pub fn float(ns_view: usize) {
         unsafe {
             let win: *mut Object = msg_send![ns_view as *mut Object, window];
             let _: () = msg_send![win, setLevel: 3isize]; // NSFloatingWindowLevel
-            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary:
-            // stays visible (so it keeps rendering) when the user is in
-            // another Space or a full-screen app.
+            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
             let _: () = msg_send![win, setCollectionBehavior: (1usize | 1 << 4 | 1 << 6 | 1 << 8)];
-            let _: () = msg_send![win, setFrameOrigin: origin];
+        }
+    }
+
+    /// Most of the window is past every display's edge (a sliver at most shows).
+    pub fn off_screen(ns_view: usize) -> bool {
+        unsafe {
+            let win: *mut Object = msg_send![ns_view as *mut Object, window];
+            let w: CGRect = msg_send![win, frame];
+            let list: *mut Object = msg_send![class!(NSScreen), screens];
+            let n: usize = msg_send![list, count];
+            let shown: f64 = (0..n).map(|i| {
+                let sc: *mut Object = msg_send![list, objectAtIndex: i];
+                let f: CGRect = msg_send![sc, frame];
+                let x = (w.origin.x + w.size.width).min(f.origin.x + f.size.width) - w.origin.x.max(f.origin.x);
+                let y = (w.origin.y + w.size.height).min(f.origin.y + f.size.height) - w.origin.y.max(f.origin.y);
+                x.max(0.) * y.max(0.)
+            }).sum();
+            shown < 0.1 * w.size.width * w.size.height
         }
     }
 

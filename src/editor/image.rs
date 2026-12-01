@@ -1861,7 +1861,7 @@ impl Editor {
         let k = ease_out((lb.chrome_t.elapsed().as_secs_f32() / FADE).min(1.));
         let chrome = if lb.chrome { k } else { 1. - k };
         // Idle with the controls faded out: no pointer until the mouse moves.
-        if !lb.chrome && k >= 1. { cx.hide_cursor_until_mouse_moves(); }
+        if !lb.chrome && k >= 1. { crate::devtools::hide_cursor(cx); }
         let (sw, sh) = (w * lb.scale, h * lb.scale);
         let (left, top) = (vw / 2. + lb.tx - sw / 2., vh / 2. + lb.ty - sh / 2.);
         let can_drag = sw > vw + 0.5 || sh > vh + 0.5;

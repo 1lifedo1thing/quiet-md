@@ -76,7 +76,7 @@ impl Workspace {
         // failure's message) brings it into view.
         let unseen = std::mem::take(&mut self.for_files);
         let close = (unseen && outside && !failed && dirs.is_empty() && other.is_empty()).then(|| window.window_handle());
-        if unseen && close.is_none() { window.activate_window(); }
+        if unseen && close.is_none() && !crate::devtools::scripted() { window.activate_window(); }
         if let Some(id) = last {
             if outside {
                 // This window is being updated: the others are looked through once it is done.
@@ -264,7 +264,8 @@ impl Incoming {
                     };
                     let paths = std::mem::take(&mut self.0.borrow_mut().0);
                     let _ = target.update(cx, |w, window, cx| {
-                        if !w.for_files { window.activate_window(); }
+                        // a script never takes the keyboard or the front
+                        if !w.for_files && !crate::devtools::scripted() { window.activate_window(); }
                         if !paths.is_empty() { w.open_paths(&paths, window, cx); }
                         if w.store.loading() { return }
                         for link in std::mem::take(&mut self.0.borrow_mut().1) { w.open_link(&link, window, cx); }

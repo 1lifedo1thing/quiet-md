@@ -106,9 +106,13 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         }
     }
     cx.set_global(QuickWindows(alive));
-    let display = previous.as_ref().and_then(|(_, d)| d.clone()).or_else(|| cx.primary_display());
-    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), size(px(remembered[0].max(480.)), px(remembered[1].max(480.))), cx);
-    if let Some(display) = display {
+    let wanted = size(px(remembered[0].max(480.)), px(remembered[1].max(480.)));
+    // A scripted window opens parked (`devtools::parked`): the display a parked window is on says
+    // nothing about the size this one gets (it would be fitted to it), nor where to cascade it.
+    let parked = crate::devtools::parks();
+    let display = if parked { cx.primary_display() } else { previous.as_ref().and_then(|(_, d)| d.clone()).or_else(|| cx.primary_display()) };
+    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), wanted, cx);
+    if let Some(display) = display.filter(|_| !parked) {
         let screen = display.visible_bounds();
         bounds.size.width = bounds.size.width.min(screen.size.width - px(32.));
         bounds.size.height = bounds.size.height.min(screen.size.height - px(64.));

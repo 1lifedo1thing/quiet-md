@@ -36,6 +36,9 @@ mod devtools {
     pub fn frame_begin() {}
     pub fn frame_probe() -> Option<gpui::AnyElement> { None }
     pub fn span(_: &'static str) -> Option<()> { None }
+    pub fn parks() -> bool { false }
+    pub fn hide_cursor(cx: &mut gpui::App) { cx.hide_cursor_until_mouse_moves(); }
+    pub fn before_windows() {}
 }
 mod design;
 mod docinfo;
@@ -209,6 +212,7 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     app::set_menus(cx);
     update::init(cx);
     usage::init(cx);
+    devtools::before_windows();
     // Started to open Markdown files: they may all be outside the library, each in a window of its own (#523).
     if incoming.only_markdown() { open_main_window_for_files(scripted, cx) } else { open_main_window(scripted, None, cx) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
