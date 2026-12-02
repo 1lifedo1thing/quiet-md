@@ -341,10 +341,11 @@ impl Workspace {
             self.crumb_more("folder-crumb-more", hidden, cx)
         });
         let link = |key: String, label: String, target: Option<String>| {
-            div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
-                .overflow_hidden().whitespace_nowrap().text_ellipsis().cursor_pointer()
+            // the ring goes round the box, so the clipping is the label's own
+            crate::design::focus::focusable(div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
+                .cursor_pointer()
                 .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                .child(ui_text(label).optical())
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(label).optical())), 6.)
                 .on_click(cx.listener(move |w, _, window, cx| match &target { Some(t) => w.open(t, window, cx), None => w.show_view(View::Default, cx) }))
         };
         // The path starts at its top-level folder, by that folder's name (W5).
@@ -424,13 +425,13 @@ pub(crate) type Crumb = (String, Option<String>);
 impl Workspace {
     /// A breadcrumb's "…" for the crumbs it folds (shadcn's BreadcrumbEllipsis): a click opens them
     /// as a menu hung from it; hovering shows the path.
-    pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> crate::design::focus::Focusable {
         let path = hidden.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" / ");
         let open = self.crumb_menu.is_some();
-        div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
+        crate::design::focus::focusable(div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
             .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page())).when(open, |d| d.text_color(crate::ui::crumb_page()))
             .child(self.folder_page.track(key)).child("…")
-            .when(!open, |d| d.tip(&path, None))
+            .when(!open, |d| d.tip(&path, None)), 4.)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                 // hung from the measured "…", never the pointer

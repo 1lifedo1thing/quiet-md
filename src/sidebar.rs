@@ -62,8 +62,8 @@ pub(crate) const BATCH_LIMIT: usize = 50;
 
 /// The footer row: like a row of the list (same pill, glyph and label columns) under
 /// the footer line, so the bottom corner mirrors the top.
-pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
+pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static str) -> crate::design::focus::Focusable {
+    crate::design::focus::focusable(div()
         .id(id)
         .h(px(ROW_H))
         .pl(px(6.))
@@ -77,7 +77,7 @@ pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static 
         .text_color(Theme::sidebar_text())
         .hover(|s| s.bg(Theme::sidebar_hover()))
         .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon(glyph, ROW_ICON, Theme::icon())))
-        .child(label)
+        .child(label), ROW_R)
         .relative().children(crate::devtools::row_probe(label))
 }
 
