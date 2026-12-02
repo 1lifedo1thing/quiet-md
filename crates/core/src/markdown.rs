@@ -1570,6 +1570,8 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
             Align::Left => " --- |",
             Align::Center => " :---: |",
             Align::Right => " ---: |",
+            // Markdown has no justified column; the cell loses it (Loss::Align).
+            Align::Justify => " --- |",
         }
     };
     let mut lines = vec![];
@@ -1914,9 +1916,11 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
         if !cell && round_trips(b) { continue; }
         let mut add = |l| { out.insert(l); };
         if b.bg.is_some() { add(Loss::Colors); }
-        // An image reads back centred; table cells take their column's alignment.
+        // An image reads back centred; table cells take their column's alignment,
+        // which has no justified form.
         let plain_align = if matches!(b.kind, BlockKind::Image { .. }) { Align::Center } else { Align::Left };
         if !cell && b.align != plain_align { add(Loss::Align); }
+        if cell && b.align == Align::Justify { add(Loss::Align); }
         match &b.kind {
             BlockKind::Text if !b.children.is_empty() => add(Loss::Indent),
             BlockKind::Heading { level, seq_auto } => {
