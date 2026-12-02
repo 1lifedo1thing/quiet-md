@@ -50,7 +50,7 @@ pub fn connect(base: &str, token: &str, app: &str, library: &str) -> Result<Feed
 
 impl Feed {
     /// The next message, or None when none came within [`TICK`]. Err when the connection is gone.
-    pub fn next(&mut self) -> Result<Option<Live>> {
+    pub fn read(&mut self) -> Result<Option<Live>> {
         match self.ws.read() {
             Ok(Message::Text(t)) => Ok(serde_json::from_str(t.as_str()).ok()),
             Ok(Message::Close(_)) => Err(Error::Offline("the live feed closed".into())),
