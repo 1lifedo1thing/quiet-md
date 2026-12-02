@@ -28,6 +28,9 @@ thread_local! {
     /// Layers that took the focus without a `Scope` to give it back (a menu: it just stops being
     /// drawn), each with whom it took it from, latest last.
     static RETURN: RefCell<Vec<(WeakFocusHandle, WeakFocusHandle)>> = const { RefCell::new(Vec::new()) };
+    /// A key-down taken by a handler that isn't the focused control's: the release of the same
+    /// ↩ / space doesn't click that control too (`eat_key_up`).
+    static EAT_UP: Cell<bool> = const { Cell::new(false) };
     /// The roving group (`Roving`) being laid out: its members check in (`member`).
     static GROUP: RefCell<Option<Group>> = const { RefCell::new(None) };
 }
@@ -97,7 +100,8 @@ pub fn on_button(window: &Window) -> bool { window.context_stack().iter().any(|c
 /// editor indents, a table moves between cells, a field with `tab_events` moves its own way), a key
 /// shows the focused control's ring, a click hides it.
 pub fn root<E: InteractiveElement>(e: E) -> E {
-    e.capture_key_down(|_, window, _| set_visible(true, window))
+    e.capture_key_down(|_, window, _| { EAT_UP.with(|x| x.set(false)); set_visible(true, window) })
+        .capture_key_up(|ev, window, _| if EAT_UP.with(|x| x.replace(false)) && matches!(ev.keystroke.key.as_str(), "enter" | "space") { window.prevent_default() })
         .capture_any_mouse_down(|_, window, _| set_visible(false, window))
         .on_key_down(|ev, window, cx| {
             if ev.keystroke.key != "tab" || ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control || ev.keystroke.modifiers.alt { return }
@@ -105,6 +109,10 @@ pub fn root<E: InteractiveElement>(e: E) -> E {
             cx.stop_propagation();
         })
 }
+
+/// A handler further out took this ↩ / space (a dropdown's own keys picked a row): its release
+/// mustn't click the focused control, which a key's release does (GPUI's keyboard click).
+pub fn eat_key_up() { EAT_UP.with(|x| x.set(true)) }
 
 /// The next (or previous) of `stops` after `at`, round the end; the first (or last) when `at` isn't
 /// one of them.

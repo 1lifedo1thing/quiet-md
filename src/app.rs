@@ -2503,6 +2503,8 @@ impl Render for Workspace {
                 // The theme dropdown: ↑ ↓ preview, ↩ applies, Esc closes it (not 设置).
                 if (w.theme_menu.is_some() && w.theme_menu_key(&ev.keystroke.key, cx)) || (w.lang_menu.is_some() && w.lang_menu_key(&ev.keystroke.key, cx))
                     || (w.pref_menu.is_some() && w.pref_menu_key(&ev.keystroke.key, cx)) {
+                    // ↩ picked a row: its release doesn't click the focused trigger open again
+                    crate::design::focus::eat_key_up();
                     cx.stop_propagation();
                     return;
                 }

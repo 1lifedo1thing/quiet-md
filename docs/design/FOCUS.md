@@ -12,6 +12,8 @@
 
 - 窗口根（`focus::root`）接住没人用的 Tab / ⇧Tab，按绘制顺序走：侧栏、顶栏、正文。编辑器自己用 Tab（缩进），表格用 Tab 在单元格之间走，带 `tab_events` 的输入框自己处理；这些地方的 Tab 不会被拿走。
 - 进 Tab 顺序的：`Button`（不含禁用的）、`TextField`、编辑器本身、`focus::focusable` 包起来的可点区域（设置页的开关 `settings::switch`、确认框的「不再提示」、组件库的复选框和开关）、`Segment`。键盘菜单里的行只用方向键走，不在 Tab 顺序里。
+- 选择框的触发框（`Field::select`）是控件：Tab 能到，↩ / 空格打开。设置页的下拉（主题、界面语言、偏好、字体）打开后焦点留在触发框上，↑ ↓ 由窗口的处理选行（主题边选边预览），↩ 选中并关上，Esc 关上，焦点都还在触发框。
+- 外层的按键处理用掉了 ↩ / 空格（下拉里选中了一行）时调 `focus::eat_key_up`：同一下松键不再点到焦点所在的控件（GPUI 的键盘点击在松键时触发，否则刚关上的下拉又被点开）。
 - 只负责画的控件（`Switch`、`Checkbox`、`Radio`）由调用方接点击的那一层拿焦点：用 `focus::focusable(div().id(…)…, 圆角)` 包起来，↩ / 空格就是点它，焦点环画在这一层外面。
 
 ## 一组一个停靠点（`focus::Roving`）
@@ -19,7 +21,7 @@
 - Radix 的 roving focus（`RadioGroup`、`ToggleGroup`、`Tabs`）：整组只占一个 Tab 停靠点，Tab 进来落在选中的那个（没有选中的就第一个；组里有焦点时就是那个），← → ↑ ↓ 在组内移动（跳过禁用的，到头绕回），Home / End 到首尾。
 - `.picks()`：方向键落到哪个就选哪个（Tabs、RadioGroup 的自动激活）；不加时只移动焦点，↩ / 空格才选（ToggleGroup）。
 - 成员是组里的 `Segment` 和 `Focusable`（`.picked(选中)`、`.disabled(…)`、`.on_click(…)`：方向键选中时调用的就是这个点击）。
-- `Segmented::named(id)` 自动套一层 `Roving::picks`（`Segmented::of` 已带）；没命名的 Segmented 每段各是一个停靠点。已接入：设置页的分段选择、版本历史的「全部 / 已命名」、组件库。
+- `Segmented::named(id)` 自动套一层 `Roving::picks`（`Segmented::of` 已带）；没命名的 Segmented 每段各是一个停靠点。已接入：设置页的分段选择、版本历史的「全部 / 已命名」、组件库。设置页左侧的导航也是一组（`Roving::picks`）：↑ ↓ 直接换页。
 
 ## 对话框（focus trap）
 
