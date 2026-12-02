@@ -1272,7 +1272,7 @@ impl Workspace {
     /// one made from the 新建 menu) in the current place.
     pub fn new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = self.creation_parent();
-        self.create_doc(crate::settings::quick_new_markdown(), parent, window, cx);
+        self.create_doc(self.quick_markdown(parent.as_deref()), parent, window, cx);
     }
 
     /// A 快速笔记 window's own note: in the top-level folder Settings › 文档库 picks (2.8),
@@ -1289,7 +1289,7 @@ impl Workspace {
             })
         };
         let title = crate::time::expand_date(p.quick_note_name.trim(), now);
-        self.create_titled(crate::settings::quick_new_markdown(), parent, title.clone(), window, cx);
+        self.create_titled(self.quick_markdown(parent.as_deref()), parent, title.clone(), window, cx);
         self.quick_made = self.current.clone().map(|id| (id, title));
     }
 
