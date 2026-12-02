@@ -207,6 +207,15 @@ impl Inner {
                 }
                 Ok(Response { status: 200, headers: vec![], body: api::encode_batch(&out) })
             }
+            ("POST", ["v1", "objects", "upload"]) => {
+                let objs = api::decode_batch(req.body.as_deref().unwrap_or(b"")).map_err(|e| (400, "bad_request", e.to_string()))?;
+                if objs.len() > api::MAX_UPLOAD_OBJECTS { return Err((400, "bad_request", "too many objects".into())) }
+                if objs.iter().any(|(s, k, b)| object::object_sha(*k, b) != *s) { return Err((400, "bad_object", "id doesn't match".into())) }
+                let adding: u64 = objs.iter().filter(|(s, _, _)| !self.objects.contains_key(&(user.clone(), s.clone()))).map(|(_, _, b)| b.len() as u64).sum();
+                if self.used(&user) + adding > self.quota { return Err((413, "quota_exceeded", "the account's space is full".into())) }
+                for (s, k, b) in objs { self.objects.entry((user.clone(), s)).or_insert((k, b)); }
+                ok(&serde_json::json!({}))
+            }
             ("PUT", ["v1", "objects", sha]) => {
                 let kind = header(req, api::H_OBJECT).and_then(Kind::parse).ok_or((400, "bad_request", "Quiet-Object".into()))?;
                 let bytes = req.body.clone().unwrap_or_default();

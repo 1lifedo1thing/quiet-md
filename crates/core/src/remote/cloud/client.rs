@@ -129,6 +129,10 @@ impl QuietCloud {
         Ok(out)
     }
 
+    fn upload(&self, objs: &[(&str, Kind, &[u8])]) -> Result<()> {
+        self.send("POST", "/v1/objects/upload", Some(api::encode_batch(objs)), Some(Kind::Blob)).map(|_| ())
+    }
+
     /// Small blobs, many per request; what didn't come is fetched one by one.
     fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
         let mut got = HashMap::new();
@@ -223,10 +227,19 @@ impl SyncRemote for QuietCloud {
         objs.retain(|(s, _, _)| seen.insert(s.clone()));
         let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
         let missing: std::collections::HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
-        for (sha, kind, bytes) in &objs {
-            if !missing.contains(sha) { continue }
-            self.send("PUT", &format!("/v1/objects/{sha}"), Some(bytes.to_vec()), Some(*kind))?;
+        // Many objects per request, in the order made (blobs before the trees and commit that name them).
+        let mut part: Vec<(&str, Kind, &[u8])> = vec![];
+        let mut size = 0u64;
+        for (sha, kind, bytes) in objs.iter().filter(|(s, _, _)| missing.contains(s)) {
+            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > api::MAX_REQUEST_BYTES) {
+                self.upload(&part)?;
+                part.clear();
+                size = 0;
+            }
+            part.push((sha, *kind, bytes));
+            size += bytes.len() as u64 + 64;
         }
+        if !part.is_empty() { self.upload(&part)? }
         for (sha, kind, bytes) in objs {
             if kind != Kind::Blob { self.cache.lock().unwrap().insert(sha, Arc::new(bytes.into_owned())); }
         }

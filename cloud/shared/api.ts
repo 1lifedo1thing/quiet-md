@@ -42,3 +42,19 @@ export function encodeBatch(objects: [string, Kind, Uint8Array][]): Uint8Array {
   for (const p of parts) { out.set(p, at); at += p.length; }
   return out;
 }
+
+export function decodeBatch(b: Uint8Array): [string, Kind, Uint8Array][] {
+  const dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  const out: [string, Kind, Uint8Array][] = [];
+  let at = 0;
+  while (at < b.length) {
+    const nl = b.indexOf(10, at);
+    if (nl < 0) throw new Error("bad framing");
+    const [sha, kind, len, extra] = dec.decode(b.subarray(at, nl)).split(" ");
+    const n = Number(len);
+    if (extra !== undefined || !["blob", "tree", "commit", "chunks"].includes(kind) || !Number.isSafeInteger(n) || n < 0 || nl + 1 + n > b.length) throw new Error("bad framing");
+    out.push([sha, kind as Kind, b.subarray(nl + 1, nl + 1 + n)]);
+    at = nl + 1 + n;
+  }
+  return out;
+}

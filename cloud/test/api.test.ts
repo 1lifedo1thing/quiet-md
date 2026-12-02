@@ -2,7 +2,7 @@
 // objects and the head, with the rules sync depends on.
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { P, type Head, type Library, type SignedIn } from "../shared/api";
+import { P, encodeBatch, type Head, type Library, type SignedIn } from "../shared/api";
 import { encodeCommit, encodeTree, objectSha, type Item, type Kind } from "../shared/objects";
 
 const enc = new TextEncoder();
@@ -105,6 +105,17 @@ describe("api", () => {
     // Batch: framed objects, only those it has.
     const r = await call(a, "POST", "/v1/objects/batch", { shas: [s, sha] });
     expect(new TextDecoder().decode(await r.arrayBuffer())).toBe(`${s} blob 6\nsecret`);
+  });
+
+  it("takes many objects in one upload, all or none", async () => {
+    const t = await signIn("upload@example.com");
+    const a = enc.encode("aaa"), b = enc.encode("bb");
+    const tree = encodeTree([{ name: "a.md", kind: "file", sha: await objectSha("blob", a), size: 3 }]);
+    const body = encodeBatch([[await objectSha("blob", a), "blob", a], [await objectSha("blob", b), "blob", b], [await objectSha("tree", tree), "tree", tree]]);
+    expect((await call(t, "POST", "/v1/objects/upload", body)).status).toBe(200);
+    expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [await objectSha("blob", a), await objectSha("tree", tree)] })).json()).toEqual({ missing: [] });
+    const bad = encodeBatch([[await objectSha("blob", a), "blob", b]]);
+    expect((await call(t, "POST", "/v1/objects/upload", bad)).status).toBe(400);
   });
 
   it("refuses uploads past the account's space", async () => {

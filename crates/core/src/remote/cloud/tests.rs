@@ -27,6 +27,7 @@ fn limits_match_the_shared_protocol() {
     assert_eq!(n("max_files_per_library"), api::MAX_FILES_PER_LIBRARY);
     assert_eq!(n("max_shas_per_request"), api::MAX_SHAS_PER_REQUEST as u64);
     assert_eq!(n("max_batch_bytes"), api::MAX_BATCH_BYTES);
+    assert_eq!(n("max_upload_objects"), api::MAX_UPLOAD_OBJECTS as u64);
     assert_eq!(n("requests_per_minute"), api::REQUESTS_PER_MINUTE as u64);
     assert_eq!(n("upload_bytes_per_hour"), api::UPLOAD_BYTES_PER_HOUR);
     assert_eq!(n("commits_per_window"), api::COMMITS_PER_WINDOW as u64);
@@ -197,10 +198,11 @@ fn commits_go_up_and_come_back() {
     assert_eq!(a.commit("main", Some(&c1), &[change("z.md", Some("z"))], "stale"), Err(Error::Rejected));
     assert_eq!(a.head("main").unwrap().as_deref(), Some(c2.as_str()));
     // Unchanged objects aren't uploaded again.
-    let puts = |c: &FakeCloud| c.requests().iter().filter(|(m, _)| m == "PUT").count();
-    let before = puts(&cloud);
+    let ups = |c: &FakeCloud| c.requests().iter().filter(|(_, p)| p.ends_with("/objects/upload")).count();
+    let before = ups(&cloud);
     a.commit("main", Some(&c2), &[change("周报.xml", Some("<a/>")), change("t.md", Some("x"))], "same blobs").unwrap();
-    assert_eq!(puts(&cloud) - before, 2); // the root tree and the commit; both blobs were there
+    // One upload: the root tree and the commit (both blobs were there).
+    assert_eq!(ups(&cloud) - before, 1);
 }
 
 #[test]

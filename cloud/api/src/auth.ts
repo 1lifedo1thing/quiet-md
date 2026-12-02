@@ -15,12 +15,20 @@ const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY, web: 3
 
 export interface Who { user: string; session: string; device: string }
 
-interface Identity { subject: string; email: string; name: string; picture: string | null }
+interface Identity { subject: string; email: string; name: string; picture: string | null; quota?: number }
 
 async function google(env: Env, token: string): Promise<Identity> {
   if (env.DEV_AUTH === "1" && env.ENVIRONMENT === "dev" && token.startsWith("dev:")) {
     const email = token.slice(4);
     return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
+  }
+  const secret = env.TEST_AUTH_SECRET;
+  if (secret && secret.length >= 32 && env.ENVIRONMENT !== "prod" && token.startsWith("test:")) {
+    const [, given, email] = token.split(":");
+    if (email && /^[^@\s]+@[^@\s]+$/.test(email) && (await sha256hex(given ?? "")) === (await sha256hex(secret)))
+      // `quota-<bytes>@…` gets that much space, for testing a full account.
+      return { subject: `test-${email}`, email, name: email.split("@")[0], picture: null, quota: Number(email.match(/^quota-(\d+)@/)?.[1] ?? NaN) || undefined };
+    return fail("unauthorized", "bad test sign-in");
   }
   const audience = env.GOOGLE_CLIENT_IDS.split(",").map((s) => s.trim()).filter(Boolean);
   if (!audience.length) fail("unavailable", "sign-in isn't set up");
@@ -43,8 +51,10 @@ export async function signIn(env: Env, req: Request): Promise<SignedIn> {
   if (row?.deleted_at) fail("forbidden", "this account was deleted");
   if (!row) {
     const uid = newId("u_");
+    const quota = id.quota ?? P.quota_bytes;
+    if (quota !== P.quota_bytes) await env.ACCOUNT.get(env.ACCOUNT.idFromName(uid)).setQuota(quota);
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO users (id, email, name, picture, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(uid, id.email, id.name, id.picture, P.quota_bytes, t),
+      env.DB.prepare("INSERT INTO users (id, email, name, picture, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(uid, id.email, id.name, id.picture, quota, t),
       env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES ('google', ?, ?, ?, ?)").bind(id.subject, uid, id.email, t),
     ]);
     row = { id: uid, email: id.email, name: id.name, picture: id.picture, plan: "beta" };

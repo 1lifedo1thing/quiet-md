@@ -10,6 +10,7 @@
   "max_files_per_library": 500000,
   "max_shas_per_request": 1000,
   "max_batch_bytes": 16777216,
+  "max_upload_objects": 40,
   "requests_per_minute": 600,
   "upload_bytes_per_hour": 2147483648,
   "commits_per_window": 20,

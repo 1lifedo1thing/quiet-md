@@ -76,6 +76,31 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * Many objects at once (`/objects/upload`), all or none against the space:
+   * small ones are stored here, blobs are reserved. Returns the blobs the
+   * caller must now put in R2 and confirm with `storedMany`.
+   */
+  accept(objs: { sha: string; kind: Kind; size: number; bytes?: ArrayBuffer }[]): { ok: boolean; put: string[] } {
+    const have = new Map<string, number>();
+    for (let i = 0; i < objs.length; i += 100) {
+      const part = objs.slice(i, i + 100).map((o) => o.sha);
+      for (const r of this.sql.exec(`SELECT sha, state FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part)) have.set(r.sha as string, r.state as number);
+    }
+    const fresh = objs.filter((o) => !have.has(o.sha));
+    const adding = fresh.reduce((n, o) => n + o.size, 0);
+    if (adding && this.used() + adding > this.quota()) return { ok: false, put: [] };
+    const t = Date.now();
+    for (const o of fresh) {
+      if (o.kind === "blob") this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
+      else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes!, t);
+    }
+    // Blobs reserved before but never confirmed (an upload cut short) are put again.
+    return { ok: true, put: objs.filter((o) => o.kind === "blob" && have.get(o.sha) !== 1).map((o) => o.sha) };
+  }
+
+  storedMany(shas: string[]) { for (const s of shas) this.stored(s); }
+
   /** Small objects by id (those it has). */
   getSmall(shas: string[]): Small[] {
     const out: Small[] = [];
@@ -136,12 +161,15 @@ export class Account extends DurableObject<Env> {
     }
   }
 
-  /** A token bucket per account: false when `name` is spent for now. */
-  take(name: string, cost: number, perMinute: number): boolean {
+  /**
+   * A token bucket per account: holds `capacity`, refills `capacity` every
+   * `periodMs`. False when `name` is spent for now.
+   */
+  take(name: string, cost: number, capacity: number, periodMs: number): boolean {
     const t = Date.now();
-    const b = (this.get(`bucket:${name}`) as string | null)?.split(":").map(Number) ?? [perMinute, t];
+    const b = (this.get(`bucket:${name}`) as string | null)?.split(":").map(Number) ?? [capacity, t];
     let [tokens, at] = b;
-    tokens = Math.min(perMinute, tokens + ((t - at) / 60000) * perMinute);
+    tokens = Math.min(capacity, tokens + ((t - at) / periodMs) * capacity);
     if (tokens < cost) { this.set(`bucket:${name}`, `${tokens}:${t}`); return false; }
     this.set(`bucket:${name}`, `${tokens - cost}:${t}`);
     return true;

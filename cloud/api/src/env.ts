@@ -13,6 +13,11 @@ export interface Env {
   GOOGLE_CLIENT_IDS: string;
   /** `1` only in dev: `id_token` `dev:<email>` signs in without Google. Never set in staging or prod. */
   DEV_AUTH?: string;
+  /**
+   * Staging only (a wrangler secret): `id_token` `test:<secret>:<email>`
+   * signs in without Google, for the automated end-to-end tests. Ignored in prod.
+   */
+  TEST_AUTH_SECRET?: string;
   /** Apps older than this are asked to update. */
   MIN_APP?: string;
 }

@@ -17,7 +17,7 @@
       "name": "quiet-web-staging",
       "routes": [{ "pattern": "staging.app.quiet.md", "custom_domain": true }],
       "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md" },
-      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }]
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }]
     },
     "prod": {
       "name": "quiet-web",

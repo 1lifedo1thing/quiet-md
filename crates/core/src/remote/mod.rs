@@ -17,11 +17,15 @@ pub mod cloud;
 mod curl;
 pub mod engine;
 mod fake;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+mod ureq_http;
 mod github;
 mod tar;
 
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub use curl::CurlHttp;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub use ureq_http::UreqHttp;
 pub use fake::FakeRemote;
 pub use github::GitHub;
 

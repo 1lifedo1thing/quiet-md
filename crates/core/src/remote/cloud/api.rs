@@ -21,6 +21,8 @@ pub const MAX_FILES_PER_LIBRARY: u64 = 500_000;
 pub const MAX_SHAS_PER_REQUEST: usize = 1000;
 /// Bytes one `/objects/batch` response carries at most (objects past it are left for the next).
 pub const MAX_BATCH_BYTES: u64 = 16 * 1024 * 1024;
+/// Objects one `/objects/upload` carries at most (and at most [`MAX_REQUEST_BYTES`] in all).
+pub const MAX_UPLOAD_OBJECTS: usize = 40;
 pub const REQUESTS_PER_MINUTE: u32 = 600;
 pub const UPLOAD_BYTES_PER_HOUR: u64 = 2 * 1024 * 1024 * 1024;
 /// Commits to one library per [`COMMIT_WINDOW_SECONDS`].
@@ -236,6 +238,7 @@ pub enum Live {
 
 // ------------------------------------------------------------ the batch download's framing
 
+/// `/v1/objects/upload` takes objects in the same framing, and
 /// `/v1/objects/batch` answers with the objects back to back, each as a
 /// line `<sha> <kind> <length>\n` and its bytes. Objects it doesn't have,
 /// or that didn't fit in [`MAX_BATCH_BYTES`], are left out: ask again.
