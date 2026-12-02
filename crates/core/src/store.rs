@@ -267,6 +267,9 @@ pub struct Settings {
     /// Folder pages: list instead of grid, and the sort order ("visited" …); `home_*` on disk.
     #[serde(default, rename = "home_list", skip_serializing_if = "std::ops::Not::not")]
     pub page_list: bool,
+    /// A phone shows folder pages as cards whatever `page_list` says; this asks for its list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_phone_list: bool,
     #[serde(default, rename = "home_sort", skip_serializing_if = "Option::is_none")]
     pub page_sort: Option<String>,
     /// 升序 / 降序 for `page_sort`; absent in settings from before it existed.

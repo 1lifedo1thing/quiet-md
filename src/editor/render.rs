@@ -1322,7 +1322,8 @@ impl Editor {
                     .relative()
                     .group("doc-header")
                     .children(bars.map(|b| div().pt(px(16.)).child(b)))
-                    .pt(px(if crate::settings::feishu() { 48. } else { 52. }))
+                    // A phone's title sits just under the top bar.
+                    .pt(px(if crate::theme::compact(f32::from(window.viewport_size().width)) { 20. } else if crate::settings::feishu() { 48. } else { 52. }))
                     .pb(px(if crate::settings::feishu() { 22. } else { 24. }))
                     .children(self.header_entries(cx))
                     .child(
@@ -1716,6 +1717,7 @@ impl Editor {
         let active = window.is_window_active();
         if (!focused || (self.which_key.2 && !active)) && (self.which_key.0 || self.which_key.1.is_some()) { self.which_key.0 = false; self.which_key.1 = None; }
         self.which_key.2 = active;
+        self.touch_frame(focused, window, cx);
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
         self.sync_lit(window);
@@ -1816,12 +1818,18 @@ impl Editor {
                         }
                     });
                 }
-                // Touch screens (iOS): long press to select.
+                // Touch screens (iOS): long press to select, selection handles.
                 {
                     let e = entity.clone();
                     window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble && (ev.phase != TouchPhase::Started || bounds.contains(&ev.start_position)) {
                             e.update(cx, |ed, cx| ed.on_long_press(ev, window, cx));
+                        }
+                    });
+                    let e = entity.clone();
+                    window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && (ev.phase != TouchPhase::Started || bounds.contains(&ev.start_position)) {
+                            e.update(cx, |ed, cx| ed.on_touch_drag(ev, window, cx));
                         }
                     });
                 }
@@ -1976,7 +1984,8 @@ impl Editor {
                     ed.end_block_drag(Some(ev.position), window, cx);
                     ed.button_release(ev.position, cx);
                     ed.gap_release(ev.position, window, cx);
-                    ed.end_drag(Some(ev.position), cx)
+                    ed.end_drag(Some(ev.position), cx);
+                    ed.touch_up(ev, window, cx)
                 }),
             );
         self.register_actions(root, cx)

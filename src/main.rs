@@ -71,6 +71,8 @@ mod tree_keys;
 mod page_keys;
 mod printing;
 mod search;
+mod phone;
+mod phone_nav;
 mod siyuan;
 #[cfg(not(target_family = "wasm"))]
 mod selftest;
@@ -96,6 +98,8 @@ mod themes;
 mod fonts;
 mod font_classes;
 mod font_downloads;
+#[cfg(target_os = "ios")]
+mod url_session;
 mod gallery;
 mod shortcuts;
 #[allow(dead_code, unused_imports)]

@@ -88,6 +88,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 | `downat <name> [fx fy]` / `dragat …` / `upat …` / `moveat …` | `down`, `dragto`, `up` or `move` at a point of a tracked control (as `anchor` finds it, e.g. `card:Alpha`, `list:Alpha`) or a sidebar row (as `row` finds it): `fx fy` of its width and height from its top-left, its middle by default. Not there stops the run like `row`. |
 | `mods shift cmd` / `mods none` | Hold these modifier keys (shift, cmd, alt, ctrl) for the mouse steps that follow; `none` lets go. |
 | `mdown x y` / `mdragto x y` / `mup x y` | Press, drag or release the middle (wheel) button. |
+| `tdown x y` / `tmove x y` / `tup x y` | A finger down, moving, lifted: raw touches through GPUI's gesture recognizer as on iOS (a quick `tdown` + `tup` is a tap; a `tmove` pans unless a handle claims the drag). |
 | `wheel x y dy [dx]` | Send one wheel event. Optional horizontal delta simulates a trackpad. Positive values reveal content to the right. |
 | `pinch x y delta` | Send one trackpad pinch event at (x, y). A delta of 0.1 zooms in by 10%; negative values zoom out. |
 | `shot <name>` / `burst <name> n` | Take one screenshot or n shots about 8 ms apart. |
@@ -112,6 +113,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 - `FDL_KEEP_OPEN` keeps the app running when the script ends. Without it a script that ends without `quit` quits anyway.
 - `FDL_WINDOW_CAPTURE` uses the window server to capture system-drawn window controls.
 - `FDL_NOBLINK` disables caret blinking (set by `compare.py`).
+- `FDL_TOUCH` starts the editor in touch mode and keeps it there when the mouse moves (`src/editor/touch.rs`): selection handles, the edit menu after a double click or a second click on the caret, and a click's block handle instead of hover.
 - `FDL_RECORD_FPS` sets the recording frame rate (default 30).
 - `FDL_RECORD_START=<file.mp4>` records from the window's first frame, before the script starts (it waits about a second for the window to settle): launch and first-open loading. `record stop` ends it.
 - `FDL_FRAMES` logs every frame (`devtools: frame-time <s since launch> draw <ms> gap <ms> minstr <M>`: the draw from the root's render to its last paint, and the millions of instructions the process retired meanwhile, which unlike the time do not depend on the core or the machine's load) and main-thread work over 1 ms in the places that run between frames (`devtools: busy <what> at <s> <ms>`: window activation, the 2 s checks, the picture sweep, a card preview built, the entries sorted). `wait` then draws a frame every 8 ms as a 120 Hz display link would during an animation, leaving the main thread free in between (unlike `FDL_ANIMATE`), and logs the whole `Window::draw` (`whole-draw`). It also keeps App Nap off, which otherwise holds a scripted window's timers back by tens of ms. The lines are written out after each `wait`, not as each frame ends. `tools/perf/gen_gallery.py` makes a folder of photo albums to hover.

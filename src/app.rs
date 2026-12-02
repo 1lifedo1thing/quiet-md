@@ -382,6 +382,15 @@ pub struct Workspace {
     pub settings_page: crate::settings::Page,
     /// The page 设置 was opened from, where 返回 goes back to.
     pub settings_from: View,
+    /// A phone's way back (「‹」 and the edge swipe).
+    pub phone_nav: crate::phone_nav::PhoneNav,
+    pub phone: crate::phone::Phone,
+    /// A phone's 设置 shows its list of sections (iOS's Settings) until one is picked.
+    pub settings_index: bool,
+    /// 回收站 was opened from a phone's 设置 list, so its 返回 goes back there.
+    pub trash_from_settings: bool,
+    /// Whether 设置 was last drawn at a phone's width (its 返回 goes to the list first).
+    pub settings_phone: std::cell::Cell<bool>,
     /// 版本历史: snapshots kept per document (1–30), cached for the settings page.
     pub history_limit: u32,
     /// 外观's theme dropdown while open: the theme its preview shows.
@@ -421,6 +430,8 @@ pub struct Workspace {
     /// The sidebar was open at the last render: opening it in a narrow window
     /// widens the window, narrowing the window below it hides it again.
     sidebar_was_open: bool,
+    /// A phone's drawer: the document open when it opened (`sidebar::drawer_stays`).
+    drawer_from: Option<(View, Option<String>)>,
     /// The window width before that widening, until the window takes the new size.
     widen_from: Option<f32>,
     /// The keyboard's height last frame (iOS): when it grows, the caret is scrolled back into view.
@@ -710,6 +721,19 @@ impl Workspace {
             }).unwrap_or(true)
         });
         if !quick { crate::settings::watch_themes(cx); }
+        // iOS: a tap on the status bar takes the page shown back to its top.
+        #[cfg(target_os = "ios")]
+        {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            let shake = tx.clone();
+            gpui_ios::ios::on_status_bar_tap(move || { crate::phone::TO_TOP.store(true, std::sync::atomic::Ordering::Relaxed); tx.unbounded_send(()).ok(); });
+            // And a shake undoes, as it does in every iOS text view.
+            gpui_ios::ios::on_shake(move || { crate::phone::SHAKEN.store(true, std::sync::atomic::Ordering::Relaxed); shake.unbounded_send(()).ok(); });
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt;
+                while rx.next().await.is_some() { if this.update(cx, |_, cx| cx.notify()).is_err() { break } }
+            }).detach();
+        }
         // A file written into the library from outside (a model writing a
         // note, say) joins it without going away and back: each top-level folder's
         // shape is compared every couple of seconds, and those that changed are
@@ -788,6 +812,11 @@ impl Workspace {
             shortcut_error: None,
             settings_page: Default::default(),
             settings_from: View::Default,
+            phone_nav: Default::default(),
+            phone: Default::default(),
+            settings_index: true,
+            trash_from_settings: false,
+            settings_phone: std::cell::Cell::new(false),
             history_limit,
             theme_menu: None,
             theme_anchor: Default::default(),
@@ -806,10 +835,12 @@ impl Workspace {
             editor: None,
             search,
             search_sel: None,
-            sidebar_open,
+            // A phone starts on its page; the sidebar is a drawer it opens.
+            sidebar_open: sidebar_open && !theme::compact(f32::from(window.viewport_size().width)),
             sidebar_width,
             // a sidebar taken from the main window is already there: too narrow, it hides rather than widening the window (`render`)
             sidebar_was_open: quick && sidebar_open,
+            drawer_from: None,
             widen_from: None,
             keyboard_inset: 0.,
             sidebar_auto_hidden: false,
@@ -1350,6 +1381,7 @@ impl Workspace {
 
     /// Ask before 删除: a confirmation, then the 回收站.
     pub fn ask_delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        crate::phone::haptic(crate::phone::Haptic::Warning);
         self.row_menu = None;
         self.doc_menu = false;
         self.doc_sub = None;
@@ -1524,7 +1556,7 @@ impl Workspace {
         // 阅读位置: leaving the document with ⌘H or 回收站 also counts.
         if view != View::Doc { self.remember_scroll(cx) }
         // 设置's 返回 goes back here. 回收站 sits in 设置's sidebar: going there and back keeps it.
-        if matches!(view, View::Settings | View::Trash) && !matches!(self.view, View::Settings | View::Trash) { self.settings_from = self.view; }
+        if matches!(view, View::Settings | View::Trash) && !matches!(self.view, View::Settings | View::Trash) { self.settings_from = self.view; self.settings_index = true; self.trash_from_settings = false; }
         if view == View::Trash {
             self.trash = self.store.list_trash();
         }
@@ -2183,24 +2215,44 @@ impl Workspace {
                 .chain(chain.iter().map(|c| (c.1.clone(), Some(c.0.clone())))).collect();
             crumbs = vec![self.crumb_more("crumb-more", path, cx).into_any_element(), sep()];
         }
+        // A phone: no path, only the title, after the sidebar's button.
+        let compact = theme::compact(pane_w);
+        if compact {
+            crumbs = match self.back_button(cx) {
+                // A pushed page, as iOS draws one: 「‹ 上一级」 and no title (the page has its own).
+                Some(back) => { title = String::new(); vec![back] }
+                // The drawer's way in from a document (the home page has its own).
+                None => vec![
+                    crate::design::Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false))
+                        .on_click(cx.listener(|w, _, _, cx| { w.sidebar_open = true; cx.notify(); }))
+                        .into_any_element(),
+                    div().w(px(6.)).flex_none().into_any_element(),
+                ],
+            };
+        }
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
         div()
             .id("top-bar").relative()
+            // A phone: a tap on the bar puts the keyboard away, as a drag down the page does.
+            .when(compact, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
+                if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
+                window.dismiss_virtual_keyboard();
+            })))
             .h(px(HEADER_H))
             .flex_none()
             .flex()
             .items_center()
             .pr(px(crate::ui::header_right_inset()))
             // Clear of the traffic lights, which sit over the note when the sidebar is closed.
-            .pl(if self.sidebar_open { px(18.) } else { px(theme::traffic_lights_w()) })
+            .pl(if compact { px(crate::sidebar::TOUCH_BUTTON_X) } else if self.sidebar_open { px(18.) } else { px(theme::traffic_lights_w()) })
             .title_bar()
-            .when(!self.sidebar_open, |d| {
+            .when(!self.sidebar_open && !compact, |d| {
                 d.child(
                     crate::design::Button::ghost("open-sidebar")
                         .no_drag()
                         .ml(px(4.))
-                        .icon("sidebar")
+                        .icon(crate::sidebar::toggle_glyph(false))
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
@@ -2216,7 +2268,7 @@ impl Workspace {
                     .child(
                         div()
                             // the clip leaves room for a crumb's focus ring, in where it stood
-                            .h(px(20. + 2. * crate::design::focus::RING_W))
+                            .h(px(if compact { HEADER_ACTIONS_H } else { 20. } + 2. * crate::design::focus::RING_W))
                             .m(px(-crate::design::focus::RING_W))
                             .p(px(crate::design::focus::RING_W))
                             .min_w_0()
@@ -2255,14 +2307,21 @@ impl Workspace {
                     .h(px(HEADER_ACTIONS_H)).flex_none()
                     .flex()
                     .items_center()
-                    .child(
+                    // A phone: the outline opens from here (the page has no margin for its button).
+                    .when_some(compact.then(|| self.editor.as_ref().and_then(|e| e.read(cx).outline())).flatten(), |d, open| d.child(
+                        seg("doc-outline", "catalogue-tree").selected(open)
+                            .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_outline(window, cx)); })),
+                    ))
+                    // a phone makes documents from its pages' 新建
+                    .when(!compact, |d| d.child(
                         // Straight to a new document: no 新建 menu, as 导入 is rare.
                         seg("doc-new", "plus").tip(crate::settings::tr("新建文档", "New document"), None).on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx))),
-                    )
+                    ))
                     .child(
                         seg("doc-search", "search").has_popup()
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)
-                            .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(FocusSearch), cx))),
+                            // A phone opens it here, not through the action: with nothing focused (an app just opened on iOS) the action reaches no one.
+                            .on_click(cx.listener(move |w, _, window, cx| if !compact { window.dispatch_action(Box::new(FocusSearch), cx) } else if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); })),
                     )
                     .when(self.current.is_some(), |d| {
                         d.child(
@@ -2275,8 +2334,10 @@ impl Workspace {
                                 .child(canvas(move |b, _, _| record_more.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                                 // Toggle on mouse-down from the render-time state: the menu's outside-press
                                 // handler has already cleared `doc_menu` by the time a click would fire.
-                                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| {
+                                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| {
                                     cx.stop_propagation();
+                                    // A phone's sheet: the keyboard and the note's edit menu step aside.
+                                    if compact && !doc_open && let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
                                     w.doc_menu = !doc_open;
                                     w.doc_sub = None;
                                     cx.notify();
@@ -2298,7 +2359,8 @@ pub const HEADER_H: f32 = 48.;
 /// The narrowest the main pane (document, folder page, settings) gets and the
 /// window's minimum width: a narrower window hides the sidebar.
 pub const DOC_MIN_W: f32 = 480.;
-pub(crate) const HEADER_ACTIONS_H: f32 = 32.;
+/// 44pt on touch (the HIG's smallest target).
+pub(crate) const HEADER_ACTIONS_H: f32 = if crate::design::touch() { 44. } else { 32. };
 /// Between the icon buttons of a header row: a folder page's (搜索 … "+") and the sidebar's
 /// (添加文件夹, the toggle). 2, the folder header's spacing since #421.
 pub(crate) const HEADER_ACTIONS_GAP: f32 = 2.;
@@ -2314,6 +2376,23 @@ impl Render for Workspace {
         }
         crate::design::menu::set_viewport(window);
         self.sync_note_rows();
+        self.phone_tick(window);
+        if crate::phone::TO_TOP.swap(false, std::sync::atomic::Ordering::Relaxed) { self.scroll_to_top(window, cx); }
+        if crate::phone::SHAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) && self.view == View::Doc {
+            crate::phone::haptic(crate::phone::Haptic::Light);
+            window.dispatch_action(Box::new(crate::editor::keymap::Undo), cx);
+        }
+        // iOS: the status bar's text is light over the dark look, dark over the light one.
+        #[cfg(target_os = "ios")]
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static SHOWN: AtomicU8 = AtomicU8::new(u8::MAX);
+            // The image viewer is a black room whatever the look.
+            let dark = (theme::dark() || self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).viewer_open())) as u8;
+            if SHOWN.swap(dark, Ordering::Relaxed) != dark {
+                gpui_ios::ios::set_status_bar_style(if dark == 1 { gpui_ios::StatusBarContentStyle::Light } else { gpui_ios::StatusBarContentStyle::Dark });
+            }
+        }
         // The menu bar is the front window's: a Markdown file's 插入 / 格式 leave out what it can't hold.
         if window.is_window_active() {
             let markdown = self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).markdown);
@@ -2361,11 +2440,20 @@ impl Render for Workspace {
         }
         self.sidebar_was_open = self.sidebar_open;
         self.sync_focus(window, cx);
-        let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let drawer = self.drawer(window);
+        // The drawer opening (it remembers nothing yet): the note's keyboard and edit menu step aside.
+        if drawer && self.sidebar_open && self.drawer_from.is_none() && let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
+        if !crate::sidebar::drawer_stays(&mut self.drawer_from, drawer && self.sidebar_open, &(self.view, self.current.clone())) && drawer { self.sidebar_open = false; }
+        // A phone's drawer is always the documents': 设置 lists its sections on its own page.
+        let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let sidebar = sidebar.map(|s| if inset_top + inset_bottom > 0. { div().flex_none().h_full().pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });
+        // A phone: over the note instead of beside it.
+        let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
         let mut row_menu = self.render_row_menu(window, cx);
         row_menu.extend(self.render_cloud_pop(cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
-        let resize = self.sidebar_open.then(|| self.render_resize_handle(window, cx));
+        let phone_held = self.render_phone_held(window, cx);
+        let resize = (self.sidebar_open && !drawer).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
@@ -2378,13 +2466,13 @@ impl Render for Workspace {
         let history = self.render_history(cx);
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
         self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some(), window, cx);
-        let confirm = self.render_confirm(cx);
+        let confirm = self.render_confirm(window, cx);
         let trash_menu = self.render_trash_menu(cx);
-        let page_menus = self.render_page_menus(cx);
-        let theme_menu = self.render_theme_menu(cx);
-        let lang_menu = self.render_lang_menu(cx);
-        let pref_menu = self.render_pref_menu(cx);
-        let font_menu = self.render_font_menu(cx);
+        let page_menus = self.render_page_menus(window, cx);
+        let theme_menu = self.render_theme_menu(window, cx);
+        let lang_menu = self.render_lang_menu(window, cx);
+        let pref_menu = self.render_pref_menu(window, cx);
+        let font_menu = self.render_font_menu(window, cx);
         let toast = crate::design::toast::toaster(window, cx);
         let forced_update = crate::update::prompt(window, cx);
         let mode_menu = self.render_mode_menu(cx);
@@ -2395,7 +2483,7 @@ impl Render for Workspace {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx)).into_any_element() })
+                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(f32::from(window.viewport_size().width) - self.sidebar_room(window), cx)).into_any_element() })
                 .children(self.render_history_banner(cx))
                 .child(
                     div()
@@ -2415,9 +2503,10 @@ impl Render for Workspace {
                 )
                 .into_any_element(),
             View::Default => self.render_empty(cx),
+            View::Folder if self.phone_pages(window) => self.render_phone_list(window, cx),
             View::Folder => self.render_folder(window, cx),
             View::Trash => self.render_trash(cx),
-            View::Settings => self.render_settings(cx),
+            View::Settings => self.render_settings(window, cx),
         };
         let move_dlg = self.render_move_dialog(cx);
         let export_md = self.render_export_md(cx);
@@ -2428,6 +2517,36 @@ impl Render for Workspace {
         // the two (no gutter, radius or border).
         // A document sits on its theme's page colour.
         let page = if self.view == View::Doc { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
+        // Under the keyboard, whose top corners are round: the note's colour, not the window's.
+        let under_keyboard = (keyboard > 0.).then(|| div().absolute().bottom_0().right_0().left(px(self.sidebar_room(window))).h(px(keyboard)).bg(page));
+        // A phone's keyboard has no key to put it away: as in iOS's own apps,
+        // dragging the page down does (before anything under the finger
+        // scrolls, so every page and list behaves alike).
+        // A keyboard left up with nothing to type into (the note's caret went
+        // with its page, as on 设置): put away.
+        #[cfg(target_os = "ios")]
+        if keyboard > 0. {
+            let stale = self.view != View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window));
+            if stale || window.focused(cx).is_none() {
+                cx.defer_in(window, move |_, window, cx| { if stale { window.blur(cx); } window.dismiss_virtual_keyboard(); });
+            }
+        }
+        let note_editor = self.editor.clone();
+        let swipe_down = (cfg!(target_os = "ios") && keyboard > 0.).then(|| canvas(|_, _, _| {}, move |_, _, window, _| {
+            window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && ev.source == ScrollSource::Touch && f32::from(ev.delta.pixel_delta(px(20.)).y) > 6. {
+                    // The note's block handle and edit menu go with its caret.
+                    if let Some(e) = &note_editor { e.update(cx, |e, cx| e.step_aside(window, cx)); }
+                    window.dismiss_virtual_keyboard();
+                    window.blur(cx);
+                }
+            });
+        }).absolute().size_0());
+        // A phone's back swipe: the page slides off to the right over the one it goes back to.
+        let swipe = if drawer { self.track_place(); self.swipe_progress(window, cx) } else { None };
+        let back_layer = swipe.filter(|p| *p > 0.).and_then(|p| self.render_back_layer(p, inset_top, window, cx));
+        let can_swipe = drawer && matches!(self.view, View::Doc | View::Folder) && self.back_target().is_some();
+        let vw_now = f32::from(window.viewport_size().width);
         // The first listing still running, or fading out (`loading`): its layer over the page.
         crate::loading::drawn(cx);
         let load = crate::loading::phase(cx);
@@ -2441,6 +2560,7 @@ impl Render for Workspace {
                 .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| w.file_drop_paths(paths.paths().to_vec(), window, cx)))
         });
         let note = crate::regions::part(div().id("note"), &self.parts.page, &self.focus).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)
+            .when_some(swipe, |d, p| d.left(px(p * vw_now)))
             // A click on the page, the keys on the sidebar and nothing in the page taking them itself (its
             // margins, the backlinks): the page has them again, its caret where it was (VS Code's editor
             // group, clicked after the Explorer).
@@ -2457,6 +2577,8 @@ impl Render for Workspace {
         // Tab / ⇧Tab walk the window's controls; a key shows the focused one's ring, a click hides it
         crate::design::focus::root(div()
             .id("workspace")
+            // iOS's Bold Text: text that names no weight of its own is a step heavier.
+            .when(crate::phone::system().bold, |d| d.font_weight(FontWeight::MEDIUM))
             .key_context("Workspace"))
             .capture_action(cx.listener(|w, _: &crate::editor::keymap::Undo, window, cx| w.capture_file_history(false, window, cx)))
             .capture_action(cx.listener(|w, _: &crate::editor::keymap::Redo, window, cx| w.capture_file_history(true, window, cx)))
@@ -2625,12 +2747,19 @@ impl Render for Workspace {
                 if w.search_open { w.close_search(window, cx); } else { w.open_search(window, cx); }
                 cx.stop_propagation();
             }))
-            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus).when(inset_top + inset_bottom > 0., |d| d.pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom }))).child(s)))
+            // On the window, which stays put: the gesture is delivered where it started.
+            .when(can_swipe, |d| d.on_back_gesture(cx.listener(|w, ev: &BackGestureEvent, window, cx| w.back_gesture(ev, window, cx))))
+            .children(under_keyboard)
+            .children(swipe_down)
+            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus).child(s)))
+            .children(back_layer)
             .child(note)
+            .children(drawer_el)
             .children(resize)
             // 专注模式: the caption buttons come and go with the top strip
             .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
             .children(row_menu)
+            .children(phone_held)
             .children(doc_menu)
             .children(mode_menu)
             .children(doc_info)
