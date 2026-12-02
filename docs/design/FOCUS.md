@@ -24,6 +24,10 @@
 - 成员是组里的 `Segment` 和 `Focusable`（`.picked(选中)`、`.disabled(…)`、`.on_click(…)`：方向键选中时调用的就是这个点击）。
 - `Segmented::named(id)` 自动套一层 `Roving::picks`（`Segmented::of` 已带）；没命名的 Segmented 每段各是一个停靠点。已接入：设置页的分段选择、版本历史的「全部 / 已命名」、组件库。设置页左侧的导航也是一组（`Roving::picks`）：↑ ↓ 直接换页。
 
+## 滑杆（`Slider::keys`）
+
+照 Radix 的 Slider：`.keys(step, f)` 让滑杆进 Tab 顺序，按下也拿焦点；← ↓ 减一步、→ ↑ 加一步，Page Down / Page Up 十步，Home / End 到两端，值按整步取齐（`control::slider_step`），`f` 收新值；键盘焦点时环画在滑块上。拖动照旧由外层元素接。不带 `.keys` 的滑杆不进 Tab 顺序（画板的透明度归画板那条线接）。
+
 ## 对话框（focus trap）
 
 - `Dialog::keys(&DialogFocus, …)`：对话框打开时把焦点拿过来，画出来以后交给标了 `autofocus` 的控件，没有就给第一个控件（Radix Dialog）；关上时还给原来的地方（期间别处拿走了就不还）。Tab / ⇧Tab 只在框里循环（`focus::trap`，用 vendor 补丁 0093 的 `Window::tab_stops`）。

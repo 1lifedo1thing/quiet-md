@@ -43,7 +43,8 @@ fn slider(g: &Gallery, cx: &mut Cx) -> Stateful<Div> {
         let t = (f32::from(x - bd.left()) - 8.) / (f32::from(bd.size.width) - 16.);
         g.pick.insert(("sld", 0), (t.clamp(0., 1.) * 10.).round() as usize);
     };
-    div().id("sld-live").w(px(200.)).relative().py(px(2.)).child(Slider::new("sld-l", g.at(("sld", 0)) as f32 / 10.))
+    let keys = cx.listener(|g, v: &f32, _, cx| { g.pick.insert(("sld", 0), (v * 10.).round() as usize); cx.notify(); });
+    div().id("sld-live").w(px(200.)).relative().py(px(2.)).child(Slider::new("sld-l", g.at(("sld", 0)) as f32 / 10.).keys(0.1, move |v, window, cx| keys(&v, window, cx)))
         .child(canvas(move |bd, _, _| rec.set(bd), |_, _, _, _| {}).absolute().inset_0())
         .on_mouse_down(MouseButton::Left, cx.listener(move |g, e: &MouseDownEvent, _, cx| { set(g, e.position.x, a.get()); cx.notify() }))
         .on_mouse_move(cx.listener(move |g, e: &MouseMoveEvent, _, cx| if e.pressed_button == Some(MouseButton::Left) { set(g, e.position.x, b.get()); cx.notify() }))

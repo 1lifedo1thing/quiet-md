@@ -60,7 +60,7 @@
 | `Radio` | `Radio::new(picked)` | — | `.disabled(bool)` | `Styled`（同上） |
 | `Switch` | `Switch::new(on)` | — | `.disabled(bool)` | `Styled`（同上） |
 | `Swatch` | `Swatch::new(id, fill)` | `.sized(f32)`（默认 22） | `.selected(bool)`（选中：2pt 的 `ring` 环，用边框画；否则 1pt 的 `border` 边）；`.child()` 叠在颜色上（快捷键角标、无色的棋盘格） | 同 `Button` |
-| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
+| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`、`.keys(step, f)`（键盘：方向键、PgUp/PgDn、Home/End，见 FOCUS.md）；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
 | `Segmented` / `Segment` | `Segmented::new().child(Segment::new(id, label).selected(bool))`；`Segmented::of(id, &[..], picked)` | — | `Segment::selected(bool)`、`Segment::disabled(bool)`、`Segment::icon(name)`（文字为空时是图标分段，如宫格 / 列表切换） | `Segment`：同 `Button` |
 | `Badge` | `Badge::new(s)`（secondary）、`Badge::primary / outline / destructive(s)`、`Badge::chip(s, i)`（第 i 种选项色，9 为灰）、`Badge::colored(s, (底, 字))` | — | `.closable()`（末尾 ×） | `Styled` |
 | `Kbd` | `Kbd::new(s)` | — | — | — |
