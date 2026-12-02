@@ -1669,4 +1669,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Hesabı ve buluttaki tüm klasörleri kalıcı olarak siler; bu bilgisayardaki dosyalar kalır."),
     ("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "{} hesabı ve buluttaki tüm klasörler ve sürümler hemen silinir, geri getirilemez. Bu bilgisayardaki klasörler ve dosyalar kalır."),
     ("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "Klasör buluttan kaldırılır ve diğer bilgisayarlarınız değişikliklerini almaz; bu bilgisayardaki dosyalar kalır. 30 gün boyunca Ayarlar › Eşitleme’den geri getirebilirsiniz."),
+    ("管理账号…", "Hesabı yönet…"),
+    ("账号", "Hesap"),
+    ("用量、找回删除的文件夹、导出和注销账号。", "Kullanım, kaldırılan klasörleri geri getirme, dışa aktarma ve hesabı silme."),
 ];

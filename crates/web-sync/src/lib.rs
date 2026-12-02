@@ -1,0 +1,170 @@
+//! The web client's sync worker (docs/design/cloud-sync.md §12): cloud sync
+//! for app.quiet.md, run in a Web Worker (`web/sync-worker.js`) beside the
+//! editor so the engine keeps its blocking shape. HTTP is the worker's
+//! synchronous XMLHttpRequest to the page's own origin, which carries the
+//! session cookie (`fetch` can't be waited on without SharedArrayBuffer and
+//! cross-origin isolation); the folders are kept in memory (`fdl_core::vfs`)
+//! and, by the script, in the origin private file system. [`core`] is the
+//! logic; the rest is the binding the script calls.
+
+pub mod core;
+
+#[cfg(target_family = "wasm")]
+mod xhr;
+
+#[cfg(target_family = "wasm")]
+mod bind {
+    use super::core::{Edit, Worker, files_under};
+    use super::xhr::Xhr;
+    use fdl_core::remote::Error;
+    use fdl_core::vfs::{self, PathExt};
+    use js_sys::{Array, Object, Reflect, Uint8Array};
+    use serde_json::{Value, json};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use wasm_bindgen::prelude::*;
+
+    fn err(e: &Error) -> Value {
+        let kind = match e { Error::Offline(_) => "offline", Error::Auth(_) => "auth", Error::NotFound(_) => "not_found", Error::Quota(_) => "quota", Error::Upgrade => "upgrade", Error::RateLimited { .. } => "rate_limited", _ => "other" };
+        json!({ "error": { "kind": kind, "message": e.to_string() } })
+    }
+
+    fn set(o: &Object, k: &str, v: &JsValue) { let _ = Reflect::set(o, &k.into(), v); }
+
+    /// A file as the page takes it: `{path, ver, bytes}`, `bytes` null when it is gone, `dir` for a folder.
+    fn entry(w: &Worker, p: &Path) -> JsValue {
+        let o = Object::new();
+        set(&o, "path", &p.to_string_lossy().as_ref().into());
+        set(&o, "gen", &(w.ver(p) as f64).into());
+        if p.fs_is_dir() { set(&o, "dir", &true.into()); set(&o, "bytes", &JsValue::NULL); }
+        else { set(&o, "bytes", &vfs::read(p).map(|b| Uint8Array::from(&b[..]).into()).unwrap_or(JsValue::NULL)); }
+        o.into()
+    }
+
+    /// Puts a file kept in OPFS back into memory at start, unnoted.
+    #[wasm_bindgen]
+    pub fn seed(path: &str, bytes: &[u8]) { vfs::unjournaled(|| vfs::seed(Path::new(path), bytes.to_vec())) }
+    /// A folder kept in OPFS (an empty one would otherwise not come back).
+    #[wasm_bindgen]
+    pub fn seed_dir(path: &str) { vfs::unjournaled(|| { let _ = vfs::create_dir_all(path); }) }
+
+    /// Where libraries open, in memory and in OPFS: `/Cloud/Notes` (shown as `Notes`).
+    const ROOT: &str = "/Cloud";
+
+    #[wasm_bindgen]
+    pub struct QuietSync { w: Worker }
+
+    #[wasm_bindgen]
+    impl QuietSync {
+        /// `base`: the page's origin (its `/v1` reaches the service with the session cookie);
+        /// `device`: this browser's name in commits (`Chrome on macOS`).
+        #[wasm_bindgen(constructor)]
+        pub fn new(base: &str, device: &str) -> Result<QuietSync, JsValue> {
+            console_panics();
+            let data = fdl_core::store::local_data_dir();
+            // This browser's id, made once and kept in OPFS with the rest.
+            let id = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: String::new() }), device).map_err(|e| JsValue::from_str(&e.to_string()))?.device.id;
+            let w = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: id }), device).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            vfs::journal(true);
+            Ok(QuietSync { w })
+        }
+
+        #[wasm_bindgen(getter)]
+        pub fn device_id(&self) -> String { self.w.device.id.clone() }
+
+        /// `{user, usage, libraries, opened}` or `{error}`.
+        pub fn boot(&mut self) -> String {
+            match self.w.boot() {
+                Ok((user, usage, libraries)) => json!({ "user": user, "usage": usage, "libraries": libraries, "opened": self.w.opened }).to_string(),
+                Err(e) => err(&e).to_string(),
+            }
+        }
+
+        /// `{usage, libraries}` or `{error}`.
+        pub fn account(&self) -> String {
+            match self.w.account() { Ok((usage, libraries)) => json!({ "usage": usage, "libraries": libraries }).to_string(), Err(e) => err(&e).to_string() }
+        }
+
+        pub fn opened(&self) -> String { serde_json::to_string(&self.w.opened).expect("encodes") }
+
+        /// Opens a library (JSON as `/v1/libraries` lists it): `{opened}` or `{error}`.
+        pub fn open(&mut self, library: &str) -> String {
+            let Ok(lib) = serde_json::from_str(library) else { return json!({ "error": { "kind": "other", "message": "bad library" } }).to_string() };
+            match self.w.open(&lib) { Ok(o) => json!({ "opened": o }).to_string(), Err(e) => err(&e).to_string() }
+        }
+
+        pub fn close(&mut self, id: &str) -> String { match self.w.close(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
+        pub fn forget_all(&mut self) { let _ = self.w.forget_all(); }
+        pub fn remove(&mut self, id: &str) -> String { match self.w.remove(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
+
+        /// The page's edits: `[{path, ver, bytes, dir}]`.
+        pub fn apply(&mut self, edits: Array) -> String {
+            let edits = edits.iter().filter_map(|e| {
+                let get = |k: &str| Reflect::get(&e, &k.into()).ok();
+                let path = PathBuf::from(get("path")?.as_string()?);
+                let ver = get("gen").and_then(|g| g.as_f64()).unwrap_or(0.0) as u64;
+                let bytes = get("bytes").filter(|b| !b.is_null() && !b.is_undefined()).map(|b| Uint8Array::new(&b).to_vec());
+                let dir = get("dir").and_then(|d| d.as_bool()).unwrap_or(false);
+                Some(Edit { path, ver, bytes, dir })
+            }).collect();
+            match self.w.apply(edits) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() }
+        }
+
+        pub fn ack(&mut self, ver: f64) { self.w.ack(ver as u64) }
+
+        /// `{state, retry_in, signed_out, changed}`.
+        pub fn sync(&mut self, id: &str, edit: bool) -> String { serde_json::to_string(&self.w.sync(id, edit)).expect("encodes") }
+
+        pub fn states(&self) -> String { serde_json::to_string(&self.w.states).expect("encodes") }
+
+        /// What changed since the last call: `{persist: [{path, bytes}], page: [{path, ver, bytes}]}`,
+        /// every change for OPFS, and those the page should have.
+        pub fn take(&mut self) -> Object {
+            let journal = vfs::take_journal();
+            let page = self.w.for_page(journal.clone());
+            let persist = Array::new();
+            for p in &journal { persist.push(&entry(&self.w, p)); }
+            let to_page = Array::new();
+            for p in &page {
+                // A folder that came (a rename) goes with what is in it.
+                if p.fs_is_dir() { for f in files_under(p) { to_page.push(&entry(&self.w, &f)); } }
+                to_page.push(&entry(&self.w, p));
+            }
+            let o = Object::new();
+            set(&o, "persist", &persist);
+            set(&o, "page", &to_page);
+            o
+        }
+
+        /// Every file the page should start with: the folders and what goes with them, not the worker's own.
+        pub fn all(&self) -> Array {
+            let out = Array::new();
+            // The folders first, so one with nothing in it yet is there too.
+            for o in &self.w.opened { out.push(&entry(&self.w, &o.path)); }
+            for p in files_under(Path::new("/")) { if !self.w.private(&p) { out.push(&entry(&self.w, &p)); } }
+            out
+        }
+
+        pub fn file(&self, path: &str) -> JsValue { vfs::read(path).map(|b| Uint8Array::from(&b[..]).into()).unwrap_or(JsValue::NULL) }
+
+        pub fn history(&self, lib: &str, path: &str) -> String {
+            match self.w.history(lib, path) { Ok(v) => json!({ "versions": v }).to_string(), Err(e) => err(&e).to_string() }
+        }
+        pub fn version(&self, lib: &str, sha: &str) -> Result<Uint8Array, JsValue> {
+            self.w.version(lib, sha).map(|b| Uint8Array::from(&b[..])).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+        pub fn version_at(&self, lib: &str, commit: &str, path: &str) -> Result<Uint8Array, JsValue> {
+            self.w.version_at(lib, commit, path).map(|b| Uint8Array::from(&b[..])).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+    }
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = console, js_name = error)]
+        fn console_error(s: &str);
+    }
+
+    fn console_panics() {
+        std::panic::set_hook(Box::new(|info| console_error(&format!("sync worker: {info}"))));
+    }
+}

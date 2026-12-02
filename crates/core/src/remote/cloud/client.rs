@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 pub struct Session {
     /// `https://api.quiet.md` (no trailing slash).
     pub base: String,
+    /// Empty in the browser, where the session is a cookie the page can't read.
     pub token: String,
     /// FORMAT 6's device id and the name the person knows it by.
     pub device_id: String,
@@ -89,11 +90,9 @@ impl QuietCloud {
 
     fn raw(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>) -> Result<Response> {
         let s = &self.session;
-        let mut headers = vec![
-            ("Authorization".into(), format!("Bearer {}", s.token)),
-            (api::H_PROTOCOL.into(), api::PROTOCOL.to_string()),
-            (api::H_APP.into(), s.app.clone()),
-        ];
+        let mut headers = vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string()), (api::H_APP.into(), s.app.clone())];
+        // No token: the browser's session cookie goes with the request instead (the web client).
+        if !s.token.is_empty() { headers.push(("Authorization".into(), format!("Bearer {}", s.token))) }
         match kind {
             Some(k) => {
                 headers.push((api::H_OBJECT.into(), k.name().into()));

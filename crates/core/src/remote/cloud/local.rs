@@ -15,7 +15,10 @@ use super::conflict;
 use super::status::{Phase, Reason, SyncState};
 use super::{QuietCloud, Session, now};
 use super::super::engine::{self, Dir, First, Folder, Local, Options, Outcome, State};
-use super::super::{Error, Http, Request, Result, SyncRemote, UreqHttp, safe_path};
+use super::super::{Error, Http, Request, Result, SyncRemote, safe_path};
+#[cfg(not(target_family = "wasm"))]
+use super::super::UreqHttp;
+use crate::vfs::PathExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -26,6 +29,7 @@ pub const DEFAULT_API: &str = "https://api.quiet.md";
 pub const BATCH_FILES: usize = if cfg!(test) { 50 } else { 500 };
 /// … or this many bytes.
 pub const BATCH_BYTES: u64 = 200 * 1024 * 1024;
+#[cfg(not(target_family = "wasm"))]
 const KEYCHAIN_SERVICE: &str = "md.quiet.cloud";
 
 /// The service: `QUIET_CLOUD_API`, else `https://api.quiet.md`; no trailing `/`.
@@ -44,13 +48,17 @@ pub fn web_base(base: &str) -> String {
     if base.contains("://api.") || base.contains(".api.") { base.replacen("api.", "app.", 1) } else { base.to_string() }
 }
 
-/// `macos`, `windows` or `linux`.
-pub fn platform() -> &'static str { match std::env::consts::OS { "macos" => "macos", "windows" => "windows", _ => "linux" } }
+/// `macos`, `windows` or `linux`; `web` in the browser.
+pub fn platform() -> &'static str {
+    if cfg!(target_family = "wasm") { return "web" }
+    match std::env::consts::OS { "macos" => "macos", "windows" => "windows", _ => "linux" }
+}
 
 /// `Quiet-App`: `<version>/<platform>` (the CLI says `cli`).
 pub fn app_header(platform: &str) -> String { format!("{}/{platform}", env!("CARGO_PKG_VERSION")) }
 
 /// HTTP for `base`, through `proxy` (`http://host:port`, the system's) when given; plain `http://` only for a local `wrangler dev`.
+#[cfg(not(target_family = "wasm"))]
 pub fn http_for(base: &str, proxy: Option<&str>) -> Arc<dyn Http + Send + Sync> {
     if base.starts_with("http://") { Arc::new(UreqHttp::local()) } else { Arc::new(UreqHttp::new(proxy)) }
 }
@@ -183,7 +191,11 @@ impl Home {
 
     fn token_file(&self) -> PathBuf { self.dir().join("session") }
 
+    #[cfg(not(target_family = "wasm"))]
     fn entry(&self) -> Option<keyring::Entry> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
+    /// The browser keeps the session in an HttpOnly cookie: no token here at all.
+    #[cfg(target_family = "wasm")]
+    fn entry(&self) -> Option<NoKeychain> { None }
 
     /// The session token, if signed in.
     pub fn token(&self) -> Option<String> {
@@ -232,6 +244,15 @@ impl Home {
 
 impl Default for Home { fn default() -> Self { Home::new() } }
 
+#[cfg(target_family = "wasm")]
+struct NoKeychain;
+#[cfg(target_family = "wasm")]
+impl NoKeychain {
+    fn get_password(&self) -> std::result::Result<String, ()> { Err(()) }
+    fn set_password(&self, _: &str) -> std::result::Result<(), ()> { Err(()) }
+    fn delete_credential(&self) -> std::result::Result<(), ()> { Err(()) }
+}
+
 // ------------------------------------------------------------ the account
 
 /// The account's calls (QuietCloud does a library's).
@@ -245,7 +266,7 @@ pub fn query(s: &str) -> String {
 impl Api {
     fn call<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> Result<T> {
         let mut headers = vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string()), (api::H_APP.into(), self.app.clone())];
-        if let Some(t) = &self.token { headers.push(("Authorization".into(), format!("Bearer {t}"))) }
+        if let Some(t) = &self.token && !t.is_empty() { headers.push(("Authorization".into(), format!("Bearer {t}"))) }
         if body.is_some() { headers.push(("Content-Type".into(), "application/json".into())) }
         let r = self.http.send(Request { method: method.into(), url: format!("{}{path}", self.base), headers, body: body.map(|b| b.to_string().into_bytes()) })?;
         if !(200..300).contains(&r.status) { return Err(api::error_from(r.status, &r.body, now() / 1000)) }
@@ -331,7 +352,7 @@ impl Run<'_> {
 /// The folder as a first upload's batch sees it: the files not yet let in
 /// are not there. Writing one of them (another device made a file of the same
 /// name meanwhile) stops the batch, and the folder is synced whole instead.
-struct Gate<'a> { inner: &'a Dir, hidden: HashSet<String> }
+struct Gate<'a> { inner: &'a dyn Folder, hidden: HashSet<String> }
 
 const GATED: &str = "a held-back file changed remotely";
 
@@ -354,7 +375,7 @@ fn absorb(all: &mut Outcome, o: Outcome) {
 /// `paused()` says so; conflicts become records (§6.5). `progress(phase, done, total)`.
 /// The head is asked together with what changed since the last sync (one request).
 pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
-    sync(run, link, false, paused, progress)
+    sync_in(run, link, &Dir(link.path.clone()), false, paused, progress)
 }
 
 /// [`sync_folder`] after an edit here: the head is taken to be where the
@@ -362,12 +383,14 @@ pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: 
 /// moved: the push is refused with the head and the sync goes on from there.
 /// When there turns out to be nothing to push, the head is asked after all.
 pub fn sync_edit(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
-    sync(run, link, true, paused, progress)
+    sync_in(run, link, &Dir(link.path.clone()), true, paused, progress)
 }
 
-fn sync(run: &Run, link: &Link, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+/// [`sync_folder`] (or [`sync_edit`], `assume`) through `folder`, which
+/// stands for the link's folder: the web client's notes what each write replaces.
+pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
     let _lock = run.home.folder_lock(&link.key, true)?;
-    if !link.path.is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
+    if !link.path.fs_is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
     let dir = run.home.state_dir(&link.key);
     let mut state = State::load(&dir)?;
     // A new link (or the folder linked to another library): start over.
@@ -389,7 +412,6 @@ fn sync(run: &Run, link: &Link, assume: bool, paused: &dyn Fn() -> bool, progres
     o.too_large = api::MAX_FILE_BYTES;
     o.large = api::MAX_FILE_BYTES;
 
-    let folder = Dir(link.path.clone());
     progress(Phase::Checking, 0, 0);
     let mut pending: Vec<Local> = folder.list()?.into_iter().filter(|f| engine::synced(&f.path) && !state.files.contains_key(&f.path)).collect();
     pending.sort_by(|a, b| a.path.cmp(&b.path));
@@ -411,7 +433,7 @@ fn sync(run: &Run, link: &Link, assume: bool, paused: &dyn Fn() -> bool, progres
             if paused() { return Ok((Done::Paused { done: done as u64, total }, all)) }
             let (mut n, mut size) = (0, 0u64);
             while done + n < pending.len() && n < BATCH_FILES && (n == 0 || size + pending[done + n].size <= BATCH_BYTES) { size += pending[done + n].size; n += 1 }
-            let gate = Gate { inner: &folder, hidden: pending[done + n..].iter().map(|f| f.path.clone()).collect() };
+            let gate = Gate { inner: folder, hidden: pending[done + n..].iter().map(|f| f.path.clone()).collect() };
             match engine::sync(&gate, &remote, &dir, &o) {
                 Ok(out) if out.needs_choice => return Ok((Done::NeedsChoice, out)),
                 Ok(out) => absorb(&mut all, out),
@@ -423,13 +445,13 @@ fn sync(run: &Run, link: &Link, assume: bool, paused: &dyn Fn() -> bool, progres
         }
         if done >= pending.len() { return Ok((Done::Synced, all)) }
     }
-    let mut out = engine::sync(&folder, &remote, &dir, &o)?;
+    let mut out = engine::sync(folder, &remote, &dir, &o)?;
     // Nothing went up, so the assumed head was never checked: ask, and sync from it
     // (that first pass changed nothing here: with the head where it was, there is nothing to take).
     if assumed && out.commit.is_none() && !out.needs_choice {
         let h = remote.head_since(State::load(&dir)?.commit.as_deref())?;
         remote.prime_head(h);
-        out = engine::sync(&folder, &remote, &dir, &o)?;
+        out = engine::sync(folder, &remote, &dir, &o)?;
     }
     if out.needs_choice { return Ok((Done::NeedsChoice, out)) }
     absorb(&mut all, out);
@@ -533,7 +555,7 @@ pub fn version(run: &Run, library: &str, commit: &str, path: &str) -> Result<Vec
 
 /// `dest` is new or an empty folder.
 pub fn empty_dest(dest: &Path) -> Result<()> {
-    match std::fs::read_dir(dest) {
+    match crate::vfs::read_dir(dest) {
         Ok(mut rd) => if rd.next().is_some() { return Err(Error::Local(format!("{} is not empty", dest.display()))) },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::vfs::create_dir_all(dest).map_err(|e| local(dest, e))?,
         Err(e) => return Err(local(dest, e)),

@@ -122,7 +122,7 @@ export const GOOGLE = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#
 
 export function page(o: PageOpts, body: string, headers: Record<string, string> = {}): Response {
   const nav = o.signedIn
-    ? `<div class="links"><a class="btn" href="/account">Account</a><form class="inline" method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form></div>`
+    ? `<div class="links"><a class="btn" href="/">Open Quiet</a><a class="btn" href="/settings/account">Account</a><form class="inline" method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form></div>`
     : `<div class="links"><a class="btn" href="https://quiet.md">quiet.md</a></div>`;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<title>${h(o.title)}</title><meta name="color-scheme" content="light dark"><link rel="icon" href="https://quiet.md/icon.png">` +
@@ -133,6 +133,19 @@ export function page(o: PageOpts, body: string, headers: Record<string, string> 
     `<footer><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/status">Status</a><a href="https://quiet.md">quiet.md</a></footer></body></html>`;
   return new Response(html, { status: o.status ?? 200, headers: { "Content-Type": "text/html; charset=utf-8", ...SECURITY, ...headers } });
 }
+
+/**
+ * The web client's page (/) and files: its own scripts and wasm (instantiated: 'wasm-unsafe-eval'),
+ * its sync worker, requests and the live feed to this origin only. No inline script.
+ */
+export const APP_SECURITY: Record<string, string> = {
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Strict-Transport-Security": "max-age=31536000",
+};
 
 export const SECURITY: Record<string, string> = {
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https://quiet.md https://*.googleusercontent.com data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",

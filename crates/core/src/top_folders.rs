@@ -102,6 +102,14 @@ fn canonical(p: &Path) -> PathBuf { plain(p.fs_canonicalize().unwrap_or_else(|_|
 
 use crate::time::now;
 
+static WEB_LISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The web client (app.quiet.md): the top-level folders are the cloud libraries open in this
+/// browser, which the page lists in `folders.json` as the desktop does and changes as they
+/// open and close; the app follows the list (the site's demo keeps its one fixed library).
+pub fn set_web_listed() { WEB_LISTED.store(true, std::sync::atomic::Ordering::Relaxed) }
+pub fn web_listed() -> bool { WEB_LISTED.load(std::sync::atomic::Ordering::Relaxed) }
+
 impl TopFolders {
     /// `folders.json`: beside the other things this computer keeps, or where
     /// `QUIET_MD_FOLDERS` says (test runs with several top-level folders, which must not
@@ -137,6 +145,8 @@ impl TopFolders {
             let path = PathBuf::from(home);
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
+        // The web client: the cloud libraries open in this browser, listed by the page.
+        if web_listed() { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
         if cfg!(target_family = "wasm") {
             let path = Store::default_dir();
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);

@@ -1,0 +1,309 @@
+//! What the sync worker does, apart from the browser (so it is tested
+//! natively, on real temporary folders): the libraries open in this
+//! browser, each a top-level folder synced by `local::sync_in` exactly as the
+//! desktop syncs one; the page's edits taken in; one sync of a library.
+//!
+//! The page (the editor) and the worker each hold a copy of the folders. A
+//! file the worker changes (a sync wrote it) gets a generation, sent along to
+//! the page; the page's edits come back with the generation they were made
+//! on. An edit made on an older one crossed a change on its way (another
+//! device's paragraph came in while this one was being typed): the worker
+//! merges the two over what the page had, as a sync merges two devices, and
+//! keeps a conflict record where they changed the same blocks.
+
+use fdl_core::merge_file::{self, FileMerge, Kind};
+use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
+use fdl_core::remote::cloud::conflict;
+use fdl_core::remote::cloud::local::{self, Api, Device, Done, Home, Link, Run};
+use fdl_core::remote::cloud::status::SyncState;
+use fdl_core::remote::cloud::{QuietCloud, now};
+use fdl_core::remote::engine::{Dir, Folder, Local, Outcome};
+use fdl_core::remote::{Error, Http, Result, SyncRemote};
+use fdl_core::vfs::{self, PathExt};
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// A library open in this browser, and its folder (in memory, and in OPFS).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened { pub id: String, pub name: String, pub path: PathBuf }
+
+/// A file the page wrote (None: removed; a folder removed goes as its path), on generation `ver`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit { pub path: PathBuf, pub ver: u64, pub bytes: Option<Vec<u8>>, pub dir: bool }
+
+/// How a sync went, for the page and for the worker's clock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Synced {
+    pub state: SyncState,
+    /// Try again in this many milliseconds; None: not until something changes.
+    pub retry_in: Option<u64>,
+    /// The service refused the session: the page signs in again.
+    pub signed_out: bool,
+    /// Files this sync wrote into the folder, for the page.
+    pub changed: usize,
+}
+
+pub struct Worker {
+    pub home: Home,
+    /// Where libraries open as folders (`/` in the browser's memory).
+    root: PathBuf,
+    http: Arc<dyn Http + Send + Sync>,
+    pub device: Device,
+    pub user: Option<User>,
+    pub opened: Vec<Opened>,
+    /// The generation of each file the worker changed; files the page has as they came are 0.
+    gens: HashMap<PathBuf, u64>,
+    next_ver: u64,
+    /// What a file was before each change the worker made to it (by that change's generation),
+    /// until the page says it has the change: the base for merging an edit that crossed it.
+    replaced: HashMap<PathBuf, Vec<(u64, Option<Vec<u8>>)>>,
+    pub states: HashMap<String, SyncState>,
+    failures: HashMap<String, u32>,
+    /// Files the page wrote since the last look (not sent back), and those to send back anyway (merged).
+    from_page: HashSet<PathBuf>,
+    resend: HashSet<PathBuf>,
+}
+
+fn other(e: impl std::fmt::Display) -> Error { Error::Local(e.to_string()) }
+
+impl Worker {
+    /// The worker for the service at `base` (the page's own origin), its state in `data`
+    /// (the app data folder in memory, `fdl_core::store::local_data_dir()`), folders in `root`.
+    pub fn new(data: &Path, root: &Path, base: &str, http: Arc<dyn Http + Send + Sync>, device_name: &str) -> Result<Worker> {
+        let home = Home::at(data, base);
+        let id = home.device()?.id;
+        let opened = vfs::read(home.dir().join("web").join("opened.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let user = home.load().user;
+        Ok(Worker { home, root: root.into(), http, device: Device { id, name: device_name.into() }, user, opened, gens: HashMap::new(), next_ver: 1, replaced: HashMap::new(),
+            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new() })
+    }
+
+    /// The account's calls with the browser's session (a cookie, no token here).
+    pub fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: None, app: local::app_header("web") } }
+
+    fn run(&self) -> Result<Run<'_>> {
+        let user = self.user.as_ref().ok_or_else(|| Error::Auth("sign in".into()))?.id.clone();
+        Ok(Run { home: &self.home, http: self.http.clone(), token: String::new(), user, device: self.device.clone(), app: local::app_header("web") })
+    }
+
+    /// Who is signed in and the account's libraries; Auth when the session ran out.
+    pub fn boot(&mut self) -> Result<(User, Usage, Vec<Library>)> {
+        let api = self.api();
+        let me = api.me()?;
+        // Another account signed in on this browser since: what the last one left goes.
+        if self.user.as_ref().is_some_and(|u| u.id != me.user.id) { self.forget_all()? }
+        let u = me.user.clone();
+        self.home.update(|c| { c.user = Some(u); c.expired = false })?;
+        self.user = Some(me.user.clone());
+        Ok((me.user, me.usage, api.libraries()?))
+    }
+
+    /// The account's space and libraries, again.
+    pub fn account(&self) -> Result<(Usage, Vec<Library>)> { let api = self.api(); Ok((api.me()?.usage, api.libraries()?)) }
+
+    fn save_opened(&self) -> Result<()> {
+        let p = self.home.dir().join("web").join("opened.json");
+        if let Some(d) = p.parent() { vfs::create_dir_all(d).map_err(other)? }
+        vfs::write(&p, serde_json::to_vec_pretty(&self.opened).expect("encodes")).map_err(other)
+    }
+
+    /// Opens `lib` here: a top-level folder of its name (`Notes (2)` beside another `Notes`), linked to it.
+    pub fn open(&mut self, lib: &Library) -> Result<Opened> {
+        if let Some(o) = self.opened.iter().find(|o| o.id == lib.id) { return Ok(o.clone()) }
+        let base = sanitize(&lib.name);
+        let path = (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
+            .find(|p| !p.fs_exists() && !self.opened.iter().any(|o| &o.path == p)).expect("a free name");
+        vfs::create_dir_all(&path).map_err(other)?;
+        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: false, paused: false };
+        self.home.update(|c| { c.folders.retain(|l| l.key != lib.id); c.folders.push(link) })?;
+        let o = Opened { id: lib.id.clone(), name: lib.name.clone(), path };
+        self.opened.push(o.clone());
+        self.save_opened()?;
+        Ok(o)
+    }
+
+    /// Closes `id` here: its folder, what this browser knew of it and its conflict records go (the cloud keeps it).
+    pub fn close(&mut self, id: &str) -> Result<()> {
+        let Some(o) = self.opened.iter().find(|o| o.id == id).cloned() else { return Ok(()) };
+        local::turn_off(&self.home, id)?;
+        let _ = self.home.update(|c| { c.former.remove(id); });
+        let _ = vfs::remove_dir_all(&o.path);
+        let _ = vfs::remove_dir_all(self.home.data.join("roots").join(id));
+        self.opened.retain(|x| x.id != id);
+        self.states.remove(id);
+        self.gens.retain(|p, _| !p.starts_with(&o.path));
+        self.replaced.retain(|p, _| !p.starts_with(&o.path));
+        self.save_opened()
+    }
+
+    /// Signing out on a shared computer: every copy here goes.
+    pub fn forget_all(&mut self) -> Result<()> {
+        for id in self.opened.iter().map(|o| o.id.clone()).collect::<Vec<_>>() { self.close(&id)? }
+        self.home.forget_token();
+        let _ = self.home.update(|c| { c.user = None; c.folders.clear(); c.former.clear() });
+        let _ = vfs::remove_dir_all(self.home.dir().join("objects"));
+        self.user = None;
+        Ok(())
+    }
+
+    /// Whether the page has no use for `p`: it gets the folders and their conflict records,
+    /// not the worker's own state (sync state, device, settings a library would write).
+    pub fn private(&self, p: &Path) -> bool { !(p.starts_with(&self.root) || p.starts_with(self.home.data.join("roots"))) }
+
+    fn folder_of(&self, p: &Path) -> Option<&Opened> { self.opened.iter().find(|o| p.starts_with(&o.path) && p != o.path) }
+
+    pub fn ver(&self, p: &Path) -> u64 { self.gens.get(p).copied().unwrap_or(0) }
+
+    /// The page has every change up to generation `ver`.
+    pub fn ack(&mut self, ver: u64) {
+        for v in self.replaced.values_mut() { v.retain(|(g, _)| *g > ver) }
+        self.replaced.retain(|_, v| !v.is_empty());
+    }
+
+    /// Whether `p` (as the page last saw it) is still waiting for the page to take a change.
+    fn pending(&self, p: &Path) -> bool { self.replaced.contains_key(p) }
+
+    /// The page's edits, in the order made. Files whose result differs from the page's (merged
+    /// with a change it hadn't got yet) go back to it with the next [`Worker::for_page`].
+    pub fn apply(&mut self, edits: Vec<Edit>) -> Result<()> {
+        for e in edits {
+            if self.private(&e.path) || e.path.parent().is_none() { continue }
+            self.from_page.insert(e.path.clone());
+            let in_folder = self.folder_of(&e.path).is_some();
+            if e.dir || (e.bytes.is_none() && e.path.fs_is_dir()) {
+                // A folder made, or removed (with what is in it): changes the page hasn't got stay.
+                if e.bytes.is_some() { vfs::create_dir_all(&e.path).map_err(other)?; continue }
+                if !e.path.fs_is_dir() { let _ = vfs::remove_file(&e.path); continue }
+                let kept: Vec<PathBuf> = self.replaced.keys().filter(|p| p.starts_with(&e.path) && p.fs_is_file()).cloned().collect();
+                if kept.is_empty() { let _ = vfs::remove_dir_all(&e.path); continue }
+                for f in files_under(&e.path) { if !kept.contains(&f) { let _ = vfs::remove_file(&f); } }
+                self.resend.extend(kept);
+                continue
+            }
+            let current = self.ver(&e.path);
+            if !in_folder || e.ver >= current || !self.pending(&e.path) {
+                match &e.bytes {
+                    Some(b) => { if let Some(d) = e.path.parent() { vfs::create_dir_all(d).map_err(other)? } vfs::write(&e.path, b).map_err(other)? }
+                    None => { let _ = vfs::remove_file(&e.path); }
+                }
+                continue
+            }
+            self.merge_crossed(&e)?;
+        }
+        Ok(())
+    }
+
+    /// An edit made on generation `e.ver` of a file the worker has changed since.
+    fn merge_crossed(&mut self, e: &Edit) -> Result<()> {
+        let base = self.replaced.get(&e.path).and_then(|v| v.iter().find(|(g, _)| *g > e.ver)).and_then(|(_, b)| b.clone());
+        let theirs = vfs::read(&e.path).ok();
+        self.resend.insert(e.path.clone());
+        let (ours, theirs) = match (&e.bytes, theirs) {
+            // Changed here and removed there, or the other way round: the change stays.
+            (None, _) => return Ok(()),
+            (Some(o), None) => return vfs::write(&e.path, o).map_err(other),
+            (Some(o), Some(t)) => (o, t),
+        };
+        let o = self.folder_of(&e.path).cloned().expect("in a folder");
+        let rel = e.path.strip_prefix(&o.path).expect("under it").to_string_lossy().replace('\\', "/");
+        match merge_file::merge_file(base.as_deref(), ours, &theirs, Kind::of_name(&rel)) {
+            FileMerge::Clean(m) => vfs::write(&e.path, m).map_err(other),
+            FileMerge::Conflicts { merged, regions, theirs } => {
+                vfs::write(&e.path, &merged).map_err(other)?;
+                let device = self.api().log(&o.id, 1).ok().and_then(|l| l.commits.into_iter().next()).map(|c| c.device_name).unwrap_or_default();
+                conflict::save(&self.home.data, &o.id, &conflict::from_found(&rel, &merged, &theirs, &regions, &device, now())).map(|_| ())
+            }
+        }
+    }
+
+    /// One sync of library `id` (`edit`: right after edits here, one request when nothing moved).
+    pub fn sync(&mut self, id: &str, edit: bool) -> Synced {
+        let prev = self.states.get(id).cloned().unwrap_or_default();
+        let r = self.sync_inner(id, edit);
+        let failures = self.failures.entry(id.into()).or_default();
+        let retry_in = match &r { Ok(_) => { *failures = 0; None } Err(e) => { *failures += 1; local::retry_at(e, *failures).map(|t| t.saturating_sub(now())) } };
+        let signed_out = matches!(r, Err(Error::Auth(_)));
+        let changed = r.as_ref().map_or(0, |(_, n)| *n);
+        let state = local::folder_state(&prev, &r.map(|(d, _)| d));
+        let state = match (&state, prev) { (SyncState::Attention(fdl_core::remote::cloud::status::Reason::Other { .. }), p) if *failures < 3 && !matches!(p, SyncState::Off) => p, (s, _) => s.clone() };
+        self.home.set_last_state(id, &state);
+        self.states.insert(id.into(), state.clone());
+        Synced { state, retry_in, signed_out, changed }
+    }
+
+    fn sync_inner(&mut self, id: &str, edit: bool) -> Result<((Done, Outcome), usize)> {
+        let link = self.home.load().link(id).cloned().ok_or_else(|| Error::NotFound(format!("{id} isn't open here")))?;
+        let dir = Dir(link.path.clone());
+        let folder = Noting { dir: &dir, before: RefCell::default() };
+        let r = { let run = self.run()?; local::sync_in(&run, &link, &folder, edit, &|| false, &|_, _, _| {}) };
+        // Whatever went in, even if the sync failed after writing: each write a new generation.
+        let before = folder.before.into_inner();
+        let n = before.len();
+        for (rel, was) in before {
+            let ver = self.next_ver;
+            self.next_ver += 1;
+            let p = link.path.join(&rel);
+            self.gens.insert(p.clone(), ver);
+            self.replaced.entry(p).or_default().push((ver, was));
+        }
+        r.map(|o| (o, n))
+    }
+
+    /// Which of the journal's paths go to the page: not the worker's own, and not what the
+    /// page itself just wrote (unless the worker changed it on the way). Forgets both lists.
+    pub fn for_page(&mut self, journal: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = journal.into_iter().filter(|p| !self.private(p) && (!self.from_page.contains(p) || self.resend.contains(p))).collect();
+        for p in self.resend.drain() { if !out.contains(&p) { out.push(p) } }
+        self.from_page.clear();
+        out
+    }
+
+    fn remote(&self, lib: &str) -> Result<QuietCloud> { Ok(self.run()?.remote(lib)) }
+
+    pub fn history(&self, lib: &str, path: &str) -> Result<Vec<FileVersion>> { self.api().history(lib, path) }
+    pub fn version(&self, lib: &str, sha: &str) -> Result<Vec<u8>> { self.remote(lib)?.blob(sha) }
+    pub fn version_at(&self, lib: &str, commit: &str, path: &str) -> Result<Vec<u8>> { local::version(&self.run()?, lib, commit, path) }
+
+    /// Deletes `id` from the cloud (restorable for 30 days from the account page), and here.
+    pub fn remove(&mut self, id: &str) -> Result<()> { self.api().remove(id)?; self.close(id) }
+}
+
+/// The folder, noting what each file was before sync first wrote or removed it.
+struct Noting<'a> { dir: &'a Dir, before: RefCell<BTreeMap<String, Option<Vec<u8>>>> }
+
+impl Noting<'_> {
+    fn note(&self, path: &str) { if !self.before.borrow().contains_key(path) { let was = self.dir.read(path).ok(); self.before.borrow_mut().insert(path.into(), was); } }
+}
+
+impl Folder for Noting<'_> {
+    fn list(&self) -> Result<Vec<Local>> { self.dir.list() }
+    fn read(&self, path: &str) -> Result<Vec<u8>> { self.dir.read(path) }
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { self.note(path); self.dir.write(path, bytes) }
+    fn remove(&self, path: &str) -> Result<()> { self.note(path); self.dir.remove(path) }
+    fn exists(&self, path: &str) -> bool { self.dir.exists(path) }
+}
+
+/// Every file under `dir`.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let Ok(rd) = vfs::read_dir(dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.fs_is_dir() { out.extend(files_under(&p)) } else { out.push(p) }
+    }
+    out
+}
+
+/// A library's name as a folder name: no separators or names a system refuses.
+fn sanitize(name: &str) -> String {
+    let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c }).collect();
+    let s = s.trim().trim_end_matches(['.', ' ']).to_string();
+    if s.is_empty() || s == "." || s == ".." { "Quiet".into() } else { s }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

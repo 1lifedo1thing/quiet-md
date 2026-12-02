@@ -1658,4 +1658,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Elimina para siempre la cuenta y todas las carpetas de la nube; los archivos de este ordenador se quedan."),
     ("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "La cuenta {} y todas las carpetas y versiones de la nube se eliminan al momento y no se pueden recuperar. Las carpetas y archivos de este ordenador se quedan."),
     ("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "La carpeta se elimina de la nube y tus otros ordenadores dejan de recibir sus cambios; los archivos de este ordenador se quedan. Puedes restaurarla en Ajustes › Sincronización durante 30 días."),
+    ("管理账号…", "Gestionar la cuenta…"),
+    ("账号", "Cuenta"),
+    ("用量、找回删除的文件夹、导出和注销账号。", "Uso, restaurar carpetas eliminadas, exportar y eliminar la cuenta."),
 ];

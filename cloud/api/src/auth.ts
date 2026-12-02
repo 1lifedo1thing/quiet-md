@@ -79,18 +79,52 @@ export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, 
   return { token, user };
 }
 
-/** The session behind `Authorization: Bearer`, its expiry slid forward (at most once an hour). */
+/** app.quiet.md's session cookie (cloud/web), which the web client's requests carry. */
+export const WEB_COOKIE = "__Host-quiet_session";
+
+/**
+ * The web client's session (docs/design/cloud-sync.md §12): app.quiet.md
+ * passes its own `/v1/*` requests here unchanged (a service binding), so
+ * they keep app.quiet.md's address and its HttpOnly cookie. Only for those,
+ * and only when they come from a page of that site: a change (and a
+ * WebSocket, which browsers open with an Origin) must name it as its Origin;
+ * a plain read may go without one (SameSite=Lax keeps other sites' requests
+ * from carrying the cookie, and none of them can set the protocol header).
+ */
+function webToken(env: Env, req: Request): string | null {
+  if (!env.PUBLIC_WEB) return null;
+  const url = new URL(req.url);
+  if (url.origin !== env.PUBLIC_WEB) return null;
+  const origin = req.headers.get("Origin");
+  const read = (req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket";
+  if (origin ? origin !== env.PUBLIC_WEB : !read && req.headers.get("Sec-Fetch-Site") !== "same-origin") return null;
+  for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === WEB_COOKIE) return part.slice(i + 1).trim().match(/^qs_[a-z2-7]{20,80}$/)?.[0] ?? null;
+  }
+  return null;
+}
+
+/** Which browser a web session's request comes from: one web session may sync in several tabs over time, each browser a device of its own. */
+function webDevice(req: Request): string {
+  const d = req.headers.get("Quiet-Device") ?? new URL(req.url).searchParams.get("device") ?? "";
+  return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : "web";
+}
+
+/** The session behind `Authorization: Bearer` (or the web client's cookie), its expiry slid forward (at most once an hour). */
 export async function authenticate(env: Env, req: Request, ctx: ExecutionContext): Promise<Who> {
-  const token = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1];
+  const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1];
+  const web = bearer ? null : webToken(env, req);
+  const token = bearer ?? web;
   if (!token) return fail("unauthorized", "sign in");
   const hash = await sha256hex(token);
   const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
   const t = now();
-  if (!s || s.revoked_at || s.deleted_at || s.expires_at < t) return fail("unauthorized", "the sign-in ran out; sign in again");
+  if (!s || s.revoked_at || s.deleted_at || s.expires_at < t || (web && s.kind !== "web")) return fail("unauthorized", "the sign-in ran out; sign in again");
   if (t - s.last_seen > 3_600_000) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
   }
-  return { user: s.user_id, session: hash, device: s.device_id, device_name: s.device_name ?? "" };
+  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "" };
 }
 
 export async function signOut(env: Env, who: Who) {

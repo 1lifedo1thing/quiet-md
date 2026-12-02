@@ -20,6 +20,8 @@ export interface Env {
   TEST_AUTH_SECRET?: string;
   /** This Worker's public origin, for links it hands out (an export's download link). */
   PUBLIC_API: string;
+  /** app.quiet.md's origin: its `/v1/*` requests, passed on unchanged, carry the web client's session cookie (§12). */
+  PUBLIC_WEB?: string;
   /** Apps older than this are asked to update. */
   MIN_APP?: string;
 }

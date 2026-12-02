@@ -27,7 +27,7 @@ pub enum Act {
     SignIn,
     CancelSignIn,
     SignOut,
-    /// app.quiet.md/account in the browser (only for buying more space, until that is in the app).
+    /// app.quiet.md/settings/account in the browser (only for buying more space, until that is in the app).
     ManageAccount,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
@@ -211,7 +211,8 @@ impl Workspace {
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
             Act::SyncHere(lib, name) => {
-                let into = crate::devtools::take_pick().and_then(|p| p.into_iter().next()).unwrap_or_else(|| super::default_place(&name));
+                // the web client opens it in this browser: nowhere to put it
+                let into = if crate::cloud::web_client() { PathBuf::new() } else { crate::devtools::take_pick().and_then(|p| p.into_iter().next()).unwrap_or_else(|| super::default_place(&name)) };
                 Cloud::download(&lib, into, cx);
             }
             Act::Download(lib, name) => {

@@ -1,0 +1,6 @@
+/* The web client's page before the first frame (craft::WINDOW, the window's grey; muted-fg from design::color). */
+html, body { margin: 0; height: 100%; overflow: hidden; background: #eff0f1; }
+canvas { display: block; width: 100%; height: 100%; outline: none; }
+#status { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; text-align: center; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Inter, sans-serif; color: #737373; pointer-events: none; }
+#status:empty { display: none; }
+@media (prefers-color-scheme: dark) { html, body { background: #1c1c1c; } #status { color: #a1a1a1; } }

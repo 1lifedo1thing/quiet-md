@@ -1,8 +1,10 @@
-//! The web build (wasm32): the site's live demo. A sample library is fetched
-//! as one bundle and kept in memory (`fdl_core::vfs`), so edits last until the
-//! page reloads. The browser has no system fonts: the UI font and the
-//! monospace font are fetched too, and CJK text falls back to the browser's
-//! canvas text (gpui_web).
+//! The web build (wasm32), two ways. The site's live demo: a sample library
+//! is fetched as one bundle and kept in memory (`fdl_core::vfs`), so edits
+//! last until the page reloads. The web client (app.quiet.md/app, the page
+//! sets `QUIET_CLOUD`): the account's cloud libraries, synced by a worker and
+//! kept in the browser (`crate::cloud::web`). The browser has no system fonts:
+//! the UI font and the monospace font are fetched too, and CJK text falls
+//! back to the browser's canvas text (gpui_web).
 
 use crate::*;
 use std::borrow::Cow;
@@ -92,6 +94,7 @@ fn status(text: &str) {
 pub fn main() {
     gpui_platform::web_init();
     status("Loading…");
+    if crate::cloud::web_client() { return cloud_main() }
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
@@ -101,6 +104,23 @@ pub fn main() {
             Err(e) => { status(&e); log::error!("{e}"); return }
         }
         register_lazy(&root, url.trim_end_matches(".qmdb"));
+        let fonts: Vec<Cow<'static, [u8]>> = fonts.into_iter().flatten().map(Cow::Owned).collect();
+        status("");
+        run(fonts);
+    });
+}
+
+/// The web client: the worker brings the libraries (from this browser's copy, or the
+/// cloud), then the app opens on them; the editor's writes are noted from then on.
+fn cloud_main() {
+    wasm_bindgen_futures::spawn_local(async {
+        let (booted, fonts) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+        match booted {
+            Ok(b) if b.folders == 0 => { status("There are no folders in your cloud yet. Turn on sync for a folder in the Quiet app, then come back."); return }
+            Ok(_) => {}
+            Err(e) => { status(&e); log::error!("{e}"); return }
+        }
+        fdl_core::vfs::journal(true);
         let fonts: Vec<Cow<'static, [u8]>> = fonts.into_iter().flatten().map(Cow::Owned).collect();
         status("");
         run(fonts);
@@ -123,6 +143,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
+            if crate::cloud::web_client() { cx.update(crate::cloud::web::pump) }
         }).detach();
         // italics and the rest of the monospace family: after the first frame
         cx.spawn(async |cx| {

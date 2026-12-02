@@ -1,6 +1,7 @@
 // Worker "web" (app.quiet.md), lane L2 of docs/design/cloud-sync.md §14:
-// signing in on the web (§4.3), the account page (§0.2), privacy, terms,
-// status, and the page the desktop shows when its sign-in is done.
+// signing in on the web (§4.3), the web client at / (§12) with the account
+// page under it (/settings/account, §0.2), privacy, terms, status, and the
+// page the desktop shows when its sign-in is done.
 //
 // Signing in: Google's authorization code flow with PKCE (S256), state and
 // nonce kept in a short-lived __Host- cookie; the code is exchanged here
@@ -13,7 +14,7 @@
 
 import type { InternalApi } from "../../api/src/ops";
 import type { DeletedLibrary, Export, Library, Me } from "../../shared/api";
-import { GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
+import { APP_SECURITY, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
 import { PRIVACY, TERMS } from "./legal";
 
 type Remote<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => R : never };
@@ -24,6 +25,10 @@ export interface Env {
   API: string;
   DB: D1Database;
   INTERNAL: Remote<InternalApi>;
+  /** The api Worker itself: the web client's `/v1/*` requests go there unchanged, cookie and all. */
+  API_WORKER: Fetcher;
+  /** The web client's files (public/app/, served at the root). */
+  ASSETS: Fetcher;
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_WEB_CLIENT_SECRET?: string;
 }
@@ -50,6 +55,11 @@ export default {
 async function route(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const p = url.pathname, m = req.method;
+  // The web client's calls: the api Worker checks the session (this site's cookie) and the Origin itself.
+  if (p.startsWith("/v1/")) return env.API_WORKER.fetch(req);
+  // Addresses of before the web client was the site: the client's first home, the account page's.
+  if (p === "/app" || p === "/app/" || p === "/app/index.html") return redirect(`/${url.search}`);
+  if (p === "/account" || p.startsWith("/account/")) return m === "GET" ? redirect(`/settings${p}${url.search}`) : redirect("/settings/account");
   if (m === "POST" && !sameOrigin(req, url)) return page({ title: "Not allowed", narrow: true, status: 403 }, `<h1>Not allowed</h1><p class="lede">That request didn't come from this site.</p>`);
   if (m !== "GET" && m !== "HEAD" && m !== "POST") return new Response("Method not allowed", { status: 405, headers: SECURITY });
 
@@ -58,41 +68,42 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/status") return statusPage(req, env);
   if (p === "/signed-in" || p === "/auth/desktop-done") return desktopDone(url);
   if (p === "/sign-in" || p === "/login") return redirect(`/${url.search}`);
-  if (p === "/robots.txt") return new Response("User-agent: *\nDisallow: /account\nDisallow: /auth/\n", { headers: { "Content-Type": "text/plain" } });
+  if (p === "/robots.txt") return new Response("User-agent: *\nDisallow: /settings/\nDisallow: /auth/\n", { headers: { "Content-Type": "text/plain" } });
 
   if (p === "/auth/google" && m === "GET") return googleStart(url, env);
   if (p === "/auth/google/callback" && m === "GET") return googleCallback(req, url, env);
   if (p === "/auth/test" && m === "POST" && env.ENVIRONMENT !== "prod") return testSignIn(req, env);
   if (p === "/auth/sign-out" && m === "POST") return signOut(req, env);
-  if (p === "/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
+  if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
 
   const s = await session(req, env);
-  if (p === "/") return s ? redirect("/account") : home(url, env);
-  if (!p.startsWith("/account")) return page({ title: "Not found", narrow: true, status: 404, signedIn: !!s }, `<h1>Not found</h1><p class="lede">There's no page here. <a href="/">Go to the start.</a></p>`);
+  // Signed in, the site is the web client (§12); signed out, the start page.
+  if (p === "/") return (s && (await client(req, url, env, true))) || home(url, env);
+  if (!p.startsWith("/settings/account")) return (await client(req, url, env, !!s)) ?? page({ title: "Not found", narrow: true, status: 404, signedIn: !!s }, `<h1>Not found</h1><p class="lede">There's no page here. <a href="/">Go to the start.</a></p>`);
   if (!s) return m === "GET" ? redirect(`/?next=${encodeURIComponent(p)}`) : redirect("/");
 
-  if (p === "/account" && m === "GET") return account(url, env, s);
+  if (p === "/settings/account" && m === "GET") return account(url, env, s);
   let r: RegExpMatchArray | null;
-  if (m === "POST" && (r = p.match(/^\/account\/libraries\/([a-z0-9_]+)\/(delete|undelete)$/))) {
+  if (m === "POST" && (r = p.match(/^\/settings\/account\/libraries\/([a-z0-9_]+)\/(delete|undelete)$/))) {
     const res = r[2] === "delete" ? await env.INTERNAL.deleteLibrary(s.user, r[1]) : await env.INTERNAL.undeleteLibrary(s.user, r[1]);
-    return redirect(`/account?msg=${res.ok ? (r[2] === "delete" ? "deleted" : "undeleted") : "not_found"}`);
+    return redirect(`/settings/account?msg=${res.ok ? (r[2] === "delete" ? "deleted" : "undeleted") : "not_found"}`);
   }
-  if (m === "POST" && p === "/account/export") {
+  if (m === "POST" && p === "/settings/account/export") {
     const form = await req.formData();
     const res = await env.INTERNAL.startExport(s.user, form.get("history") === "1");
-    return redirect(`/account?msg=${res.ok ? "export_started" : res.code === "rate_limited" ? "export_limit" : "error"}#export`);
+    return redirect(`/settings/account?msg=${res.ok ? "export_started" : res.code === "rate_limited" ? "export_limit" : "error"}#export`);
   }
-  if (m === "GET" && (r = p.match(/^\/account\/export\/([a-z0-9_]+)\/download$/))) {
+  if (m === "GET" && (r = p.match(/^\/settings\/account\/export\/([a-z0-9_]+)\/download$/))) {
     const res = await env.INTERNAL.exportStatus(s.user, r[1]);
-    if (!res.ok || !res.value.url) return redirect("/account?msg=export_gone#export");
+    if (!res.ok || !res.value.url) return redirect("/settings/account?msg=export_gone#export");
     return new Response(null, { status: 302, headers: { Location: res.value.url, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" } });
   }
-  if (m === "POST" && p === "/account/delete") {
-    if (Date.now() - s.created > RECENT) return redirect("/account?msg=reauth#delete");
+  if (m === "POST" && p === "/settings/account/delete") {
+    if (Date.now() - s.created > RECENT) return redirect("/settings/account?msg=reauth#delete");
     const form = await req.formData();
     const res = await env.INTERNAL.deleteAccount(s.user, String(form.get("confirm") ?? ""));
-    if (!res.ok) return redirect(`/account?msg=${res.code === "bad_request" ? "confirm_mismatch" : "error"}#delete`);
-    return redirect("/account/deleted", { "Set-Cookie": clear(SESSION) });
+    if (!res.ok) return redirect(`/settings/account?msg=${res.code === "bad_request" ? "confirm_mismatch" : "error"}#delete`);
+    return redirect("/settings/account/deleted", { "Set-Cookie": clear(SESSION) });
   }
   return page({ title: "Not found", narrow: true, status: 404, signedIn: true }, `<h1>Not found</h1>`);
 }
@@ -140,7 +151,7 @@ async function session(req: Request, env: Env): Promise<Session | null> {
 }
 
 /** Where to go after signing in: a path on this site only. */
-const safeNext = (n: string | null) => (n && /^\/[a-z0-9/_#-]*$/i.test(n) && !n.startsWith("//") ? n : "/account");
+const safeNext = (n: string | null) => (n && /^\/[a-z0-9/_#?=-]*$/i.test(n) && !n.startsWith("//") ? n : "/");
 
 function deviceName(req: Request): string {
   const ua = req.headers.get("User-Agent") ?? "";
@@ -181,7 +192,7 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
   if (!r.ok || !tok.id_token) return fail("google");
   const signed = await env.INTERNAL.signIn(tok.id_token, nonce, deviceName(req));
   if (!signed.ok) return fail(signed.code === "forbidden" ? "deleted" : "google");
-  let next = "/account";
+  let next = "/";
   try { next = safeNext(new TextDecoder().decode(Uint8Array.from(atob(next64.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))); } catch { /* default */ }
   return new Response(null, { status: 303, headers: [["Location", next], ["Set-Cookie", setCookie(SESSION, signed.value.token, WEB_LIFETIME)], ["Set-Cookie", clear(OAUTH)], ["Cache-Control", "no-store"]] });
 }
@@ -198,6 +209,32 @@ async function signOut(req: Request, env: Env): Promise<Response> {
   const token = cookie(req, SESSION);
   if (token) await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND kind = 'web' AND revoked_at IS NULL").bind(Date.now(), await sha256hex(token)).run();
   return redirect("/?msg=signed_out", { "Set-Cookie": clear(SESSION) });
+}
+
+// ---- The web client ----
+
+/**
+ * The web client (§12) is the site: `/` is its page for a signed-in browser,
+ * and its files (public/app/, Workers static assets) are served at the root
+ * beside the site's own addresses, which they never shadow. The page and its
+ * scripts are revalidated every time (their names don't change between
+ * builds). Null: no such file.
+ */
+async function client(req: Request, url: URL, env: Env, signedIn: boolean): Promise<Response | null> {
+  if (req.method !== "GET" && req.method !== "HEAD") return null;
+  const index = url.pathname === "/";
+  // A page cached from when the client lived at /app/ asks for its files there.
+  const path = index ? "/index.html" : url.pathname.replace(/^\/app\//, "/");
+  // The wasm is kept gzipped (web/build-cloud.sh: the editor's is near the 25 MiB limit for one asset) and goes out as it is.
+  const wasm = path.endsWith(".wasm");
+  const r = await env.ASSETS.fetch(new Request(new URL(`/app${path}${wasm ? ".gz" : ""}`, url.origin), req));
+  if (r.status === 304) return r;
+  if (!r.ok) return index ? page({ title: "Not available", narrow: true, status: 503, signedIn }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. Your account is <a href="/settings/account">here</a>.</p>`) : null;
+  const out = wasm ? new Response(r.body, { status: 200, headers: { "Content-Type": "application/wasm", "Content-Encoding": "gzip", ...(r.headers.get("ETag") ? { ETag: r.headers.get("ETag")! } : {}) }, encodeBody: "manual" }) : new Response(r.body, r);
+  for (const [k, v] of Object.entries(APP_SECURITY)) out.headers.set(k, v);
+  out.headers.set("Cache-Control", index ? "no-store" : "no-cache");
+  if (index) out.headers.set("Content-Type", "text/html; charset=utf-8");
+  return out;
 }
 
 // ---- Pages ----
@@ -238,7 +275,7 @@ function home(url: URL, env: Env): Response {
     : !ok ? `<p class="note warn">${h(ERRORS.not_configured)}</p>` : note(url.searchParams.get("msg"));
   return page({ title: "Quiet", narrow: true }, `
     <h1>Your folders, on all your computers.</h1>
-    <p class="lede">Sign in to see your Quiet cloud space, export your files, or delete your account.</p>
+    <p class="lede">Sign in to open your cloud folders right here in the browser.</p>
     ${msg}
     <div class="card center"><p>${button}</p><p class="muted">By signing in you agree to the <a href="/terms">terms</a> and the <a href="/privacy">privacy policy</a>.</p></div>
     <p class="muted center">To sync, sign in from the Quiet app: Settings › Sync. <a href="https://quiet.md">Get Quiet</a></p>`);
@@ -257,15 +294,16 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
 
   const libList = libraries.length ? `<ul class="list">${libraries.map((l) => `
       <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">${bytes(l.bytes)} · ${l.files.toLocaleString("en")} file${l.files === 1 ? "" : "s"} · ${l.head ? `synced ${ago(l.updated, t)}` : "not synced yet"}</div></div>
-      <form method="post" action="/account/libraries/${h(l.id)}/delete"><button class="btn danger">Delete from cloud</button></form></li>`).join("")}</ul>`
+      <a class="btn" href="/?library=${encodeURIComponent(l.id)}">Open</a>
+      <form method="post" action="/settings/account/libraries/${h(l.id)}/delete"><button class="btn danger">Delete from cloud</button></form></li>`).join("")}</ul>`
     : `<p class="muted">No folders in the cloud yet. Turn on sync for a folder in the Quiet app.</p>`;
   const delList = deleted.length ? `<h2 style="margin-top:20px">Recently deleted</h2><ul class="list">${deleted.map((l) => `
       <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">Deleted ${date(l.deleted)} · removed for good on ${date(l.purge_at)}</div></div>
-      <form method="post" action="/account/libraries/${h(l.id)}/undelete"><button class="btn">Bring back</button></form></li>`).join("")}</ul>` : "";
+      <form method="post" action="/settings/account/libraries/${h(l.id)}/undelete"><button class="btn">Bring back</button></form></li>`).join("")}</ul>` : "";
   const expList = exports.length ? `<ul class="list">${exports.slice(0, 5).map((e) => {
     const what = `${e.history ? "All files and history" : "Current files"} · started ${ago(e.created, t)}`;
     const state = e.status === "running" ? `<span class="badge warn">Preparing…</span>`
-      : e.status === "ready" ? `<a class="btn primary" href="/account/export/${h(e.id)}/download">Download ${bytes(e.bytes)}</a>`
+      : e.status === "ready" ? `<a class="btn primary" href="/settings/account/export/${h(e.id)}/download">Download ${bytes(e.bytes)}</a>`
       : `<span class="muted">${{ downloaded: "Downloaded", expired: "Expired", failed: "Failed, please try again" }[e.status as string] ?? h(e.status)}</span>`;
     const sub = e.status === "ready" && e.expires ? `<div class="muted">${e.files.toLocaleString("en")} files · one download, until ${time(e.expires)}</div>` : "";
     return `<li><div class="grow"><div>${what}</div>${sub}</div>${state}</li>`;
@@ -285,7 +323,7 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
 
     <section class="card" id="export"><h2>Export your data</h2>
       <p class="muted">A zip of every folder as it is now, optionally with every older version. You get one download, for 24 hours.</p>
-      <form method="post" action="/account/export" class="row" style="margin-top:12px">
+      <form method="post" action="/settings/account/export" class="row" style="margin-top:12px">
         <label class="check"><input type="checkbox" name="history" value="1"> Include older versions</label>
         <button class="btn"${running ? " disabled" : ""}>Make an export</button>
       </form>${expList}
@@ -293,10 +331,10 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
 
     <section class="card danger-zone" id="delete"><h2>Delete your account</h2>
       <p class="muted">Signs you out everywhere and deletes all your folders in the cloud, their history and your account within 24 hours. This can't be undone. The files on your computers stay.</p>
-      ${recent ? `<form method="post" action="/account/delete" style="margin-top:12px">
+      ${recent ? `<form method="post" action="/settings/account/delete" style="margin-top:12px">
         <p><label for="confirm">Type <strong>${h(s.email)}</strong> to confirm</label></p>
         <div class="row"><div class="grow"><input type="email" id="confirm" name="confirm" autocomplete="off" required></div><button class="btn danger solid">Delete account</button></div>
-      </form>` : `<p><a class="btn danger" href="/auth/google?next=${encodeURIComponent("/account#delete")}">Sign in again to delete</a></p>`}
+      </form>` : `<p><a class="btn danger" href="/auth/google?next=${encodeURIComponent("/settings/account#delete")}">Sign in again to delete</a></p>`}
     </section>`, { "Cache-Control": "no-store" });
 }
 
