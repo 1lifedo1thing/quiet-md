@@ -75,10 +75,13 @@ fn apply(e: Event, cx: &mut App) {
                 Err(m) => rt.sign_in_error = Some(m),
             }
         }
-        Event::Linked(key, r) => match r {
-            Ok(_) => { rt.reconcile(); rt.refresh_account(true) }
-            Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
-        },
+        Event::Linked(key, r) => {
+            rt.linking.remove(&key);
+            match r {
+                Ok(_) => { rt.reconcile(); rt.refresh_account(true) }
+                Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
+            }
+        }
         Event::Downloaded(Ok(d)) => {
             let path = d.1.clone();
             rt.downloads.push(d);
@@ -121,19 +124,21 @@ pub fn rebuild(cx: &mut App) {
     let account = match &c.user {
         _ if rt.signing_in.is_some() => AccountState::SigningIn,
         Some(u) if c.expired => AccountState::Expired { email: u.email.clone() },
-        Some(u) if rt.token.is_some() => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() },
+        Some(u) if rt.token.is_some() => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     let folders = tops.iter().map(|(key, name, _, _)| {
         let link = c.link(key);
+        let linking = link.is_none() && rt.linking.contains(key);
         let state = match link {
+            None if linking => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None }),
             None => rt.states.get(key).filter(|s| matches!(s, SyncState::Attention(_))).cloned().unwrap_or_default(),
             Some(_) if c.expired => SyncState::Attention(Reason::SignIn),
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
             Some(_) => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
         };
-        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
+        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
     }).collect();
     let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).cloned().collect() } else { vec![] };
     let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere };
@@ -170,7 +175,7 @@ pub fn sign_out(cx: &mut App) {
     rt.token = None;
     let (home, http) = (rt.home.clone(), rt.http.clone());
     // The keychain and the service off the main thread; the config at once, so the status reads signed out.
-    let _ = home.update(|c| { c.user = None; c.expired = false; c.folders.clear() });
+    let _ = home.update(|c| { c.user = None; c.expired = false; c.folders.clear(); c.former.clear() });
     runtime::background("cloud-sign-out", move || { if let Err(e) = local::sign_out(&home, http, local::platform()) { runtime::log(&format!("cloud: sign out: {e}")) } });
     changed(cx)
 }
@@ -182,13 +187,17 @@ pub fn set_folder(key: &str, on: bool, join: Option<String>, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     if on {
         let (Some(path), Some(token)) = (path, rt.token.clone()) else { return };
+        // One turn-on at a time: the switch reads on while it runs, so a second click can't make a second library.
+        if rt.linking.contains(key) { return }
         if rt.home.other_sync(key) { rt.states.insert(key.into(), SyncState::Attention(Reason::OtherSync)); return changed(cx) }
         rt.states.insert(key.into(), SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None });
+        rt.linking.insert(key.into());
         runtime::link(rt.home.clone(), rt.http.clone(), token, key.into(), path, join, rt.events.clone());
     } else {
+        if rt.linking.contains(key) { return }
         rt.stop(key);
         let home = rt.home.clone();
-        let _ = home.update(|c| c.folders.retain(|l| l.key != key));
+        let _ = home.update(|c| { c.unlink(key); });
         let key = key.to_string();
         runtime::background("cloud-off", move || { let _ = local::turn_off(&home, &key); home.set_last_state(&key, &SyncState::Off); });
     }
@@ -215,7 +224,7 @@ pub fn remove_from_cloud(key: &str, cx: &mut App) {
         let mut api = home.api(http, local::platform());
         api.token = Some(token);
         match api.remove(&link.library) {
-            Ok(()) => { let _ = local::turn_off(&home, &link.key); home.set_last_state(&link.key, &SyncState::Off); let _ = tx.send(Event::Folder(link.key.clone(), SyncState::Off)); }
+            Ok(()) => { let _ = local::turn_off(&home, &link.key); let _ = home.update(|c| { c.former.remove(&link.key); }); home.set_last_state(&link.key, &SyncState::Off); let _ = tx.send(Event::Folder(link.key.clone(), SyncState::Off)); }
             Err(e) => { let _ = tx.send(Event::Folder(link.key.clone(), local::folder_state(&SyncState::Off, &Err(e)))); }
         }
     });

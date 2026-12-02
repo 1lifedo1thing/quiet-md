@@ -99,6 +99,8 @@ pub struct Runtime {
     pub sign_in_error: Option<String>,
     /// Downloads waiting for their folder to be added: (stand-in key, folder, library).
     pub downloads: Vec<(String, PathBuf, String)>,
+    /// Folders being turned on (a library being made or joined).
+    pub linking: std::collections::HashSet<String>,
     last_account: Option<Instant>,
 }
 
@@ -109,7 +111,7 @@ impl Runtime {
         let home = Home::new();
         let rt = Runtime {
             http: local::http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], signing_in: None, sign_in_error: None, downloads: vec![], last_account: None,
+            usage: None, libraries: vec![], signing_in: None, sign_in_error: None, downloads: vec![], linking: Default::default(), last_account: None,
         };
         std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
             let token = home.token();
@@ -160,6 +162,7 @@ impl Runtime {
             api.token = Some(token);
             let me = api.me();
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
+            if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
             let _ = tx.send(Event::Account { usage: me.ok().map(|m| m.usage), libraries: api.libraries().ok() });
         });
     }
@@ -354,6 +357,30 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
 }
 
 // ------------------------------------------------------------ actions off the main thread
+
+/// Where the account's picture at `url` is kept on this computer (GPUI's `img` has no HTTP client
+/// here, so the picture is fetched once and shown from the file).
+pub fn avatar_path(home: &Home, url: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    home.data.join("cloud-avatar").join(format!("{:016x}", h.finish()))
+}
+
+fn fetch_avatar(home: &Home, http: &(dyn Http + Send + Sync), url: &str) {
+    let path = avatar_path(home, url);
+    if path.exists() || !url.starts_with("https://") { return }
+    let req = fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers: vec![], body: None };
+    match http.send(req) {
+        Ok(r) if r.status == 200 && !r.body.is_empty() => {
+            if let Some(dir) = path.parent() { let _ = std::fs::remove_dir_all(dir); let _ = std::fs::create_dir_all(dir); }
+            let tmp = path.with_extension("part");
+            if std::fs::write(&tmp, &r.body).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+        }
+        Ok(r) => log(&format!("cloud: avatar: HTTP {}", r.status)),
+        Err(e) => log(&format!("cloud: avatar: {e}")),
+    }
+}
 
 /// Turns sync on for folder `key` at `path` (a new library named after it, or `join`).
 pub fn link(home: Home, http: Arc<dyn Http + Send + Sync>, token: String, key: String, path: PathBuf, join: Option<String>, tx: Sender<Event>) {

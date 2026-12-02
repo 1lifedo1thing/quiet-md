@@ -87,10 +87,21 @@ pub struct Config {
     pub expired: bool,
     #[serde(default)]
     pub folders: Vec<Link>,
+    /// The library each folder synced with before sync was turned off for it, by folder key:
+    /// turning it back on joins that library again instead of making a second one.
+    #[serde(default)]
+    pub former: std::collections::BTreeMap<String, String>,
 }
 
 impl Config {
     pub fn link(&self, key: &str) -> Option<&Link> { self.folders.iter().find(|l| l.key == key) }
+    /// Folder `key` stops syncing; its library is remembered in `former`.
+    pub fn unlink(&mut self, key: &str) -> Option<Link> {
+        let l = self.link(key).cloned();
+        self.folders.retain(|x| x.key != key);
+        if let Some(l) = &l { self.former.insert(key.into(), l.library.clone()); }
+        l
+    }
     pub fn link_mut(&mut self, key: &str) -> Option<&mut Link> { self.folders.iter_mut().find(|l| l.key == key) }
 }
 
@@ -274,7 +285,7 @@ pub fn sign_out(home: &Home, http: Arc<dyn Http + Send + Sync>, platform: &str) 
     let api = home.api(http, platform);
     if api.token.is_some() { let _ = api.logout(); }
     home.forget_token();
-    home.update(|c| { c.user = None; c.expired = false; c.folders.clear() })
+    home.update(|c| { c.user = None; c.expired = false; c.folders.clear(); c.former.clear() })
 }
 
 // ------------------------------------------------------------ one sync of a folder
@@ -452,25 +463,29 @@ pub fn retry_at(e: &Error, failures: u32) -> Option<u64> {
 
 // ------------------------------------------------------------ turning sync on and off
 
-/// Links folder `key` at `path` with a new library named `name`, or with
-/// `join` (an existing library, chosen by the person).
+/// Links folder `key` at `path` with `join` (an existing library, chosen by
+/// the person), else the library it synced with before sync was turned off
+/// for it (if that is still in the cloud: put together with what the folder
+/// has now), else a new library named `name`.
 pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join: Option<&str>) -> Result<Link> {
     if home.other_sync(key) { return Err(Error::Local("this folder already syncs with GitHub".into())) }
-    if let Some(l) = home.load().link(key) { return Ok(l.clone()) }
-    let library = match join {
-        Some(id) => api.libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id,
-        None => api.create(name)?.id,
+    let c = home.load();
+    if let Some(l) = c.link(key) { return Ok(l.clone()) }
+    let (library, merge) = match (join, c.former.get(key)) {
+        (Some(id), _) => (api.libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id, false),
+        (None, Some(id)) if api.libraries()?.iter().any(|l| &l.id == id) => (id.clone(), true),
+        (None, _) => (api.create(name)?.id, false),
     };
-    let link = Link { key: key.into(), path: path.into(), library, merge: false, paused: false };
+    let link = Link { key: key.into(), path: path.into(), library, merge, paused: false };
     let l = link.clone();
-    home.update(|c| { c.folders.retain(|x| x.key != key); c.folders.push(l) })?;
+    home.update(|c| { c.folders.retain(|x| x.key != key); c.former.remove(key); c.folders.push(l) })?;
     Ok(link)
 }
 
 /// Stops syncing folder `key`: its files stay, what this device knew of the library goes.
 pub fn turn_off(home: &Home, key: &str) -> Result<Option<Link>> {
     let _lock = home.folder_lock(key, true)?;
-    let link = home.update(|c| { let l = c.link(key).cloned(); c.folders.retain(|x| x.key != key); l })?;
+    let link = home.update(|c| c.unlink(key))?;
     let _ = crate::vfs::remove_dir_all(home.state_dir(key));
     Ok(link)
 }

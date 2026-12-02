@@ -30,9 +30,13 @@ impl RenderOnce for Progress {
         let b = self.then.clamp(0., 1. - a);
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.w_full().h(px(8.)).flex_none().flex().rounded_full().overflow_hidden().bg(alpha(color::primary(), 0.2))
-            .child(div().h_full().w(relative(a)).bg(color::primary()))
-            .when(b > 0., |d| d.child(div().h_full().w(relative(b)).bg(alpha(color::primary(), 0.45))));
+        // GPUI clips to the box, not its rounded corners, so a sliver of a fill (1 MB of 2 GB) drew a
+        // square tick on the track's round end. Each fill is its own pill from the left instead, at
+        // least as wide as it is high, the second under the first.
+        let pill = |w: f32, c: Hsla| div().absolute().left_0().top_0().h_full().w(relative(w)).min_w(px(8.)).rounded_full().bg(c);
+        let mut d = d.w_full().h(px(8.)).flex_none().relative().rounded_full().bg(alpha(color::primary(), 0.2))
+            .when(b > 0., |d| d.child(pill(a + b, alpha(color::primary(), 0.45))))
+            .when(a > 0., |d| d.child(pill(a, color::primary())));
         d.style().refine(&caller);
         d
     }
@@ -49,6 +53,7 @@ impl Avatar {
         let initial = name.trim().chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_else(|| "?".into());
         Avatar { base: div(), initial: initial.into(), picture: None, size: 32. }
     }
+    /// A picture's address or a file on this computer.
     pub fn picture(mut self, url: Option<impl Into<SharedString>>) -> Self { self.picture = url.map(Into::into); self }
     /// Its diameter (32 by default, shadcn's `size-8`; 40 is `size-10`).
     pub fn sized(mut self, size: f32) -> Self { self.size = size; self }
@@ -60,7 +65,10 @@ impl RenderOnce for Avatar {
         let caller = std::mem::take(d.style());
         let mut d = d.size(px(s)).flex_none().relative().rounded_full().overflow_hidden().bg(color::muted()).flex().items_center().justify_center()
             .text_size(px(if s >= 40. { 16. } else { geo().text })).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(self.initial)
-            .when_some(self.picture, |d, url| d.child(img(SharedUri::from(url)).absolute().inset_0().size(px(s)).rounded_full()));
+            .when_some(self.picture, |d, p| {
+                let src: ImageSource = if p.contains("://") { SharedUri::from(p).into() } else { std::path::PathBuf::from(p.as_ref()).into() };
+                d.child(img(src).absolute().inset_0().size(px(s)).rounded_full())
+            });
         d.style().refine(&caller);
         d
     }

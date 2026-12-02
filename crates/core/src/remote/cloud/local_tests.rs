@@ -89,6 +89,33 @@ fn two_devices_offline_and_back() {
 }
 
 #[test]
+fn turning_sync_off_and_on_again_joins_the_same_library() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    a.write("周报.md", "a1");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    turn_off(&a.home, "k").unwrap();
+    // Edited while off: on again, the folder goes back into its library, put together, no second one.
+    a.write("周报.md", "a2");
+    a.write("新.md", "n");
+    let l = a.on(None);
+    assert_eq!((l.library.as_str(), l.merge), (lib.as_str(), true));
+    assert!(synced(&a.state()), "{:?}", a.state());
+    assert_eq!(a.api().libraries().unwrap().len(), 1);
+    assert_eq!(a.files()["周报.md"], "a2");
+    // Once that library is gone from the cloud, on again makes a new one.
+    turn_off(&a.home, "k").unwrap();
+    a.api().remove(&lib).unwrap();
+    assert_ne!(a.on(None).library, lib);
+    // Signing out forgets what this device linked.
+    turn_off(&a.home, "k").unwrap();
+    assert!(!a.home.load().former.is_empty());
+    sign_out(&a.home, cloud.clone(), "macos").unwrap();
+    assert!(a.home.load().former.is_empty());
+}
+
+#[test]
 fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     let xml = |ps: &[&str]| format!("<title>t</title>\n{}", ps.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>());
     let cloud = Arc::new(FakeCloud::new());
