@@ -370,6 +370,9 @@ pub struct Editor {
     pub restore_top: Option<(usize, f32)>,
     /// Vim 编辑模式 (设置 › 通用): its mode, pending keys and register (src/editor/vim.rs).
     pub(super) vim: fdl_core::editor::vim::VimState,
+    /// Vim's which-key card is up: a pending key held past `vim::WHICH_KEY_DELAY` (the timer);
+    /// and whether the window was active at the last frame (a window going to the back takes the card).
+    pub(super) which_key: (bool, Option<Task<()>>, bool),
     _subs: Vec<Subscription>,
 }
 
@@ -534,7 +537,7 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             core: Core::new(doc),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             cache: Default::default(),
             block_bounds: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
@@ -654,6 +657,7 @@ impl Editor {
             btn,
             rm,
             vim: Default::default(),
+            which_key: (false, None, false),
             _subs: subs,
         };
         e.cat_seen.1 = e.core.sel.head.block;
@@ -740,6 +744,7 @@ impl Editor {
         self.cat_width.0 = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
         self.vim = Default::default();
+        (self.which_key.0, self.which_key.1) = (false, None);
         self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
         cx.notify();
@@ -838,13 +843,19 @@ impl Editor {
     }
 
     fn guard(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.focus.is_focused(window) {
+        // a right-click or block menu is in front: the page takes no keys (Radix's menu has them)
+        if self.menu_holds_keys() && self.focus.is_focused(window) {
+            false
+        } else if self.focus.is_focused(window) {
             true
         } else {
             cx.propagate();
             false
         }
     }
+
+    /// The right-click menu or a block handle's menu is open: keys don't reach the page behind it.
+    fn menu_holds_keys(&self) -> bool { matches!(self.menu, Some(Menu::Ctx { .. } | Menu::Block { .. })) }
 
     pub(super) fn set_caret(&mut self, p: Pos, extend: bool) {
         self.core.cell_sel = None;
@@ -2105,6 +2116,10 @@ impl Editor {
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_holds_keys() && self.focus.is_focused(window) {
+            self.menu = None;
+            return cx.notify();
+        }
         if !self.guard(window, cx) {
             return;
         }
@@ -3265,7 +3280,7 @@ impl EntityInputHandler for Editor {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pointer_hidden = true;
-        if self.core.in_block_mode() {
+        if self.core.in_block_mode() || self.menu_holds_keys() {
             return;
         }
         let head = self.core.sel.head.block;
