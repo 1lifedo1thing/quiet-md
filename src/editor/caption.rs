@@ -118,6 +118,7 @@ fn caption_spec() -> TextSpec {
     spec.color = Theme::caption();
     spec.wrap = true;
     spec.doc_font = false;
+    spec.caption_math = true;
     spec
 }
 

@@ -308,6 +308,10 @@ pub struct TextSpec {
     /// Drawn this far from where layout puts it: less than a device pixel,
     /// which layout rounds positions to (board text: where the board's is).
     pub shift: Point<Pixels>,
+    /// Inline formulas sized to the text (`FONT_PX` × size / body size) and
+    /// kept inside the line box (captions: their field shows the source while
+    /// typed in, so a row grown for a formula would jump on leaving it).
+    pub caption_math: bool,
 }
 
 /// A hard line's rows as byte ranges; what lies between two rows (spaces
@@ -340,6 +344,7 @@ impl TextSpec {
             metrics: None,
             breaks: None,
             shift: Point::default(),
+            caption_math: false,
         }
     }
 }
@@ -610,9 +615,11 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
     }
 }
 
-fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
+fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
     let display = math::is_block(src);
-    let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, math::FONT_PX, color, eqno, window)) };
+    let k = if caption { fs / theme::body_size() } else { 1. };
+    let mpx = math::FONT_PX * k;
+    let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, mpx, color, eqno, window)) };
     let Some(Some(m)) = parsed else {
         // `.equation-block-placeholder` / `-error-placeholder`: 14px/20px,
         // padding 3px 8px; the error text has margin-left 4 after the icon.
@@ -671,7 +678,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
         }
         // `.overflow-numbering`: the tag follows the formula and the view
         // shrinks to fit, scaled about its left centre.
-        let sm = if d < 1. { math::layout(src, true, math::FONT_PX * d, color, eqno, window).unwrap_or(m.clone()) } else { m.clone() };
+        let sm = if d < 1. { math::layout(src, true, mpx * d, color, eqno, window).unwrap_or(m.clone()) } else { m.clone() };
         let view_w = a + 4.;
         let base = (top + 15. + m.ascent) * d;
         return EqGeom {
@@ -688,15 +695,14 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
     // Inline: `.editor-kit-equation-view { padding: 0 2px; min-width: 16px }`;
     // the katex strut is at least 16.48 / 6.59 around the baseline, plus
     // the content's 3px bottom padding.
-    let asc = m.ascent.max(16.48);
-    let desc = m.depth.max(6.59);
+    let asc = m.ascent.max(16.48 * k);
+    let desc = m.depth.max(6.59 * k);
     let view_w = (m.width + 4.).max(16.);
     let view_h = asc + desc + 3.;
     let top = -view_h / 2.;
     let d = ((row_w - 4.) / (m.width + 1.)).min(1.);
-    let _ = fs;
     let (math, d) = if d < 1. {
-        (math::layout(src, false, math::FONT_PX * d, color, eqno, window).unwrap_or(m), d)
+        (math::layout(src, false, mpx * d, color, eqno, window).unwrap_or(m), d)
     } else {
         (m, 1.)
     };
@@ -704,7 +710,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, row_w: f32, color: Hsla, eqno: u32, wi
         ix,
         display,
         adv: (view_w + 2.).min(row_w),
-        box_h: view_h,
+        box_h: if caption { 0. } else { view_h },
         view: [1., top * d, view_w * d, view_h * d],
         placeholder: false,
         ext: None,
@@ -1042,7 +1048,7 @@ impl Element for RichTextElement {
                 .iter()
                 .map(|(ix, src)| match src {
                     ObjSrc::Eq(src) => {
-                        let g = Rc::new(eq_geom(*ix, src, fs, row_w, color, eqno, window));
+                        let g = Rc::new(eq_geom(*ix, src, fs, spec.caption_math, row_w, color, eqno, window));
                         eqno += math::numbers_in(src);
                         g
                     }
