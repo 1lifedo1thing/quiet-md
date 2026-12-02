@@ -212,6 +212,10 @@ fn open_keys(k: &Entity<Keys>, sub: bool, window: &mut Window, cx: &mut App) {
     if keyboard { FOCUS_SUB.with(|f| f.set(false)); focus_first_later(&rows, &handle, window); }
 }
 
+/// Whether a menu with the keys (`Popover::keyboard`) has the focus: its own Esc shuts it and gives
+/// the focus back, so the window's Esc leaves it alone.
+pub fn menu_has_focus(window: &Window) -> bool { window.context_stack().iter().any(|c| c.contains("Menu")) }
+
 /// Once the menu is drawn (its rows checked in), the focus goes to its first row that isn't disabled.
 fn focus_first_later(rows: &Shared, handle: &FocusHandle, window: &mut Window) {
     let (rows, handle) = (rows.clone(), handle.clone());

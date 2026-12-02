@@ -496,6 +496,7 @@ impl Workspace {
         let lookup = self.more_bounds.clone();
         let from = format!("sidebar:{slot}");
         let open = self.row_menu.as_ref().is_some_and(|m| m.id == e.id && m.from.as_ref() == Some(&from));
+        let (kid, kslot, klookup, kfrom) = (id.clone(), slot.clone(), self.more_bounds.clone(), from.clone());
         // 我的文档 rows fade their buttons in with the hover wash.
         let reveal = (key == "doc").then(|| self.folder_drag.reveal(&e.id));
         Button::ghost(SharedString::from(format!("more-{slot}")))
@@ -523,6 +524,15 @@ impl Workspace {
                     cx.notify();
                 }),
             )
+            // ↩ or Space on the focused button: the same menu, the keys in it (`Popover::keyboard`)
+            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| {
+                if open { w.row_menu = None; cx.notify(); return; }
+                let Some(b) = klookup.borrow().get(&kslot).copied() else { return };
+                let menu_h = row_menu_height(ROW_ITEMS + usize::from(w.takes_children(&kid)), ROW_DIVIDERS);
+                let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
+                w.row_menu = Some(RowMenu { id: kid.clone(), pos, corner, sub: false, batch: false, from: Some(kfrom.clone()) });
+                cx.notify();
+            })))
     }
 
     /// Creation inside a folder: "+" opens the same 新建 menu as 我的文档's, hung
@@ -740,6 +750,7 @@ impl Workspace {
                     w.row_menu = None;
                     cx.notify();
                 }))
+                .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
                 .child(MenuLabel::new(crate::localized_format!("已选 {n} 项", "Selected: {n}")))
                 .child(item("bm-copy", "copy", crate::settings::text("创建副本")).on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx))))
                 .child(item("bm-move", "folder-input", crate::settings::text("移动到")).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))
@@ -776,6 +787,7 @@ impl Workspace {
                     cx.notify();
                 }
             }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(child, |d| d.child(
                 item("rm-child", "plus", crate::settings::tr("新建子文档", "New child page"))
                     .on_hover(set_sub(false))
@@ -816,7 +828,8 @@ impl Workspace {
                 item("rm-download", "export", crate::settings::text("下载"))
                     .submenu(true)
                     .open(m.sub)
-                    .on_hover(set_sub(true)),
+                    .on_hover(set_sub(true))
+                    .opens(crate::docmenu::on_ws(cx, |w, cx| { if let Some(m) = w.row_menu.as_mut() { m.sub = true; } cx.notify(); })),
             )
             .when(convertible, |d| d.child(
                 item("rm-convert", if markdown { "doc" } else { "doc-md" }, if markdown { crate::settings::tr("转换为 Quiet 文档", "Convert to Quiet Document") } else { crate::settings::tr("转换为 Markdown", "Convert to Markdown") })
@@ -869,6 +882,7 @@ impl Workspace {
                         Popover::new("rm-download-menu")
                             .menu()
                             .submenu()
+                            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { if let Some(m) = w.row_menu.as_mut() { m.sub = false; } cx.notify(); }))
                             .w(px(crate::design::menu_w::SM))
                             .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                             .when(crate::printing::SUPPORTED, |d| d.child(crate::docmenu::sub_item("rm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))

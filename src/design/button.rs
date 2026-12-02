@@ -140,7 +140,8 @@ impl RenderOnce for Button {
         let (still, optical, autofocus) = (self.still, self.optical, self.autofocus);
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
-        under(self.base, |d| {
+        let id = self.base.interactivity().element_id.clone();
+        let out = under(self.base, |d| {
             let d = d.flex_none().h(px(sz.h())).flex().items_center().justify_center().gap(px(sz.gap())).rounded(px(r))
                 .text_size(px(if sz == ButtonSize::Xs { g.text_xs } else { g.text })).text_color(fg).whitespace_nowrap()
                 .when(square, |d| d.w(px(sz.h())))
@@ -168,6 +169,8 @@ impl RenderOnce for Button {
                 // `disabled:pointer-events-none`: a sheet over it takes the pointer, so its click, its
                 // tooltip and its hover never fire
                 .when(disabled, |d| d.when(!placed, |d| d.relative()).child(div().absolute().inset_0().occlude()))
-        })
+        });
+        // one that shows on hover only (a row's 「…」 and "+", faded by the caller) shows while it has the keys
+        match id { Some(id) if !disabled && super::focus::showing(&id, window, cx) => out.opacity(1.), _ => out }
     }
 }

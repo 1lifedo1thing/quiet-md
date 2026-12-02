@@ -251,8 +251,10 @@ impl Workspace {
     /// first): whether one was open.
     pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
-        if self.row_menu.is_none() && !create { return false; }
-        self.row_menu = None;
+        // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
+        let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);
+        if !row && !create { return false; }
+        if row { self.row_menu = None; }
         if create { self.create_menu = None; }
         cx.notify();
         true
@@ -398,6 +400,7 @@ impl Workspace {
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
         vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(page, |d| d.child(row("fr-batch", "batch", crate::settings::text("批量管理"))
                 .on_click(cx.listener(|w, _, _, cx| { w.row_menu = None; w.batch = Some(vec![]); w.batch_top = None; w.folder_page.view_menu = false; cx.notify(); }))))
             .when(create, |d| d
@@ -443,6 +446,7 @@ impl Workspace {
         let (items, pos, corner) = self.crumb_menu.clone()?;
         let menu = crate::design::Popover::new("crumb-menu").menu().fit(crate::design::room(pos, corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.crumb_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.crumb_menu = None; cx.notify(); }))
             .children(items.into_iter().enumerate().map(|(i, (label, target))| crate::design::MenuItem::new(("crumb-item", i)).label(label)
                 .on_click(cx.listener(move |w, _, window, cx| {
                     w.crumb_menu = None;

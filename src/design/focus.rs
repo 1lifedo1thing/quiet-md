@@ -70,8 +70,12 @@ pub fn control(mut e: Stateful<Div>, r: f32, bordered: bool, autofocus: bool, wi
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
     if !shown { return e }
     let positioned = e.style().position.is_some();
-    e.when(!positioned, |d| d.relative()).when(bordered, |d| d.border_color(super::color::ring())).child(ring(r))
+    // a button that shows on hover only (a row's 「…」 and "+") shows while it has the keys
+    e.when(!positioned, |d| d.relative()).opacity(1.).when(bordered, |d| d.border_color(super::color::ring())).child(ring(r))
 }
+
+/// Whether the control `id` (`control`) has the keys with its ring showing.
+pub fn showing(id: &ElementId, window: &mut Window, cx: &mut App) -> bool { visible() && handle(id, window, cx).is_focused(window) }
 
 /// A click handler for a control that answers the pointer on press (a menu's trigger opens on mouse
 /// down): it runs only for the keyboard's click (↩ or space on it), so the press isn't answered twice.

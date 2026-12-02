@@ -32,7 +32,8 @@ impl Workspace {
             .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)));
         let display = icon_btn("page-view", if self.folder_page.grid { "view-grid" } else { "view-list" }).relative().has_popup().selected(view_open).child(self.folder_page.track("page-view"))
             .when(!view_open, |d| d.tip(tr("显示", "View"), None))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.folder_page.view_menu = !view_open; cx.notify(); }));
+            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.folder_page.view_menu = !view_open; cx.notify(); }))
+            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| { w.folder_page.view_menu = !view_open; cx.notify(); })));
         // the folder's "…": its sidebar row's menu (`folder_row_menu`), 批量管理 first
         let more = {
             let (id, open) = (folder.to_string(), self.row_menu.as_ref().is_some_and(|m| m.from.as_deref() == Some(TB_MORE)));
@@ -119,6 +120,7 @@ impl Workspace {
             .on_click(cx.listener(move |w, _, _, cx| { w.folder_page.grid = grid; w.save_page_view(); w.folder_page.view_menu = false; cx.notify(); }));
         let menu = Popover::new("view-menu").menu().w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.folder_page.view_menu = false; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.folder_page.view_menu = false; cx.notify(); }))
             .child(MenuLabel::new(tr("视图", "View")))
             .child(view("tb-grid", "view-grid", tr("宫格", "Grid"), true))
             .child(view("tb-list", "view-list", tr("列表", "List"), false))
