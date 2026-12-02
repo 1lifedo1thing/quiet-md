@@ -9,6 +9,7 @@ use std::fmt::Write;
 pub struct Options<'a> {
     /// Titles of the document's child pages (what 子页面列表 shows).
     pub sub_pages: &'a [String],
+    pub style: &'a crate::themes::Style,
 }
 
 const CSS: &str = r#"
@@ -83,8 +84,10 @@ pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|
 
 fn page(doc: &Document, opts: &Options) -> String {
     let title = crate::settings::display_title(&doc.title.text);
+    let theme_css = theme_css(opts.style);
     let mut out = String::new();
-    let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{CSS}</style></head><body>", esc(&title));
+    let _ = write!(out, "<!DOCTYPE html>
+<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{CSS}{theme_css}</style></head><body>", esc(&title));
     if let Some(c) = &doc.cover
         && let Some(uri) = data_uri(&c.src)
     {
@@ -98,6 +101,98 @@ fn page(doc: &Document, opts: &Options) -> String {
     w.blocks(&doc.blocks, 0, &mut out);
     out.push_str("</body></html>\n");
     out
+}
+
+fn theme_css(style: &crate::themes::Style) -> String {
+    let mut out = String::new();
+    let page_color = style.color("page.color").unwrap_or_else(|| style.token("text"));
+    let page_bg = style.color("page.bg").unwrap_or_else(|| style.token("bg_body"));
+    let _ = write!(out, "body{{background-color:{};color:{};font-family:{};font-size:{}px;line-height:{}px;max-width:{}px;margin-left:auto;margin-right:auto;}}",
+        css(page_bg), css(page_color), css_font(style.font("page.font")), css_num(style.num("page.size")), css_num(style.num("page.line")), css_num(style.num("page.width")));
+    let title_color = style.color("title.color").unwrap_or(page_color);
+    let _ = write!(out, "h1.title{{font-family:{};font-size:{}px;line-height:{}px;font-weight:{};color:{};}}",
+        css_font(style.font("title.font")), css_num(style.num("title.size")), css_num(style.num("title.line")), css_num(style.num("title.weight")), css(title_color));
+    for level in 1..=9 {
+        let key = format!("h{level}");
+        let _ = write!(out, ".{key}{{font-family:{};font-size:{}px;line-height:{}px;font-weight:{};margin-top:{}px;margin-bottom:{}px;}}",
+            css_font(style.font(&format!("{key}.font"))),
+            css_num(style.num(&format!("{key}.size"))),
+            css_num(style.num(&format!("{key}.line"))),
+            css_num(style.num(&format!("{key}.weight"))),
+            css_num(style.num(&format!("{key}.mt"))),
+            css_num(style.num(&format!("{key}.mb"))));
+        if let Some(color) = style.color(&format!("{key}.color")) {
+            let _ = write!(out, ".{key}{{color:{}}}", css(color));
+        }
+    }
+    let gap = css_num(style.num("p.gap"));
+    let line = css_num(style.num("page.line"));
+    let _ = write!(out, ".b{{margin:0 0 {gap}px;min-height:{line}px;}}.li{{margin:0 0 {gap}px;}}.kids{{padding-left:{}px;}}.quote{{border-left-width:{}px;border-left-style:solid;border-left-color:{};padding-left:{}px;margin:{}px 0;font-style:{};}}",
+        css_num(style.num("list.indent")),
+        css_num(style.num("quote.bar")),
+        css(style.color("quote.bar-color").unwrap_or(page_color)),
+        css_num(style.num("quote.indent")),
+        gap,
+        if style.flag("quote.italic") { "italic" } else { "normal" });
+    css_rule_color(&mut out, "strong", "color", style.color("strong.color"));
+    let _ = write!(out, "strong{{font-weight:{}}}", css_num(style.num("strong.weight")));
+    css_rule_color(&mut out, "a", "color", style.color("a.color"));
+    let _ = write!(out, "a{{text-decoration:{};}}", if style.flag("a.underline") { "underline" } else { "none" });
+    css_rule_color(&mut out, "a", "text-decoration-color", style.color("a.underline-color"));
+    css_rule_color(&mut out, "code", "color", style.color("code.color"));
+    css_rule_color(&mut out, "code", "background-color", style.color("code.bg"));
+    css_rule_color(&mut out, "code", "border-color", style.color("code.border"));
+    let _ = write!(out, "code{{border-radius:{}px;padding-left:{}px;}}",
+        css_num(style.num("code.radius")), css_num(style.num("code.pad")));
+    css_rule_color(&mut out, "pre", "color", style.color("pre.color"));
+    css_rule_color(&mut out, "pre", "background-color", style.color("pre.bg"));
+    css_rule_color(&mut out, "pre", "border-color", style.color("pre.border"));
+    let _ = write!(out, "pre{{font-family:{};font-size:{}px;line-height:{}px;border-radius:{}px;margin:{}px 0;}}",
+        css_font(style.font("pre.font")), css_num(style.num("pre.size")), css_num(style.num("pre.line")),
+        css_num(style.num("pre.radius")), gap);
+    let number_color = style.color("number.color").unwrap_or(page_color);
+    let bullet_color = style.color("bullet.color").unwrap_or(page_color);
+    let _ = write!(out, ".mk{{color:{}}}.dot i{{background-color:{};border-color:{}}}",
+        css(number_color), css(bullet_color), css(bullet_color));
+    let task_size = css_num(style.num("task.size"));
+    let task_checked = style.color("task.checked").unwrap_or_else(|| style.token("primary"));
+    let task_check = style.color("task.check").unwrap_or_else(|| crate::theme::rgbaf(255, 255, 255, 1.));
+    let _ = write!(out, ".box{{width:{task_size}px;height:{task_size}px;border-radius:{}px;}}", css_num(style.num("task.radius")));
+    css_rule_color(&mut out, ".box", "border-color", style.color("task.border"));
+    let _ = write!(out, ".box.on{{background-color:{};border-color:{};color:{};}}",
+        css(task_checked), css(task_checked), css(task_check));
+    let _ = write!(out, ".box.on::after{{border-color:currentColor;}}.done{{text-decoration:{};}}",
+        if style.flag("done.strike") { "line-through" } else { "none" });
+    css_rule_color(&mut out, ".done", "color", style.color("done.color"));
+    let line_style = match style.line("hr.style") {
+        crate::themes::LineStyle::Dotted => "dotted",
+        crate::themes::LineStyle::Solid => "solid",
+        crate::themes::LineStyle::Dashed => "dashed",
+    };
+    let _ = write!(out, "hr{{height:0;border:none;border-top:{}px {} {};background:none;}}",
+        css_num(style.num("hr.width")), line_style, css(style.color("hr.color").unwrap_or(page_color)));
+    let table_size = css_num(style.num("table.size"));
+    let table_line = css_num(style.num("table.line-height"));
+    let table_border = style.color("table.line").unwrap_or(page_color);
+    let table_radius = css_num(style.num("table.radius"));
+    let _ = write!(out, "table{{font-size:{table_size}px;line-height:{table_line}px;border-radius:{table_radius}px;margin:{}px 0;}}td,th{{border-color:{};font-size:{table_size}px;line-height:{table_line}px;}}th{{background-color:{};}}tr:first-child>:first-child{{border-top-left-radius:{table_radius}px;}}tr:first-child>:last-child{{border-top-right-radius:{table_radius}px;}}tr:last-child>:first-child{{border-bottom-left-radius:{table_radius}px;}}tr:last-child>:last-child{{border-bottom-right-radius:{table_radius}px;}}",
+        gap, css(table_border), css(style.color("th.bg").unwrap_or_else(|| style.token("table_header"))));
+    let callout_radius = css_num(style.num("callout.radius"));
+    let callout_border = css_num(style.num("callout.border"));
+    let _ = write!(out, ".callout{{border-radius:{callout_radius}px;border-width:{callout_border}px;padding-top:{}px;padding-left:{}px;margin:{}px 0;}}",
+        css_num(style.num("callout.pad-y")), css_num(style.num("callout.pad-x")), gap);
+    let _ = write!(out, ".grid,.img,.subpages,.mathb{{margin:{}px 0;}}", gap);
+    out
+}
+
+fn css_rule_color(out: &mut String, selector: &str, property: &str, color: Option<Hsla>) {
+    if let Some(color) = color {
+        let _ = write!(out, "{selector}{{{property}:{}}}", css(color));
+    }
+}
+
+fn border_hue(name: &str) -> &str {
+    name.strip_prefix("light-").or_else(|| name.strip_prefix("medium-")).unwrap_or(name)
 }
 
 struct Writer<'a> {
@@ -114,7 +209,7 @@ impl Writer<'_> {
 
     fn block(&self, b: &Block, siblings: &[Block], idx: usize, depth: usize, out: &mut String) {
         // A block background wraps the block and its children.
-        match b.bg.as_ref().filter(|_| b.kind.takes_bg()).and_then(|c| theme::block_bg(&c.0)) {
+        match b.bg.as_ref().filter(|_| b.kind.takes_bg()).and_then(|c| self.opts.style.named("background", &c.0)) {
             Some(fill) => {
                 let _ = write!(out, "<div class=\"bgb\" style=\"background:{}\">", css(fill));
                 self.block_body(b, siblings, idx, depth, out);
@@ -138,13 +233,13 @@ impl Writer<'_> {
                 {
                     let _ = write!(out, "<div class=\"mathb\">{}</div>", math(&src));
                 } else {
-                    let _ = write!(out, "<div class=\"b\"{align}>{}</div>", inline(&b.text));
+                    let _ = write!(out, "<div class=\"b\"{align}>{}</div>", inline(&b.text, self.opts.style));
                 }
                 self.kids(b, depth, out);
             }
             BlockKind::Heading { level, .. } => {
                 let n = self.headings.get(&b.id).map(|n| format!("<span class=\"hn\">{}</span>", esc(n))).unwrap_or_default();
-                let _ = write!(out, "<div class=\"b h h{}\"{align}>{n}{}</div>", level.clamp(&1, &9), inline(&b.text));
+                let _ = write!(out, "<div class=\"b h h{}\"{align}>{n}{}</div>", level.clamp(&1, &9), inline(&b.text, self.opts.style));
                 self.kids(b, depth, out);
             }
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => {
@@ -160,7 +255,7 @@ impl Writer<'_> {
                     BlockKind::Todo { done } => (format!("<span class=\"box{}\"></span>", if done { " on" } else { "" }), if done { " done" } else { "" }),
                     _ => unreachable!(),
                 };
-                let _ = write!(out, "<div class=\"li\">{marker}<div class=\"lb\"><div class=\"{}\"{align}>{}</div>", body_class.trim(), inline(&b.text));
+                let _ = write!(out, "<div class=\"li\">{marker}<div class=\"lb\"><div class=\"{}\"{align}>{}</div>", body_class.trim(), inline(&b.text, self.opts.style));
                 if !b.children.is_empty() {
                     out.push_str("<div>");
                     self.blocks(&b.children, depth + 1, out);
@@ -185,9 +280,9 @@ impl Writer<'_> {
                 out.push_str("</div>");
             }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
-                let fill = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(theme::craft::O50));
-                let line = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(theme::craft::O200));
-                let color = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(|c| format!("color:{};", css(c))).unwrap_or_default();
+                let fill = bg.as_ref().and_then(|c| self.opts.style.named("callout", &c.0)).unwrap_or(theme::c(theme::craft::O50));
+                let line = border.as_ref().and_then(|c| self.opts.style.named("border", border_hue(&c.0))).unwrap_or(theme::c(theme::craft::O200));
+                let color = text_color.as_ref().and_then(|c| self.opts.style.named("color", &c.0)).map(|c| format!("color:{};", css(c))).unwrap_or_default();
                 let _ = write!(
                     out,
                     "<div class=\"callout\" style=\"background:{};border-color:{};{color}\"><span class=\"em\">{}</span><div class=\"cb\">",
@@ -314,7 +409,7 @@ impl Writer<'_> {
                 let head = r < t.header_rows || (t.header_col && c == 0);
                 let tag = if head { "th" } else { "td" };
                 let mut style = String::new();
-                if let Some(bg) = cell.bg.as_ref().and_then(|b| theme::block_bg(&b.0)) {
+                if let Some(bg) = cell.bg.as_ref().and_then(|b| self.opts.style.named("background", &b.0)) {
                     let _ = write!(style, "background:{};", css(bg));
                 }
                 if let Some(v) = cell.valign.as_ref().filter(|v| matches!(v.as_str(), "top" | "center" | "middle" | "bottom")) {
@@ -409,7 +504,7 @@ fn math(src: &str) -> String {
     crate::editor::math::mathml(src).unwrap_or_else(|| format!("<code>{}</code>", esc(src)))
 }
 
-fn inline(t: &RichText) -> String {
+fn inline(t: &RichText, theme_style: &crate::themes::Style) -> String {
     let mut out = String::new();
     for (r, m) in t.spans() {
         let s = &t.text[r];
@@ -436,10 +531,10 @@ fn inline(t: &RichText) -> String {
             x = format!("<code>{x}</code>");
         }
         let mut style = String::new();
-        if let Some(c) = m.text_color.as_ref().and_then(|c| theme::text_color(&c.0)) {
+        if let Some(c) = m.text_color.as_ref().and_then(|c| theme_style.named("color", &c.0)) {
             let _ = write!(style, "color:{};", css(c));
         }
-        if let Some(c) = m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)) {
+        if let Some(c) = m.bg_color.as_ref().and_then(|c| theme_style.named("highlight", &c.0)) {
             let _ = write!(style, "background:{};", css(c));
         }
         if !style.is_empty() {
@@ -471,6 +566,28 @@ fn css(c: Hsla) -> String {
     if c.a >= 0.999 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("rgba({r},{g},{b},{:.3})", c.a) }
 }
 
+fn css_num(n: f32) -> String { format!("{}", (n * 100.).round() / 100.) }
+
+fn css_font(f: &str) -> String {
+    match f {
+        ".SystemUIFont" => "system-ui, -apple-system, sans-serif".into(),
+        ".AppleSystemUIFontMonospaced" => "ui-monospace, SFMono-Regular, Menlo, monospace".into(),
+        _ => {
+            let mut out = String::from("\"");
+            for c in f.chars() {
+                match c {
+                    '\\' | '"' => { out.push('\\'); out.push(c); }
+                    '<' => out.push_str("\\3c "),
+                    c if c.is_control() => { let _ = write!(out, "\\{:x} ", c as u32); }
+                    _ => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+    }
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;").replace('`', "&#96;")
 }
@@ -487,7 +604,7 @@ mod tests {
         assert!(data_uri("data:image/png;base64,aGVsbG8=").is_some());
         let mut text = RichText::default();
         text.push("click", Marks { link: Some("javascript:alert(1)".into()), ..Default::default() });
-        assert_eq!(inline(&text), "click");
+        assert_eq!(inline(&text, crate::themes::active()), "click");
         assert_eq!(esc("'`\"<>"), "&#39;&#96;&quot;&lt;&gt;");
     }
 
@@ -498,7 +615,7 @@ mod tests {
         let cell = |v: &str| TableCell { blocks: vec![Block::new(BlockKind::Text, RichText::plain("x"))], bg: None, valign: Some(v.into()), colspan: 1, rowspan: 1 };
         let table = Table { col_widths: vec![100., 100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![cell("center"), cell("top\"><img src=x onerror=alert(1)><x \"")]] };
         let doc = Document { title: RichText::plain("T"), blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
-        let h = to_html(&doc, &Options { sub_pages: &[] });
+        let h = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });
         assert!(h.contains("<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\">"));
         assert!(h.contains("vertical-align:middle;"));
         assert!(!h.contains("onerror") && !h.contains("vertical-align:top"), "{h}");
@@ -519,10 +636,26 @@ mod tests {
             ],
             ..Default::default()
         };
-        let h = to_html(&doc, &Options { sub_pages: &["子页".into()] });
+        let h = to_html(&doc, &Options { sub_pages: &["子页".into()], style: crate::themes::active() });
         assert!(h.contains("a <b><span style=\"color:#cb0424;\">b</span></b>"));
         assert!(h.contains(">2.</span>"));
         assert!(h.contains("📄 子页"));
         assert!(h.contains("href=\"https://e.x\""));
+    }
+
+    #[test]
+    fn export_css_uses_resolved_theme_typography() {
+        let (style, _, _) = crate::themes::parse(include_str!("../assets/themes/notion.css"), &[]).unwrap();
+        let css = crate::theme::light(|| theme_css(&style));
+        assert!(css.contains("body{background-color:#ffffff;color:#37352f;font-family:system-ui, -apple-system, sans-serif;font-size:16px;line-height:24px;max-width:708px;"));
+        assert!(css.contains("h1.title{font-family:system-ui, -apple-system, sans-serif;font-size:40px;line-height:48px;font-weight:700;color:#37352f;}"));
+        assert!(css.contains(".h1{font-family:system-ui, -apple-system, sans-serif;font-size:30px;line-height:39px;font-weight:600;margin-top:32px;margin-bottom:4px;}"));
+        assert!(css.contains(".quote{border-left-width:3px;border-left-style:solid;border-left-color:#37352f;padding-left:17px;margin:8px 0;font-style:normal;}"));
+        assert!(css.contains("code{border-radius:4px;padding-left:5px;}"));
+        assert!(css.contains("table{font-size:14px;line-height:20px;border-radius:0px;margin:8px 0;}"));
+        assert!(css.contains(".callout{border-radius:4px;border-width:0px;padding-top:16px;padding-left:12px;margin:8px 0;}"));
+        let mut text = RichText::default();
+        text.push("red", Marks { text_color: Some(ColorName("red".into())), ..Default::default() });
+        assert!(inline(&text, &style).contains("color:#d44c47;"));
     }
 }
