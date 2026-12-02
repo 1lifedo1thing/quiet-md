@@ -432,6 +432,8 @@ pub struct Workspace {
     /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
     /// key), which shows open by that key rather than by matching where it now sits.
     pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
+    /// The web client's account menu (the sidebar's footer row), where it was opened.
+    pub account_menu: Option<Point<Pixels>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -799,6 +801,7 @@ impl Workspace {
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
+            account_menu: None,
             crumb_menu: None,
             folder_drag: Default::default(),
             tree_writes: Default::default(),

@@ -45,7 +45,7 @@ const BUNDLED: [(u32, &str, &str); 8] = [
 /// Assistant's other weights (upstream's UI font, `fonts.css`).
 const ASSISTANT_WEIGHTS: [&str; 3] = ["fonts/excalidraw/Assistant-Medium.ttf", "fonts/excalidraw/Assistant-SemiBold.ttf", "fonts/excalidraw/Assistant-Bold.ttf"];
 
-fn asset(path: &str) -> Option<&'static [u8]> { crate::assets::FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b) }
+fn asset(path: &str) -> Option<&'static [u8]> { crate::assets::get(path) }
 
 fn index(family: u32) -> Option<usize> { BUNDLED.iter().position(|b| b.0 == family) }
 

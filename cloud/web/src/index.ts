@@ -27,7 +27,7 @@ export interface Env {
   INTERNAL: Remote<InternalApi>;
   /** The api Worker itself: the web client's `/v1/*` requests go there unchanged, cookie and all. */
   API_WORKER: Fetcher;
-  /** The web client's files (public/app/, served at the root). */
+  /** The web client's files (public/, built by web/build-cloud.sh). */
   ASSETS: Fetcher;
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_WEB_CLIENT_SECRET?: string;
@@ -57,6 +57,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   const p = url.pathname, m = req.method;
   // The web client's calls: the api Worker checks the session (this site's cookie) and the Origin itself.
   if (p.startsWith("/v1/")) return env.API_WORKER.fetch(req);
+  // The client's files kept compressed (the edge serves the rest, in /a/, itself).
+  if (p.startsWith("/z/")) return (await compressed(req, url, env)) ?? new Response("Not found", { status: 404, headers: SECURITY });
   // Addresses of before the web client was the site: the client's first home, the account page's.
   if (p === "/app" || p === "/app/" || p === "/app/index.html") return redirect(`/${url.search}`);
   if (p === "/account" || p.startsWith("/account/")) return m === "GET" ? redirect(`/settings${p}${url.search}`) : redirect("/settings/account");
@@ -77,9 +79,11 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
 
   const s = await session(req, env);
-  // Signed in, the site is the web client (§12); signed out, the start page.
-  if (p === "/") return (s && (await client(req, url, env, true))) || home(url, env);
-  if (!p.startsWith("/settings/account")) return (await client(req, url, env, !!s)) ?? page({ title: "Not found", narrow: true, status: 404, signedIn: !!s }, `<h1>Not found</h1><p class="lede">There's no page here. <a href="/">Go to the start.</a></p>`);
+  // The site is the web client (§12), signed in or not (signed out it opens on this browser's
+  // folders and offers to sign in). The start page is for a sign-in that went wrong or that
+  // another page asked for (`next`), and for a site without the client built.
+  if (p === "/") return (!url.searchParams.has("error") && !url.searchParams.has("next") && (await client(req, url, env, !!s))) || home(url, env);
+  if (!p.startsWith("/settings/account")) return page({ title: "Not found", narrow: true, status: 404, signedIn: !!s }, `<h1>Not found</h1><p class="lede">There's no page here. <a href="/">Go to the start.</a></p>`);
   if (!s) return m === "GET" ? redirect(`/?next=${encodeURIComponent(p)}`) : redirect("/");
 
   if (p === "/settings/account" && m === "GET") return account(url, env, s);
@@ -214,27 +218,37 @@ async function signOut(req: Request, env: Env): Promise<Response> {
 // ---- The web client ----
 
 /**
- * The web client (§12) is the site: `/` is its page for a signed-in browser,
- * and its files (public/app/, Workers static assets) are served at the root
- * beside the site's own addresses, which they never shadow. The page and its
- * scripts are revalidated every time (their names don't change between
- * builds). Null: no such file.
+ * The web client (§12) is the site: `/` is its page, signed in or not (never kept:
+ * it is the one file whose name stays; web/sw.js keeps its own copy and knows it by
+ * X-Quiet-Shell). Its other files are under names by their content: in /a/, which the edge
+ * serves itself (wrangler.jsonc, public/_headers), and in /z/, compressed(). Null: not built.
  */
 async function client(req: Request, url: URL, env: Env, signedIn: boolean): Promise<Response | null> {
   if (req.method !== "GET" && req.method !== "HEAD") return null;
-  const index = url.pathname === "/";
-  // A page cached from when the client lived at /app/ asks for its files there.
-  const path = index ? "/index.html" : url.pathname.replace(/^\/app\//, "/");
-  // The wasm is kept gzipped (web/build-cloud.sh: the editor's is near the 25 MiB limit for one asset) and goes out as it is.
-  const wasm = path.endsWith(".wasm");
-  const r = await env.ASSETS.fetch(new Request(new URL(`/app${path}${wasm ? ".gz" : ""}`, url.origin), req));
-  if (r.status === 304) return r;
-  if (!r.ok) return index ? page({ title: "Not available", narrow: true, status: 503, signedIn }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. Your account is <a href="/settings/account">here</a>.</p>`) : null;
-  const out = wasm ? new Response(r.body, { status: 200, headers: { "Content-Type": "application/wasm", "Content-Encoding": "gzip", ...(r.headers.get("ETag") ? { ETag: r.headers.get("ETag")! } : {}) }, encodeBody: "manual" }) : new Response(r.body, r);
-  for (const [k, v] of Object.entries(APP_SECURITY)) out.headers.set(k, v);
-  out.headers.set("Cache-Control", index ? "no-store" : "no-cache");
-  if (index) out.headers.set("Content-Type", "text/html; charset=utf-8");
+  const r = await env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), { method: req.method }));
+  if (!r.ok) return signedIn ? page({ title: "Not available", narrow: true, status: 503, signedIn }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. Your account is <a href="/settings/account">here</a>.</p>`) : null;
+  const out = new Response(r.body, { status: 200, headers: { ...APP_SECURITY, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Quiet-Shell": "1" } });
   return out;
+}
+
+const TYPES: Record<string, string> = { wasm: "application/wasm", bin: "application/octet-stream", js: "text/javascript; charset=utf-8" };
+
+/**
+ * A client file kept as brotli at its highest level (`<name>.br`: the wasm and the late
+ * assets, smaller than the edge's own compression), sent as it is. Every browser that
+ * runs the client (it needs OPFS) takes brotli.
+ */
+async function compressed(req: Request, url: URL, env: Env): Promise<Response | null> {
+  if (req.method !== "GET" && req.method !== "HEAD") return null;
+  const type = TYPES[url.pathname.split(".").pop() ?? ""];
+  if (!type) return null;
+  const r = await env.ASSETS.fetch(new Request(new URL(`${url.pathname}.br`, url.origin), req));
+  if (r.status !== 200 && r.status !== 304) return null;
+  const headers: Record<string, string> = { ...SECURITY, "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable", Vary: "Accept-Encoding" };
+  const etag = r.headers.get("ETag");
+  if (etag) headers.ETag = etag;
+  if (r.status === 304) return new Response(null, { status: 304, headers });
+  return new Response(r.body, { status: 200, headers: { ...headers, "Content-Encoding": "br" }, encodeBody: "manual" });
 }
 
 // ---- Pages ----

@@ -10,6 +10,8 @@
 // the page's edits stop (at most 30 s after the first); when the live feed says
 // another device moved the head (polling every 60 s while it's down); when the
 // tab comes forward; hourly; and after a failure, when the engine says.
+//
+// web/build-cloud.sh renames the files by content: the two names below are rewritten with them.
 
 import init, { QuietSync, seed, seed_dir } from "./quiet_sync.js";
 
@@ -21,6 +23,7 @@ let w = null;            // QuietSync
 let opfs = null;         // the OPFS folder, or null where there is none (private windows of some browsers)
 let ready = false;       // the page has its files: changes go to it from now on
 let account = null;      // {user, usage, libraries}
+let signedOut = false;   // no session: the copies here open, nothing syncs
 const libs = new Map();  // id → { first, last, timer, retry, busy, again, ws, backoff, polled }
 let chain = Promise.resolve();
 
@@ -151,7 +154,7 @@ async function request(m) {
 // ---- Start: the copies from OPFS, who is signed in, the libraries to open.
 
 async function start(requested) {
-  await init();
+  await init({ module_or_path: new URL("./quiet_sync_bg.wasm", import.meta.url) });
   try {
     const root = await navigator.storage.getDirectory();
     opfs = await root.getDirectoryHandle(ROOT, { create: true });
@@ -164,9 +167,10 @@ async function start(requested) {
   const b = JSON.parse(w.boot());
   const opened = JSON.parse(w.opened());
   if (b.error) {
-    if (b.error.kind === "auth") return post({ t: "signed_out" });
-    // Offline with copies here: open them and catch up later.
-    if (!(b.error.kind === "offline" && opened.length)) return post({ t: "fatal", message: b.error.kind === "offline" ? "You're offline, and no folders are kept in this browser yet." : `Your folders couldn't be loaded: ${b.error.message}` });
+    // Signed out: the app opens on what is here (folders of this browser, the guides) and syncs
+    // nothing until signing in. Offline: the same, catching up later.
+    if (b.error.kind === "auth") signedOut = true;
+    else if (b.error.kind !== "offline") return post({ t: "fatal", message: `Your folders couldn't be loaded: ${b.error.message}` });
   } else account = { user: b.user, usage: b.usage, libraries: b.libraries };
   // What to open: the library asked for; with nothing open yet, every library.
   const want = account ? (requested ? account.libraries.filter((l) => l.id === requested) : opened.length ? [] : account.libraries) : [];
@@ -181,8 +185,9 @@ async function start(requested) {
   await flush();
   // The files first: the window opens on folders that are all there.
   sendFiles(w.all());
-  post({ t: "ready", user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
+  post({ t: "ready", signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
   ready = true;
+  if (signedOut) return;
   for (const o of JSON.parse(w.opened())) {
     const s = lib(o.id);
     if (!fresh.some((f) => f.id === o.id)) await sync(o.id, false);

@@ -41,11 +41,11 @@ pub fn is_block(src: &str) -> bool {
 
 /// Register the KaTeX fonts (MIT, bundled under assets/fonts/katex).
 pub fn load_fonts(cx: &App) {
-    let fonts = crate::assets::FILES
-        .iter()
+    let fonts: Vec<_> = crate::assets::all()
         .filter(|(p, _)| p.starts_with("fonts/katex/") && p.ends_with(".ttf"))
-        .map(|(_, b)| std::borrow::Cow::Borrowed(*b))
+        .map(|(_, b)| std::borrow::Cow::Borrowed(b))
         .collect();
+    if fonts.is_empty() { return } // on the web, until they come (src/assets.rs)
     let _ = cx.text_system().add_fonts(fonts);
 }
 

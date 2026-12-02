@@ -81,6 +81,44 @@ pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static 
         .relative().children(crate::devtools::row_probe(label))
 }
 
+impl Workspace {
+    /// The web client's footer row (cloud-sync.md §12): the avatar and name, opening a menu
+    /// with 设置, 账号 and 退出登录; signed out, 未登录 · 登录, which goes to Google.
+    fn account_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        use fdl_core::remote::cloud::status::AccountState;
+        let who = match &crate::cloud::Cloud::status(cx).account {
+            AccountState::SignedIn { email, name, .. } => Some(if name.is_empty() { email.clone() } else { name.clone() }),
+            _ => None,
+        };
+        let row = div().id("ft-account").h(px(ROW_H)).pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_pointer()
+            .text_size(px(theme::ui_font())).line_height(px(20.)).text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover()))
+            .when(self.account_menu.is_some(), |d| d.bg(Theme::sidebar_hover()));
+        match who {
+            Some(name) => row
+                .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(crate::design::Avatar::new(&name).sized(20.).text_size(px(11.))))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .on_click(cx.listener(|w, e: &ClickEvent, _, cx| { w.account_menu = if w.account_menu.is_some() { None } else { Some(e.position()) }; cx.notify(); })),
+            None => row
+                .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon("ft-person", ROW_ICON, Theme::icon())))
+                .child(div().flex_1().min_w_0().truncate().child(crate::settings::tr("未登录", "Not signed in")))
+                .child(div().flex_none().pr(px(6.)).text_color(Theme::text_caption()).child(crate::settings::tr("登录", "Sign in")))
+                .on_click(cx.listener(|_, _, _, cx| crate::cloud::Cloud::sign_in(cx))),
+        }
+    }
+
+    fn account_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pos = self.account_menu?;
+        let item = |id: &'static str, label: &'static str| MenuItem::new(id).label(label);
+        let menu = Popover::new("account-menu").menu().w(px(ROW_MENU_W))
+            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.account_menu = None; cx.notify(); }))
+            .child(item("am-settings", crate::settings::tr("设置", "Settings")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; w.show_view(View::Settings, cx); })))
+            .child(item("am-account", crate::settings::tr("账号", "Account")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; crate::editor::open_link(cx, &crate::cloud::Cloud::account_url()); cx.notify(); })))
+            .child(MenuSeparator::new())
+            .child(item("am-sign-out", crate::settings::tr("退出登录", "Sign out")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; crate::cloud::Cloud::sign_out(cx); cx.notify(); })));
+        Some(deferred(anchored().anchor(Anchor::BottomLeft).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element())
+    }
+}
+
 /// The footer's divider and padding around `row`.
 pub(crate) fn footer_slot(row: impl IntoElement) -> Div {
     div().pt(px(6.)).pb(px(10.)).px(px(SB_X)).child(row)
@@ -218,12 +256,14 @@ impl Workspace {
             .flex_none()
             .flex()
             .flex_col()
-            .when(self.batch.is_none(), |d| {
+            .when(self.batch.is_none() && !crate::cloud::web_client(), |d| {
                 d.child(footer_slot(
                     footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                         .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),
                 ))
             })
+            // The web client: who is signed in (设置 is in their menu), or 登录.
+            .when(self.batch.is_none() && crate::cloud::web_client(), |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
             // 批量操作 toolbar: 创建副本 | 移动到 | 删除, minus the cloud ones.
             .when(self.batch.is_some(), |d| {
                 d.child(
