@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::design::{Avatar, Button, ButtonSize, Card, Item, Notice, Progress, Separator, Spinner, alpha, color, geo, icon};
-use crate::settings::{caption, group};
+use crate::settings::group;
 use fdl_core::remote::cloud::api::Library;
 use gpui::prelude::FluentBuilder;
 
