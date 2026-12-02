@@ -498,7 +498,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// are this machine's mtimes, so it lives in the cache folder, not in the
 /// (possibly synced) library. Bump `PARSED_CACHE` when what `list` takes from
 /// a file changes; a release discards it anyway.
-const PARSED_CACHE: u32 = 6;
+const PARSED_CACHE: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 struct ParsedCache { version: String, docs: HashMap<PathBuf, CachedDoc> }
@@ -520,6 +520,8 @@ struct CachedDoc {
 /// have to rewrite too, #522), each once.
 fn file_links(doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = doc.links().into_iter().filter(|l| layout::file_link(l) || l.starts_with("quiet-wiki:")).collect();
+    // `![[…]]` embeds name a page or file as `[[…]]` does: listed the same way.
+    out.extend(crate::markdown::wiki_embeds(&doc.blocks).into_iter().map(|raw| format!("quiet-wiki:{raw}")));
     out.sort();
     out.dedup();
     out
@@ -2581,6 +2583,13 @@ impl Store {
         // or the file moves and the link goes from it (`./`, `../`).
         let stems: HashSet<String> = new_rel.keys().filter(|k| self.index[*k].folder.is_none())
             .filter_map(|k| Path::new(&self.index[k].rel).file_stem().map(|s| s.to_string_lossy().to_lowercase())).collect();
+        // An Obsidian vault set not to update links when a file moves (`alwaysUpdateLinks` false)
+        // keeps its `[[…]]` as they are, as Obsidian would; one per vault, read once.
+        let mut set: HashMap<PathBuf, bool> = HashMap::new();
+        let mut updates = |k: &str| -> bool {
+            let Some((_, vault)) = self.wiki_dirs(k) else { return true };
+            *set.entry(vault).or_insert_with_key(|v| crate::markdown::obsidian_setting(v, "alwaysUpdateLinks").and_then(|x| x.as_bool()) != Some(false))
+        };
         let target_of = |raw: &str| -> String { raw[..raw.find(['#', '|']).unwrap_or(raw.len())].trim().to_string() };
         let wiki_hit = |raw: &str, here: bool| {
             let t = target_of(raw);
@@ -2619,7 +2628,7 @@ impl Store {
             let mentions = !m.markdown && parsed.is_none_or(|p| p.links.iter().any(|l| self.index.get(&l.target).zip(after(&l.target)).is_some_and(|(t, now)| layout::relative(dir, &t.rel) != layout::relative(to, now))));
             // Links to files and the pictures not in `.assets` (`file_refs`), as paths from the file.
             let files = parsed.is_none_or(|p| p.files.iter().any(|h| if here { layout::rebase_link(dir, to, h, &moved).is_some() } else { layout::link_path(dir, h).is_some_and(|t| moved(&t).is_some()) }));
-            let wikis = m.markdown && parsed.is_none_or(|p| p.files.iter().filter_map(|h| h.strip_prefix("quiet-wiki:")).any(|raw| wiki_hit(raw, here)));
+            let wikis = m.markdown && parsed.is_none_or(|p| p.files.iter().filter_map(|h| h.strip_prefix("quiet-wiki:")).any(|raw| wiki_hit(raw, here))) && updates(k);
             if !mentions && !files && !wikis { continue; }
             let Ok(text) = crate::vfs::read_to_string(self.path(k)) else { continue };
             if !files && !wikis && !text.contains("type=\"doc\"") { continue; }
@@ -2628,7 +2637,8 @@ impl Store {
             let mut wiki: HashMap<String, String> = HashMap::new();
             if wikis && let Some((_, vault)) = self.wiki_dirs(k) {
                 let file = self.path(k);
-                for raw in doc.links().iter().filter_map(|l| l.strip_prefix("quiet-wiki:")).filter(|raw| wiki_hit(raw, here)) {
+                let embeds = crate::markdown::wiki_embeds(&doc.blocks);
+                for raw in doc.links().iter().filter_map(|l| l.strip_prefix("quiet-wiki:")).chain(embeds.iter().map(String::as_str)).filter(|raw| wiki_hit(raw, here)) {
                     let t = target_of(raw);
                     if let Some(new) = wiki_to(&file, &vault, to, &t) { wiki.insert(t, new); }
                 }
@@ -2666,6 +2676,7 @@ impl Store {
             let dir = parent_rel(&self.index[&k].rel).to_string();
             let relinked = doc.map_links(&mut |h| layout::rebase_link(&was, &dir, h, &moved));
             let relinked = (!wiki.is_empty() && crate::markdown::retarget_wiki(&mut doc.blocks, &mut |t| wiki.get(t.trim()).cloned())) | relinked;
+            let relinked = (!wiki.is_empty() && crate::markdown::retarget_embeds(&mut doc.blocks, &mut |t| wiki.get(t.trim()).cloned())) | relinked;
             let markdown = self.is_markdown(&k);
             // Pictures and attachments were read as paths on disk: what moved is elsewhere
             // now. A Markdown file writes them relative to itself, a DocxXML page to the library.
@@ -8104,6 +8115,28 @@ mod tests {
         assert_eq!(text(), "# Index\n\n- [[Done/Roadmap|the plan]]\n- [[Done/Roadmap#Goals]]\n- [[Roadmap]]\n- [[../Done/Roadmap.md]]\n- [standard](../Done/Roadmap.md)\n- `[[Plan]]` in code\n\n```\n[[projects/Plan]]\n```\n");
         s.apply_file_history(&journal.take(), false).unwrap();
         assert_eq!(text(), index, "undo puts the links back");
+    }
+
+    /// `![[…]]` embeds of a page follow it as `[[…]]` links do; a vault set not to
+    /// update links (Obsidian's `alwaysUpdateLinks`: false) keeps both as they are.
+    #[test]
+    fn moves_rewrite_wiki_embeds_unless_the_vault_says_not_to() {
+        let lib = Lib::new("wiki-embeds");
+        let w = |rel: &str, text: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, text).unwrap(); };
+        crate::vfs::create_dir_all(lib.0.join(".obsidian")).unwrap();
+        w("Plan.md", "plan\n");
+        let index = "![[Plan]]\n\nsee ![[Plan#Goals]] and [[Plan]]\n\n![[Other]] `![[Plan]]`\n";
+        w("Index.md", index);
+        let mut s = lib.open();
+        s.list();
+        let by_rel = |rel: &str, s: &Store| s.index.iter().find(|(_, m)| m.rel == rel).map(|(k, _)| k.clone()).unwrap();
+        let text = || crate::vfs::read_to_string(lib.0.join("Index.md")).unwrap();
+        let plan = by_rel("Plan.md", &s);
+        s.rename(&plan, "Roadmap").unwrap();
+        assert_eq!(text(), "![[Roadmap]]\n\nsee ![[Roadmap#Goals]] and [[Roadmap]]\n\n![[Other]] `![[Plan]]`\n");
+        w(".obsidian/app.json", r#"{"alwaysUpdateLinks": false}"#);
+        s.rename(&plan, "Later").unwrap();
+        assert_eq!(text(), "![[Roadmap]]\n\nsee ![[Roadmap#Goals]] and [[Roadmap]]\n\n![[Other]] `![[Plan]]`\n");
     }
 
     #[test]
