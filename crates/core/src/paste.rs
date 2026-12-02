@@ -1124,7 +1124,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // `＃` as typed with a Chinese input method counts too.
         let hashes = body.chars().take_while(|&c| c == '#' || c == '＃').count();
         let hlen: usize = body.chars().take(hashes).map(char::len_utf8).sum();
-        if (1..=9).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
+        // A file's headings go to six levels, as anywhere Markdown is read: `####### x` is words there.
+        if (1..=if off.file { 6 } else { 9 }).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
             let t = body[hlen..].trim().trim_end_matches(['#', '＃']).trim_end();
             out.push(Block::new(BlockKind::Heading { level: hashes as u8, seq_auto: false }, md_inline(t)));
             i += 1;

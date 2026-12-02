@@ -138,6 +138,20 @@ impl Writer<'_> {
         self.pieces(bs).into_iter().flat_map(|p| [p.sep.to_string(), p.text]).collect()
     }
 
+    /// A callout's body: `blocks`, but lines a callout reads as words that
+    /// open `>` (an Obsidian callout or quote inside it) stay together, as one
+    /// quote: a blank line between them would split it.
+    fn callout_body(&mut self, bs: &[Block]) -> String {
+        let pieces = self.pieces(bs);
+        let quoted = |p: &Piece| p.para && (p.text.starts_with('>') || p.text.starts_with("\\>"));
+        let mut out = String::new();
+        for (i, p) in pieces.iter().enumerate() {
+            out.push_str(if i > 0 && quoted(p) && quoted(&pieces[i - 1]) { "\n" } else { p.sep });
+            out.push_str(&p.text);
+        }
+        out
+    }
+
     /// `blocks`, one piece per block written (empty ones are left out).
     fn pieces(&mut self, bs: &[Block]) -> Vec<Piece> {
         let mut out: Vec<Piece> = vec![];
@@ -148,7 +162,9 @@ impl Writer<'_> {
             let list = b.kind.is_list();
             // Different kinds of list are separate lists.
             // An item numbered on its own starts a new list (read back, a tight one would continue the last).
-            let same = prev.is_some_and(|p| std::mem::discriminant(p) == std::mem::discriminant(&b.kind)) && !matches!(b.kind, BlockKind::Ordered { seq: Some(_) });
+            // Bullets and to-dos are both `- ` items: one list (Obsidian's `- [/]` read as a bullet among to-dos stays in it).
+            let dash = |k: &BlockKind| matches!(k, BlockKind::Bullet | BlockKind::Todo { .. });
+            let same = prev.is_some_and(|p| std::mem::discriminant(p) == std::mem::discriminant(&b.kind) || dash(p) && dash(&b.kind)) && !matches!(b.kind, BlockKind::Ordered { seq: Some(_) });
             prev = Some(&b.kind);
             match &b.kind {
                 BlockKind::Ordered { seq: Some(n) } => seq = *n,
@@ -203,7 +219,7 @@ impl Writer<'_> {
                     _ => (String::new(), &b.children[..]),
                 };
                 // A body of one empty paragraph is no body (`> [!tip]` alone).
-                let body = if matches!(body, [only] if only.kind == BlockKind::Text && only.text.is_empty() && only.children.is_empty()) { String::new() } else { self.blocks(body) };
+                let body = if matches!(body, [only] if only.kind == BlockKind::Text && only.text.is_empty() && only.children.is_empty()) { String::new() } else { self.callout_body(body) };
                 // `md` is the type and its folding sign: `[!tip]+`.
                 let (ty, fold) = match ty.strip_suffix(['+', '-']) { Some(t) => (t, &ty[t.len()..]), None => (ty.as_str(), "") };
                 let head = format!("[!{ty}]{fold}{title}");
@@ -707,7 +723,7 @@ pub fn wiki_embeds(blocks: &[Block]) -> Vec<String> {
             walk(&b.children, out);
             if let BlockKind::Table(t) = &b.kind { for cell in t.rows.iter().flatten() { walk(&cell.blocks, out); } }
             if matches!(b.kind, BlockKind::Code { .. }) || !b.text.text.contains("![[") { continue; }
-            for (r, m) in b.text.spans().filter(|(_, m)| !m.code && m.link.is_none() && m.inline.is_none()) {
+            for (r, _) in b.text.spans().filter(|(_, m)| !m.code && m.link.is_none() && m.inline.is_none()) {
                 out.extend(EMBED_RE.captures_iter(&b.text.text[r]).map(|c| c[1].to_string()));
             }
         }
@@ -1034,7 +1050,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
             Some(k) => out.push_str(&text_of(old[k].1)),
             None if least => {
                 let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
-                out.push_str(&least_escaped(&p.text, &was, opts));
+                out.push_str(&least_escaped(&as_written(&p.text, &was, opts), &p.text, &was, opts));
             }
             None => out.push_str(&p.text),
         }
@@ -1058,6 +1074,53 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
     out
 }
 
+/// `text` (one block as written) in the ways `was` (the lines of the block it
+/// replaces) wrote the same things: `*` or `+` items, `1)`, `[X]`, tabs for
+/// nesting, a `~~~` fence, a language by the name the file gave it (`js`).
+/// Each only where it reads back the same.
+fn as_written(text: &str, was: &str, opts: &Options) -> String {
+    if was.is_empty() { return text.to_string(); }
+    let canonical = format!("{}\n", text.trim_end());
+    let mut out = text.to_string();
+    let try_it = |out: &mut String, next: String| if reads_as(&next, &canonical, opts) { *out = next };
+    let was_t = was.trim_start();
+    // The item's marker.
+    if let Some(rest) = out.strip_prefix("- ") && let Some(m @ ('*' | '+')) = was_t.chars().next().filter(|_| was_t[1..].starts_with([' ', '\t'])) {
+        let next = format!("{m} {rest}");
+        try_it(&mut out, next);
+    }
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let (n, w) = (digits(&out), digits(was_t));
+    if n > 0 && w > 0 && out[n..].starts_with(". ") && was_t[w..].starts_with(')') {
+        let next = format!("{})", &out[..n]) + &out[n + 1..];
+        try_it(&mut out, next);
+    }
+    if let Some(at) = out.find("[x] ").filter(|&i| i <= 3) && was_t.get(at..at + 3) == Some("[X]") {
+        let next = format!("{}[X]{}", &out[..at], &out[at + 3..]);
+        try_it(&mut out, next);
+    }
+    // Nesting by tabs, as Obsidian writes it.
+    if was.lines().any(|l| l.starts_with('\t')) && !was.lines().any(|l| l.starts_with("    ")) {
+        let next = out.lines().map(|l| { let n = (l.len() - l.trim_start_matches(' ').len()) / 4; format!("{}{}", "\t".repeat(n), &l[n * 4..]) }).collect::<Vec<_>>().join("\n");
+        try_it(&mut out, next);
+    }
+    // A fence: `~~~`, and the language's name as the file wrote it.
+    if let (Some(first), Some(was_first)) = (out.lines().next().filter(|l| l.starts_with("```")), was_t.lines().next()) {
+        let label = first.trim_start_matches('`');
+        let was_label = was_first.trim_start_matches(['`', '~']).split_whitespace().next().unwrap_or("");
+        let mut next = out.clone();
+        if !label.is_empty() && label != was_label && crate::lang::from_token(label) == crate::lang::from_token(was_label) {
+            next = next.replacen(first, &format!("{}{was_label}", &first[..first.len() - label.len()]), 1);
+        }
+        if was_first.starts_with("~~~") && !out.contains("~~~") && next.ends_with("```") {
+            let ticks = first.len() - label.len();
+            next = format!("{}{}{}", "~".repeat(ticks), &next[ticks..next.len() - ticks], "~".repeat(ticks));
+        }
+        try_it(&mut out, next);
+    }
+    out
+}
+
 /// `text` (one block as written) without the backslash escapes it reads
 /// back the same without: what this reader takes as words (`- [/]`,
 /// `#my_tag`, `<mark>`, `^[note]`) another app may take as syntax, and an
@@ -1065,7 +1128,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
 /// by one, the first 64 of them; the rest stay. An escape `was` (the
 /// block's lines before the edit) has before the same words stays too: the
 /// author wrote `\<b>` to show the tag.
-fn least_escaped(text: &str, was: &str, opts: &Options) -> String {
+fn least_escaped(text: &str, canonical: &str, was: &str, opts: &Options) -> String {
     let escapes = |s: &str| -> Vec<usize> {
         let mut at = vec![];
         let mut it = s.char_indices().peekable();
@@ -1079,7 +1142,7 @@ fn least_escaped(text: &str, was: &str, opts: &Options) -> String {
     let written: Vec<String> = escapes(was).into_iter().map(|i| key(was, i)).collect();
     let at: Vec<usize> = escapes(text).into_iter().filter(|&i| !written.iter().any(|k| text[i..].starts_with(k.as_str()))).collect();
     if at.is_empty() { return text.to_string(); }
-    let canonical = format!("{}\n", text.trim_end());
+    let canonical = format!("{}\n", canonical.trim_end());
     let without = |drop: &[usize]| -> String {
         let mut out = String::with_capacity(text.len());
         let mut last = 0;
@@ -1873,7 +1936,35 @@ mod tests {
         // A fence label we know no language by stays; one we know keeps its language.
         assert_eq!(preserved("```dataview\nLIST\n```\n", |d| d.blocks[0].text = RichText::plain("TABLE x")), "```dataview\nTABLE x\n```\n");
         assert_eq!(preserved("```DataviewJS\ndv\n```\n", |d| d.blocks[0].text = RichText::plain("dv.x")), "```DataviewJS\ndv.x\n```\n");
-        assert_eq!(preserved("```js\nx\n```\n", |d| d.blocks[0].text = RichText::plain("y")), "```javascript\ny\n```\n");
+        assert_eq!(preserved("```js\nx\n```\n", |d| d.blocks[0].text = RichText::plain("y")), "```js\ny\n```\n");
+    }
+
+    /// An edited block keeps how the file wrote its kind of block: item
+    /// markers, `1)`, `[X]`, tabs for nesting, `~~~`, the language's name;
+    /// Obsidian's lines inside a callout stay one quote; `#######` is words.
+    #[test]
+    fn edited_blocks_keep_how_the_file_wrote_them() {
+        let typed = |src: &str| preserved(src, |d| {
+            fn first(bs: &mut [Block]) -> Option<&mut Block> { bs.iter_mut().find_map(|b| if b.kind.has_text() && !b.text.is_empty() { Some(b) } else { first(&mut b.children) }) }
+            // Typed at the end, as the editor does: with the marks there (a callout's title is bold).
+            let b = first(&mut d.blocks).unwrap();
+            let m = b.text.spans().last().map(|(_, m)| m.clone()).unwrap_or_default();
+            b.text.push(" Z", m);
+        });
+        assert_eq!(typed("* a\n* b\n"), "* a Z\n* b\n");
+        assert_eq!(typed("+ a\n"), "+ a Z\n");
+        assert_eq!(typed("1) one\n2) two\n"), "1) one Z\n2) two\n");
+        assert_eq!(typed("- [X] done\n"), "- [X] done Z\n");
+        assert_eq!(typed("- a\n\t- b\n\t\t- c\n"), "- a Z\n\t- b\n\t\t- c\n");
+        assert_eq!(typed("~~~py\nx\n~~~\n"), "~~~py\nx Z\n~~~\n");
+        // Bullets and to-dos are one list: editing one leaves no blank line between.
+        assert_eq!(typed("- [/] half\n- [ ] open\n"), "- [/] half Z\n- [ ] open\n");
+        assert_eq!(preserved("- [/] half\n- [ ] open\n", |d| d.blocks[1].text.push(" Z", Marks::default())), "- [/] half\n- [ ] open Z\n");
+        // A callout inside a callout, as Obsidian nests them: still nested after an edit.
+        assert_eq!(typed("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n"), "> [!note] Outer Z\n> > [!tip] Inner\n> > inner body\n");
+        assert_eq!(preserved("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n", |d| d.blocks[0].children[2].text.push(" Z", Marks::default())), "> [!note] Outer\n> > [!tip] Inner\n> > inner body Z\n");
+        assert_eq!(typed("####### seven\n"), "####### seven Z\n");
+        assert_eq!(parse_file("####### seven\n", "t", None).blocks[0].kind, BlockKind::Text);
     }
 
     /// A paragraph or item that opens like another block is escaped there, so
