@@ -123,6 +123,8 @@ struct Piece {
     sep: &'static str,
     text: String,
     para: bool,
+    /// A list item.
+    list: bool,
 }
 
 struct Writer<'a> {
@@ -176,7 +178,7 @@ impl Writer<'_> {
                 continue;
             }
             let sep = if out.is_empty() { "" } else if list && prev_list && same { "\n" } else { "\n\n" };
-            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty() });
+            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty(), list });
             prev_list = list;
         }
         out
@@ -191,6 +193,10 @@ impl Writer<'_> {
             }
             format!("{head}\n{}", indent(&w.blocks(&b.children), "    "))
         };
+        // A centred paragraph of one equation is a display equation (`$$` on lines of its own, as read), one line or several.
+        let lone = (b.kind == BlockKind::Text && b.align == Align::Center && b.text.text.chars().count() == 1)
+            .then(|| b.text.spans().next().and_then(|(_, m)| m.inline.as_ref().and_then(Inline::equation).map(str::to_string))).flatten();
+        let text = match lone { Some(src) => format!("$$\n{src}\n$$"), None => text };
         // A paragraph or item whose words open like another block would read back as that block.
         let text = if matches!(b.kind, BlockKind::Text | BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. }) { hold_start(text) } else { text };
         match &b.kind {
@@ -1041,7 +1047,9 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
                 let g = gap(old[k - 1].1.1, old[k].1.0);
                 let (lines, tight) = (g.matches('\n').count(), sep == "\n");
                 let edited = m.is_none() || matched[j - 1].is_none();
-                let keep = if strict { (lines == 1) == tight } else { !edited || (!tight && lines >= 2) };
+                // Two lists the file set apart (`* a`, blank, `+ b`; `1)` then `1.`) stay apart: Obsidian reads them as two.
+                let lists = pieces[j - 1].list && p.list;
+                let keep = if strict { (lines == 1) == tight } else { !edited || ((!tight || lists) && lines >= 2) };
                 out.push_str(if keep { &g } else { sep });
             }
             _ => out.push_str(sep),
@@ -1070,6 +1078,8 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
             out.push('\n');
         }
     }
+    // A file that did not end in a line break still does not.
+    if !norm.trim().is_empty() && !norm.ends_with('\n') && out.ends_with('\n') && !out.ends_with("\n\n") { out.pop(); }
     if crlf { out = out.replace('\n', "\r\n"); }
     out
 }
@@ -1084,20 +1094,46 @@ fn as_written(text: &str, was: &str, opts: &Options) -> String {
     let mut out = text.to_string();
     let try_it = |out: &mut String, next: String| if reads_as(&next, &canonical, opts) { *out = next };
     let was_t = was.trim_start();
-    // The item's marker.
-    if let Some(rest) = out.strip_prefix("- ") && let Some(m @ ('*' | '+')) = was_t.chars().next().filter(|_| was_t[1..].starts_with([' ', '\t'])) {
-        let next = format!("{m} {rest}");
+    // Each item's marker, line by line where the lines pair up: `*` or `+`,
+    // the number and `)` of `1)`, `[X]`.
+    let (new_lines, was_lines): (Vec<&str>, Vec<&str>) = (out.lines().collect(), was.lines().collect());
+    if new_lines.len() == was_lines.len() {
+        let marker = |l: &str| -> Option<(usize, usize)> {
+            let t = l.trim_start();
+            let at = l.len() - t.len();
+            let n = t.bytes().take_while(u8::is_ascii_digit).count();
+            let len = if t.starts_with(['-', '*', '+']) { 1 } else if (1..=9).contains(&n) && t[n..].starts_with(['.', ')']) { n + 1 } else { return None };
+            t[len..].starts_with([' ', '\t']).then_some((at, len))
+        };
+        let next = new_lines.iter().zip(&was_lines).map(|(l, w)| match (marker(l), marker(w)) {
+            (Some((a, n)), Some((b, m))) => {
+                let mut line = format!("{}{}{}", &l[..a], &w[b..b + m], &l[a + n..]);
+                let box_at = a + m + 1;
+                if line.get(box_at..box_at + 3) == Some("[x]") && w.get(b + m + 1..b + m + 4) == Some("[X]") { line.replace_range(box_at..box_at + 3, "[X]"); }
+                line
+            }
+            _ => l.to_string(),
+        }).collect::<Vec<_>>().join("\n");
         try_it(&mut out, next);
     }
-    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
-    let (n, w) = (digits(&out), digits(was_t));
-    if n > 0 && w > 0 && out[n..].starts_with(". ") && was_t[w..].starts_with(')') {
-        let next = format!("{})", &out[..n]) + &out[n + 1..];
+    // A quote or callout whose lines went on without `>` blank lines between them.
+    let blank_quote = |l: &str| !l.is_empty() && l.trim_end().chars().all(|c| c == '>' || c == ' ');
+    if was_t.starts_with('>') && !was.lines().any(blank_quote) && out.lines().any(blank_quote) {
+        let next = out.lines().filter(|l| !blank_quote(l)).collect::<Vec<_>>().join("\n");
         try_it(&mut out, next);
     }
-    if let Some(at) = out.find("[x] ").filter(|&i| i <= 3) && was_t.get(at..at + 3) == Some("[X]") {
-        let next = format!("{}[X]{}", &out[..at], &out[at + 3..]);
-        try_it(&mut out, next);
+    // A table's alignment row, as the file drew it.
+    if let (Some(row), Some(was_row)) = (out.lines().nth(1), was.lines().nth(1)) && out.starts_with('|') && was_t.starts_with('|') {
+        // By what each column reads as: `:--` and `--` are both the left.
+        let aligns = |r: &str| -> Option<Vec<u8>> {
+            let cells: Vec<&str> = r.trim().trim_matches('|').split('|').map(str::trim).collect();
+            let rule = |c: &&str| !c.is_empty() && c.trim_matches(':').chars().all(|x| x == '-');
+            cells.iter().all(rule).then(|| cells.iter().map(|c| match (c.starts_with(':'), c.ends_with(':')) { (true, true) => 2, (false, true) => 1, _ => 0 }).collect())
+        };
+        if aligns(row).is_some() && aligns(row) == aligns(was_row) && row != was_row {
+            let next = out.replacen(row, was_row, 1);
+            try_it(&mut out, next);
+        }
     }
     // Nesting by tabs, as Obsidian writes it.
     if was.lines().any(|l| l.starts_with('\t')) && !was.lines().any(|l| l.starts_with("    ")) {
@@ -1683,11 +1719,11 @@ mod tests {
         assert_eq!((tip[1].text.text.as_str(), &tip[2].kind), ("正文第一行", &BlockKind::Bullet));
         // Untouched: byte for byte.
         assert_eq!(preserved(src, |_| {}), src);
-        // Edited: that callout is written again with its type and title, the rest as it was.
+        // Edited: that callout is written again with its type and title, and its lines as the file set them (no `>` line between), the rest as it was.
         let out = preserved(src, |d| d.blocks[0].children[1].text = RichText::plain("改过"));
-        assert_eq!(out, src.replace("> 正文第一行\n> - 列表", "> 改过\n>\n> - 列表"));
+        assert_eq!(out, src.replace("正文第一行", "改过"));
         let out = preserved(src, |d| { d.blocks[1].children[1].text = RichText::plain("新"); d.blocks[2].children.push(Block::text("加")); d.blocks[3].children[0].text = RichText::plain("x"); });
-        assert_eq!(out, "> [!tip] 小技巧 *斜*\n> 正文第一行\n> - 列表\n\n> [!NOTE]- 折叠的\n> 新\n\n> [!custom-type]\n> 未知类型\n>\n> 加\n\n> [!warning]+\n> x\n\n> 普通引用\n");
+        assert_eq!(out, "> [!tip] 小技巧 *斜*\n> 正文第一行\n> - 列表\n\n> [!NOTE]- 折叠的\n> 新\n\n> [!custom-type]\n> 未知类型\n> 加\n\n> [!warning]+\n> x\n\n> 普通引用\n");
         // The same through DocxXML (a copy, a conversion).
         let back = crate::docxml::parse(&crate::docxml::serialize(&doc)).unwrap();
         assert_eq!(write_file(&back, "", None), write_file(&doc, "", None));
@@ -1964,6 +2000,9 @@ mod tests {
         assert_eq!(typed("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n"), "> [!note] Outer Z\n> > [!tip] Inner\n> > inner body\n");
         assert_eq!(preserved("> [!note] Outer\n> > [!tip] Inner\n> > inner body\n", |d| d.blocks[0].children[2].text.push(" Z", Marks::default())), "> [!note] Outer\n> > [!tip] Inner\n> > inner body Z\n");
         assert_eq!(typed("####### seven\n"), "####### seven Z\n");
+        // A display equation of one line, its block written again: still a display equation.
+        let eq = |d: &mut Document| { let b = &mut d.blocks[1]; let m = Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation("x^2".into()))), ..Default::default() }; b.text = RichText::default(); b.text.push(crate::editor::core::EQUATION, m); };
+        assert_eq!(preserved("a\n\n$$\nx\n$$\n", eq), "a\n\n$$\nx^2\n$$\n");
         assert_eq!(parse_file("####### seven\n", "t", None).blocks[0].kind, BlockKind::Text);
     }
 
