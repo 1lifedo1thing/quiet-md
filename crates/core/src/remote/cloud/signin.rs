@@ -20,7 +20,7 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 /// The "Desktop app" OAuth client (`Quiet desktop`); empty until the maintainer creates it (§4.4).
-pub const GOOGLE_DESKTOP_CLIENT_ID: &str = "";
+pub const GOOGLE_DESKTOP_CLIENT_ID: &str = "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com";
 const AUTH: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const DEVICE: &str = "https://oauth2.googleapis.com/device/code";
