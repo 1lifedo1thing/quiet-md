@@ -2407,9 +2407,9 @@ impl Render for Workspace {
         let cover = crate::loading::cover(cx);
         let covers = cover > 0. && if load.loading() { matches!(self.view, View::Default | View::Folder) } else { self.load_cover && load.moving() };
         let load_layer = covers.then(|| {
-            let counts = cx.try_global::<crate::loading::Load>().map(|l| l.counts()).unwrap_or_default();
+            let (counts, line) = cx.try_global::<crate::loading::Load>().map(|l| (l.counts(), l.line())).unwrap_or_default();
             // A Markdown file let go here opens where it is, as from the Finder.
-            crate::loading::note_layer(load, cover, crate::loading::t(cx), counts)
+            crate::loading::note_layer(load, cover, crate::loading::t(cx), counts, line)
                 .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| w.file_drop_paths(paths.paths().to_vec(), window, cx)))
         });
         let note = div().id("note").relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)

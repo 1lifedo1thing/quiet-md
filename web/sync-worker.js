@@ -96,7 +96,7 @@ function sendFiles(files) {
 }
 
 function status(extra = {}) {
-  post({ t: "status", states: w.states(), opened: w.opened(), ...(account ? { usage: JSON.stringify(account.usage), libraries: JSON.stringify(account.libraries) } : {}), ...extra });
+  post({ t: "status", states: w.states(), opened: w.opened(), ...(account ? { user: JSON.stringify(account.user), usage: JSON.stringify(account.usage), libraries: JSON.stringify(account.libraries) } : {}), ...extra });
 }
 
 // ---- Messages from the page.

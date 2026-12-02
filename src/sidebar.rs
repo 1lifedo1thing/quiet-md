@@ -97,7 +97,11 @@ impl Workspace {
             Some(name) => row
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(crate::design::Avatar::new(&name).sized(20.).text_size(px(11.))))
                 .child(div().flex_1().min_w_0().truncate().child(name))
-                .on_click(cx.listener(|w, e: &ClickEvent, _, cx| { w.account_menu = if w.account_menu.is_some() { None } else { Some(e.position()) }; cx.notify(); })),
+                // Above the row, its left edge on the row's (footer_slot: 10 px under it).
+                .on_click(cx.listener(|w, _: &ClickEvent, window, cx| {
+                    w.account_menu = if w.account_menu.is_some() { None } else { Some(point(px(SB_X), window.viewport_size().height - px(10. + ROW_H + 4.))) };
+                    cx.notify();
+                })),
             None => row
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(icon("ft-person", ROW_ICON, Theme::icon())))
                 .child(div().flex_1().min_w_0().truncate().child(crate::settings::tr("未登录", "Not signed in")))

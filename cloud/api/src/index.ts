@@ -233,16 +233,21 @@ async function batch(env: Env, who: Who, account: AccountStub, shas: string[]): 
   const small = new Map((await account.getSmall(shas)).map((o) => [o.sha, [o.kind, new Uint8Array(o.bytes)] as const]));
   const out: [string, Kind, Uint8Array][] = [];
   let size = 0;
-  // Each blob is one R2 read; stay well inside a request's subrequest budget.
-  let reads = 0;
+  // Each blob is one R2 read; stay well inside a request's subrequest budget. They are read eight
+  // at a time (one after another, a first download waited 3 s on 32 of them), in order.
+  const blobs = shas.filter((s) => !small.has(s)).slice(0, 32);
+  const read = new Map<string, Promise<Uint8Array<ArrayBuffer> | null>>();
+  const fetchWave = (from: number) => { for (const s of blobs.slice(from, from + 8)) read.set(s, env.OBJECTS.get(blobKey(who.user, s)).then((o) => o ? o.arrayBuffer().then((b) => new Uint8Array(b)) : null)); };
+  let waved = 0, reads = 0;
   for (const s of shas) {
-    let got = small.get(s);
+    let got: readonly [Kind, Uint8Array] | undefined = small.get(s);
     if (!got) {
-      if (++reads > 32) break;
-      const o = await env.OBJECTS.get(blobKey(who.user, s));
-      if (!o) continue;
-      if (size > 0 && size + o.size > P.max_batch_bytes) break;
-      got = ["blob", new Uint8Array(await o.arrayBuffer())];
+      if (reads >= blobs.length) break;
+      if (reads === waved) { fetchWave(waved); waved += 8; }
+      reads++;
+      const b = await read.get(s)!;
+      if (!b) continue;
+      got = ["blob", b];
     }
     if (size > 0 && size + got[1].length > P.max_batch_bytes) break;
     size += got[1].length;

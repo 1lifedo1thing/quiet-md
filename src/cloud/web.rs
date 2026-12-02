@@ -57,6 +57,8 @@ struct Page {
     /// the loading layer (`crate::loading`) is up for them.
     fetching: HashSet<String>,
     loading: bool,
+    /// A first download under way (`fetching` seen); `loading`: shown with the layer.
+    waiting_fetch: bool,
 }
 
 struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
@@ -294,14 +296,19 @@ pub fn pump(cx: &mut App) {
     notice_closed(cx);
     let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
     if changed { rebuild(cx) }
-    // A library's first download: the loading layer while it comes, then the windows list what
-    // came (rather than at their next look) as it fades out.
-    let (fetching, shown) = PAGE.with(|p| { let p = p.borrow(); (!p.fetching.is_empty(), p.loading) });
-    if fetching && !shown { PAGE.with(|p| p.borrow_mut().loading = true); crate::loading::begin_remote(cx); }
-    if !fetching && shown {
-        PAGE.with(|p| p.borrow_mut().loading = false);
+    // A library's first download: the loading layer while it comes (only over an empty window:
+    // other folders here stay in view), then the windows list what came, rather than at their
+    // next look, as it fades out.
+    let (fetching, waiting, layer, others) = PAGE.with(|p| { let p = p.borrow(); (!p.fetching.is_empty(), p.waiting_fetch, p.loading, p.opened.iter().any(|o| !p.fetching.contains(&o.id))) });
+    if fetching && !waiting {
+        let layer = !others && local_folders().is_empty();
+        PAGE.with(|p| { let mut p = p.borrow_mut(); p.waiting_fetch = true; p.loading = layer; });
+        if layer { crate::loading::begin_remote(cx) }
+    }
+    if !fetching && waiting {
+        PAGE.with(|p| { let mut p = p.borrow_mut(); p.waiting_fetch = false; p.loading = false; });
         let entries = cx.global::<crate::shared_store::SharedStore>().clone().list();
-        crate::loading::end_remote(cx);
+        if layer { crate::loading::end_remote(cx) }
         for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
             let entries = entries.clone();
             let _ = h.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
