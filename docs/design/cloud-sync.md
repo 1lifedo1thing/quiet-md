@@ -65,8 +65,8 @@
  │ 引擎 crates/core/remote        │                  │  ├ DO「Library」每库一个：head CAS、提交日志、      │
  │  ├ engine::sync（已有）        │                  │  │   WebSocket 推送（可休眠）                      │
  │  └ QuietCloudRemote（新）      │                  │  ├ DO「Account」每账号一个：用量计数、令牌桶限流   │
- │ 钥匙串：会话 token             │                  │  ├ Queues：删除、导出、垃圾回收、版本稀疏化       │
- └───────────────────────────────┘                  │  ├ Cron：每日 GC、D1 备份、健康检查               │
+ │ 钥匙串：会话 token             │                  │  ├ DO 闹钟分步：删除、导出、垃圾回收、版本稀疏化  │
+ └───────────────────────────────┘                  │  ├ Cron（每小时）：派发到期的删除、导出过期、补 GC │
  浏览器 ─▶ app.quiet.md  Worker「web」：页面、Google  │  └ Analytics Engine / Logpush：指标和日志          │
           回调、账号页、wasm 网页客户端（静态资源）    └──────────────────────────────────────────────────┘
 ```
@@ -121,6 +121,8 @@
 | POST / GET | `/v1/me/export`、`/v1/me/export/:id` | 生成导出包（全部库的最新状态打成 zip，可选带历史），完成后给一个一次性的下载链接，24 小时有效 |
 | GET / POST | `/v1/libraries` | 列出 / 新建库 `{name, format}` |
 | GET / PATCH / DELETE | `/v1/libraries/:id` | 详情 / 改名 / 删除（30 天内可在账号页撤销） |
+| GET / POST | `/v1/libraries?deleted=1`、`/v1/libraries/:id/undelete` | 30 天内删除的库 / 恢复 |
+| GET | `/v1/exports/:id/:token` | 导出的一次性下载链接（不要会话，由 `/v1/me/export/:id` 给出） |
 | GET | `/v1/libraries/:id/head` | `{commit, seq}` |
 | POST | `/v1/libraries/:id/head` | `{expect, commit}` 比较后交换：成功 200；head 已变则 409，附当前 head |
 | GET | `/v1/libraries/:id/log?before=&limit=` | 提交日志（版本历史用） |
@@ -199,6 +201,8 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 - `__Host-` 前缀，HttpOnly、Secure、SameSite=Lax；
 - 所有改动类请求另外校验 `Origin`。
 
+实现（`cloud/web`）：`state`、`code_verifier`、`nonce` 放在 10 分钟的 `__Host-quiet_oauth` cookie 里；回调里用 Web 客户端的 secret 换 `id_token`，交给 api Worker 的 `Internal.signIn`（service binding，外网访问不到）按同一套规则验签、核对 `nonce`，开一个 `kind='web'` 的会话；会话 cookie 是 `__Host-quiet_session`。web Worker 直接读共享的 D1 认会话，账号相关的操作都经 `Internal`、只用会话里的 user id。页面没有脚本（CSP 不允许），改动都是表单 POST。`/auth/desktop-done`（和 `/signed-in`）是桌面登录完成后可以打开的页面，`?error=` 显示失败原因（只认几个固定的代码）。staging 另有 `POST /auth/test`，用 api 的 `test:` 登录做自动检查。没配 Google 的 Web 客户端时登录页直接说明，按钮不可用。
+
 ### 4.4 要用户在 Google Cloud Console 里建的东西
 
 **已建好（2026-12-02）**：Google Cloud 项目 `quiet-516421`（控制台 https://console.cloud.google.com/auth/clients?project=quiet-516421 ），不要再新建项目或客户端。
@@ -226,6 +230,7 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
      - JavaScript 来源：`https://app.quiet.md`、`https://staging.app.quiet.md`；
      - 重定向 URI：`https://app.quiet.md/auth/google/callback`、`https://staging.app.quiet.md/auth/google/callback`、`http://localhost:8787/auth/google/callback`。
 4. 把两个客户端 id 和 Web 客户端的 secret 交给同步线。secret 存进 Worker 的 secret，不进仓库。桌面客户端的 secret 按 Google 的规定不算机密，可以编进应用。
+   落地：api 的 `GOOGLE_CLIENT_IDS` 写两个 id（逗号分隔）；web 的 `GOOGLE_WEB_CLIENT_ID` 写 Web 客户端 id；`npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env staging`（prod 同理），然后重新部署。
 
 ---
 
@@ -253,7 +258,7 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
   - 30 天到 1 年，每小时留一个；
   - 1 年以上，每天留一个。
 
-  稀疏化由每日的 Queue 任务做：被稀疏掉的提交从日志里移除，它们独有的对象交给 GC。以后不同 plan 可以有不同的保留期。
+  稀疏化在每日 GC 的第一步做（Account DO 的闹钟逐个调 `Library.thin`）：被稀疏掉的提交从日志里移除，`file_versions` 里对应的行一并删除，它们独有的对象交给 GC。按服务端写入时间（`log.at`）分桶，head 永远保留。以后不同 plan 可以有不同的保留期。
 - **恢复**：
   - 恢复单个文件：客户端把旧 blob 写回去，当作一次普通修改（可撤销）；
   - 恢复整个库：`/restore` 写一个以旧 tree 为内容的新提交，不改写历史。
@@ -278,16 +283,24 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 ### 5.4 垃圾回收
 
 - 对象按账号做标记-清除：从各库的保留提交出发，标出所有可达对象，没被标到、而且写入超过 7 天的对象删除。7 天宽限避免误删还在上传途中的对象。
-- 每天按账号分批由 Queue 执行，避免长时间占用 CPU。
+- **实现（2026-12-02，按免费 Workers 计划做，不用 Queues）**：后台任务都跑在 Account DO 的闹钟里，一次闹钟只做一小步（几十个子请求、几 MB 数据、一千来行），做完立刻排下一步。免费计划每次调用 50 个子请求、10 ms CPU，DO 闹钟每次都是新的一次调用，所以总量不受限、单步不超限。代码在 `cloud/api/src/jobs.ts`。
+  - 每个 Account DO 自己排每日 GC（第一次写入时排上，跑完排 24 小时后）；期间没有写入时只做轻量的一步，每 7 天做一次完整的。
+  - 步骤：读出账号的全部库（含 30 天内删除的，它们还能恢复）→ 逐库稀疏化并取回保留的提交 → 先从各 head 标记（`cur=1`），再从其余保留提交标记（`cur=0`）→ 删除没标到且 `created` 早于开始时间减 7 天的对象（R2 一次删 1000 个键，期间 `blockConcurrencyWhile`，上传不会和删除交错）。
+  - 用量拆分：`history` = 只被历史提交引用的对象大小，记在 DO 里；`/v1/me` 返回 `current = 已用 − history`。
+  - 防竞态：`/objects/missing`、`reserve`、`putSmall`、`accept` 和 head 校验每次告诉客户端「已有」时都把对象的 `created` 刷成现在（一天最多刷一次），宽限重新起算；所以 GC 进行中被新提交引用的旧对象不会被删。
+  - 每小时的 Cron 只做派发和兜底：把删除满 30 天的库交给账号 DO 永久删除，重新推一下没删完的账号，删掉过期的导出，给两天没跑 GC 的账号补排（`users.gc_at`）。每次 Cron 的子请求数有上限，剩下的下个小时继续。
 
 ### 5.5 删除账号和导出
 
 - **删除**：
-  1. 立即作废全部会话，账号标记删除；
-  2. 后台 Queue 依次删除各库的 DO 存储、R2 对象（按 `user_id` 前缀分批 list 再 delete）、D1 行；
-  3. 24 小时内删完，完成后写审计记录（只记删除完成，不留内容）；
+  1. 立即作废全部会话，账号标记删除（`DELETE /v1/me` 要带 `{confirm: <账号邮箱>}`；网页上要输入邮箱，且 10 分钟内登录过）；
+  2. 账号 DO 的闹钟依次删除各库的 DO 存储和 `file_versions`、库的行，R2 对象（`u/<user>/` 和 `exports/<user>/` 两个前缀，分批 list 再 delete），会话、身份、审计、导出和用户的行，最后 `deleteAll` 自己的存储；Cron 每小时把没删完的账号再推一次；
+  3. 24 小时内删完（实测几秒），完成后写一条审计记录 `account_deleted`（只有账号 id 和时间）；删完以后同一个 Google 账号再登录就是新账号；
   4. 备份里的数据在备份保留期（35 天）后自然过期，隐私政策里写明。
-- **导出**：Queue 任务把每个库的最新 tree 流式打成 zip 写进 R2 的 `exports/`，可选带全部历史版本（每个版本按路径和时间命名）；账号页给一个一次性的下载链接，24 小时后删除。
+- **库的删除**：`DELETE /v1/libraries/:id` 软删除；`GET /v1/libraries?deleted=1` 列出 30 天内删除的（带 `deleted`、`purge_at`），`POST /v1/libraries/:id/undelete` 恢复；满 30 天由 Cron 交给账号 DO 永久删除（Library DO 存储、`file_versions`、库的行），对象随后由 GC 回收。
+- **导出**：`POST /v1/me/export {history?}` 开始（每账号同时一个，每天最多 5 个），`GET /v1/me/export` 列出最近的，`GET /v1/me/export/:id` 看状态；准备好以后每次读状态都给一个新的一次性链接 `GET /v1/exports/:id/:token`（不要会话，链接就是钥匙；旧链接失效），下载一次后删除，24 小时没下载由 Cron 删除。
+  - zip 不压缩（笔记小，附件本来就压缩过，CPU 也省），每个文件带数据描述符，偏移超过 4 GiB 用 ZIP64；路径是 `<库名>/<路径>`，同名的库加 `(2)`；带历史时另有 `<库名> (history)/<路径> (<UTC 时间>)<扩展名>`，每个保留提交里变过的文件一份。
+  - 分步：先列出要导出的文件（`ex_files`），再按 R2 分片上传写 zip：每片固定 5 MiB（R2 要求除最后一片外大小相同），每步最多读 20 个对象或 5 MiB，不满一片的字节存在 DO 里（`ex_carry`）等下一步。CRC 用 workerd 自带的 `node:zlib` 的 `crc32`。实测 12 MB 的导出 14 秒。
 
 ---
 
@@ -462,7 +475,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 ```text
 cloud/                     服务端（新顶层目录，TypeScript，wrangler）
-  api/                     Worker「api」：路由、鉴权中间件、DO（Library、Account）、Queues、Cron
+  api/                     Worker「api」：路由、鉴权中间件、DO（Library、Account，后台任务跑在 Account 的闹钟里）、Cron、给 web 的 Internal 入口
   web/                     Worker「web」：页面（登录、账号、隐私、条款、状态）、Google 回调、网页客户端的静态资源
   shared/                  对象格式、错误码、限制常量（和 Rust 侧保持一致，有对照测试）
   migrations/              D1 迁移
@@ -538,7 +551,7 @@ L1–L7 在批准后同时开工，L8 在公测前后开始。
 | R2 读（B 类） | $0.36/百万，前 1000 万免费 | 含在内 | 含在内 | ≈$18 |
 | Durable Objects（请求、休眠的 WebSocket、存储） | 按量 | ≈$0 | ≈$2 | ≈$20 |
 | D1 | 付费计划额度内 | $0 | $0 | ≈$5 |
-| Queues、Analytics Engine、Logpush | 按量 | ≈$0 | ≈$1 | ≈$10 |
+| Analytics Engine、Logpush（后台任务用 DO 闹钟，不用 Queues） | 按量 | ≈$0 | ≈$1 | ≈$10 |
 | 出口流量 | 不收费 | $0 | $0 | $0 |
 | **合计（约）** | | **≈$5/月** | **≈$35/月** | **≈$390/月** |
 

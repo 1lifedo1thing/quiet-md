@@ -3,11 +3,16 @@
 // commits and chunk lists live here, in the object's SQLite, so checking a
 // commit before its head moves and comparing two trees read no network.
 // Usage and the space limit are counted here too, in one place.
+//
+// The account's long work runs here as well, in alarm steps small enough
+// for the free Workers plan (jobs.ts): garbage collection and history
+// thinning, exports, removing libraries for good and deleting the account.
 
 import { DurableObject } from "cloudflare:workers";
 import { P } from "../../shared/api";
-import { BadObject, decodeCommit, decodeTree, diff, introduced, type Item, type Kind } from "../../shared/objects";
+import { BadObject, OBJECT_VERSION, decodeCommit, decodeTree, diff, encodeCommit, introduced, objectSha, type Item, type Kind } from "../../shared/objects";
 import type { Env } from "./env";
+import { JOBS, jobTables, type JobName, type Step } from "./jobs";
 
 export interface Small { sha: string; kind: Kind; bytes: ArrayBuffer }
 
@@ -15,11 +20,19 @@ export interface Small { sha: string; kind: Kind; bytes: ArrayBuffer }
 export interface PathChange { path: string; sha: string | null; size: number }
 
 export type Verified =
-  | { ok: true; time: number; device_name: string; message: string; parent: string | null; changes: PathChange[] }
+  | { ok: true; time: number; device_name: string; message: string; parent: string | null; changes: PathChange[]; bytes: number; files: number }
   | { ok: false; code: "missing_objects" | "bad_object" | "upgrade_required"; message: string; missing?: string[] };
+
+export const DAY = 86_400_000;
+/** Objects younger than this are never collected: they may be on their way into a commit. */
+export const GRACE = 7 * DAY;
 
 export class Account extends DurableObject<Env> {
   sql: SqlStorage;
+  /** Set once the account's storage was wiped (deletion): nothing more happens here. */
+  gone = false;
+  private running = false;
+  private gcKnown = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -29,37 +42,63 @@ export class Account extends DurableObject<Env> {
         sha TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER NOT NULL,
         state INTEGER NOT NULL,          -- 0 being uploaded, 1 stored
         bytes BLOB,                      -- trees, commits and chunk lists
-        created INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);`);
+        created INTEGER NOT NULL);       -- written, or last confirmed present to a client
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
+      CREATE TABLE IF NOT EXISTS jobs (name TEXT PRIMARY KEY, due INTEGER NOT NULL, state TEXT NOT NULL);`);
+    const cols = new Set(this.sql.exec("PRAGMA table_info(objects)").toArray().map((r) => r.name as string));
+    // epoch: the last garbage collection that reached it; cur: reached from a head (1) or only from history (0).
+    if (!cols.has("epoch")) this.sql.exec("ALTER TABLE objects ADD COLUMN epoch INTEGER; ALTER TABLE objects ADD COLUMN cur INTEGER;");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS objects_created ON objects(created)");
+    jobTables(this.sql);
   }
 
-  private get(k: string): any { return this.sql.exec("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v ?? null; }
-  private set(k: string, v: unknown) { this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", k, v); }
+  /** The bindings, for the jobs. */
+  get x(): Env { return this.env; }
+  /** Runs `f` with no other call on this object interleaving. */
+  exclusive<T>(f: () => Promise<T>): Promise<T> { return this.ctx.blockConcurrencyWhile(f); }
+
+  get(k: string): any { return this.sql.exec("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v ?? null; }
+  set(k: string, v: unknown) { this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", k, v); }
 
   quota(): number { return this.get("quota") ?? P.quota_bytes; }
   setQuota(bytes: number) { this.set("quota", bytes); }
 
   used(): number { return this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n as number; }
 
+  /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
-    // Telling current files from history needs the reachability walk GC does; until then all of it is current.
-    return { current: this.used(), history: 0, quota: this.quota() };
+    const used = this.used(), history = Math.min(used, this.get("history") ?? 0);
+    return { current: used - history, history, quota: this.quota() };
+  }
+
+  /**
+   * Objects a client was just told are stored, or reused: their grace starts
+   * again, so a collection running meanwhile can't remove what a commit is
+   * about to point at.
+   */
+  private touch(shas: string[]) {
+    const t = Date.now();
+    for (let i = 0; i < shas.length; i += 90) {
+      const part = shas.slice(i, i + 90);
+      this.sql.exec(`UPDATE objects SET created = ? WHERE created < ? AND sha IN (${part.map(() => "?").join(",")})`, t, t - DAY, ...part);
+    }
   }
 
   /** Which of `shas` aren't stored. */
   missing(shas: string[]): string[] {
     const have = new Set<string>();
-    for (let i = 0; i < shas.length; i += 100) {
-      const part = shas.slice(i, i + 100);
+    for (let i = 0; i < shas.length; i += 90) {
+      const part = shas.slice(i, i + 90);
       for (const r of this.sql.exec(`SELECT sha FROM objects WHERE state = 1 AND sha IN (${part.map(() => "?").join(",")})`, ...part)) have.add(r.sha as string);
     }
+    this.touch([...have]);
     return shas.filter((s) => !have.has(s));
   }
 
   /** Room for a blob about to go to R2; false when the space is full. Stored already: true. */
   reserve(sha: string, size: number): boolean {
     const row = this.sql.exec("SELECT state FROM objects WHERE sha = ?", sha).toArray()[0];
-    if (row) return true;
+    if (row) { this.touch([sha]); return true; }
     if (this.used() + size > this.quota()) return false;
     this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
     return true;
@@ -70,7 +109,7 @@ export class Account extends DurableObject<Env> {
 
   /** A tree, commit or chunk list, already checked against its id. False when the space is full. */
   putSmall(sha: string, kind: Kind, bytes: ArrayBuffer): boolean {
-    if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) return true;
+    if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) { this.touch([sha]); return true; }
     if (this.used() + bytes.byteLength > this.quota()) return false;
     this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
     return true;
@@ -83,8 +122,8 @@ export class Account extends DurableObject<Env> {
    */
   accept(objs: { sha: string; kind: Kind; size: number; bytes?: ArrayBuffer }[]): { ok: boolean; put: string[] } {
     const have = new Map<string, number>();
-    for (let i = 0; i < objs.length; i += 100) {
-      const part = objs.slice(i, i + 100).map((o) => o.sha);
+    for (let i = 0; i < objs.length; i += 90) {
+      const part = objs.slice(i, i + 90).map((o) => o.sha);
       for (const r of this.sql.exec(`SELECT sha, state FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part)) have.set(r.sha as string, r.state as number);
     }
     const fresh = objs.filter((o) => !have.has(o.sha));
@@ -95,6 +134,7 @@ export class Account extends DurableObject<Env> {
       if (o.kind === "blob") this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
       else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes!, t);
     }
+    this.touch([...have.keys()]);
     // Blobs reserved before but never confirmed (an upload cut short) are put again.
     return { ok: true, put: objs.filter((o) => o.kind === "blob" && have.get(o.sha) !== 1).map((o) => o.sha) };
   }
@@ -104,8 +144,8 @@ export class Account extends DurableObject<Env> {
   /** Small objects by id (those it has). */
   getSmall(shas: string[]): Small[] {
     const out: Small[] = [];
-    for (let i = 0; i < shas.length; i += 100) {
-      const part = shas.slice(i, i + 100);
+    for (let i = 0; i < shas.length; i += 90) {
+      const part = shas.slice(i, i + 90);
       for (const r of this.sql.exec(`SELECT sha, kind, bytes FROM objects WHERE state = 1 AND bytes IS NOT NULL AND sha IN (${part.map(() => "?").join(",")})`, ...part))
         out.push({ sha: r.sha as string, kind: r.kind as Kind, bytes: r.bytes as ArrayBuffer });
     }
@@ -115,29 +155,34 @@ export class Account extends DurableObject<Env> {
   /** How each id is stored: `small`, `blob`, or absent. */
   kinds(shas: string[]): Record<string, Kind> {
     const out: Record<string, Kind> = {};
-    for (let i = 0; i < shas.length; i += 100) {
-      const part = shas.slice(i, i + 100);
+    for (let i = 0; i < shas.length; i += 90) {
+      const part = shas.slice(i, i + 90);
       for (const r of this.sql.exec(`SELECT sha, kind FROM objects WHERE state = 1 AND sha IN (${part.map(() => "?").join(",")})`, ...part)) out[r.sha as string] = r.kind as Kind;
     }
     return out;
   }
 
-  private small(sha: string, kind: Kind): Uint8Array | null {
+  small(sha: string, kind: Kind): Uint8Array | null {
     const r = this.sql.exec("SELECT bytes FROM objects WHERE sha = ? AND kind = ? AND state = 1", sha, kind).toArray()[0];
     return r ? new Uint8Array(r.bytes as ArrayBuffer) : null;
+  }
+
+  /** A stored tree's items; throws when it isn't here. */
+  tree(sha: string): Item[] {
+    const b = this.small(sha, "tree");
+    if (!b) throw new Missing(sha);
+    return decodeTree(b);
   }
 
   /**
    * Whether a head may move from commit `expect` to commit `sha`: the commit
    * is here, its parent is `expect`, its format is one we read, and every
-   * object it adds over its parent is stored. With the paths it changed.
+   * object it adds over its parent is stored. With the paths it changed and
+   * how the tree's size and file count changed.
    */
-  async verify(sha: string, expect: string | null): Promise<Verified> {
-    const fetchTree = async (t: string): Promise<Item[]> => {
-      const b = this.small(t, "tree");
-      if (!b) throw new Missing(t);
-      return decodeTree(b);
-    };
+  async verify(sha: string, expect: string | null, user?: string): Promise<Verified> {
+    if (user) this.remember(user);
+    const fetchTree = async (t: string): Promise<Item[]> => this.tree(t);
     try {
       const cb = this.small(sha, "commit");
       if (!cb) return { ok: false, code: "missing_objects", message: "the commit isn't stored", missing: [sha] };
@@ -154,7 +199,35 @@ export class Account extends DurableObject<Env> {
       if (missing.length) return { ok: false, code: "missing_objects", message: `${missing.length} objects aren't stored`, missing: missing.slice(0, 100) };
       const d = await diff(oldTree, c.tree, fetchTree);
       const changes = d.map(([path, , after]) => ({ path, sha: after?.sha ?? null, size: after?.size ?? 0 }));
-      return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes };
+      let bytes = 0, files = 0;
+      for (const [, before, after] of d) { bytes += (after?.size ?? 0) - (before?.size ?? 0); files += (after ? 1 : 0) - (before ? 1 : 0); }
+      this.set("dirty", 1);
+      return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes, bytes, files };
+    } catch (e) {
+      if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
+      throw e;
+    }
+  }
+
+  /**
+   * The commit a restore writes: `target`'s tree on top of `parent`. `sha`
+   * null when the head already has that tree. A few hundred bytes, stored
+   * even on a full account so a restore always works.
+   */
+  async restoreCommit(target: string, parent: string | null, device: string, deviceName: string): Promise<{ ok: true; sha: string | null } | { ok: false; code: "not_found" | "bad_object"; message: string }> {
+    const tb = this.small(target, "commit");
+    if (!tb) return { ok: false, code: "not_found", message: "that version isn't stored" };
+    try {
+      const t = decodeCommit(tb);
+      if (parent) {
+        const pb = this.small(parent, "commit");
+        if (pb && decodeCommit(pb).tree === t.tree) return { ok: true, sha: null };
+      }
+      const bytes = encodeCommit({ v: OBJECT_VERSION, tree: t.tree, parent, device, device_name: deviceName, time: Date.now(), message: `Restored the version of ${new Date(t.time).toISOString()}`, enc: t.enc, format: t.format, app: "quiet-cloud" });
+      const sha = await objectSha("commit", bytes);
+      this.sql.exec("INSERT OR IGNORE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, 'commit', ?, 1, ?, ?)", sha, bytes.length, bytes, Date.now());
+      this.touch([t.tree]);
+      return { ok: true, sha };
     } catch (e) {
       if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
       throw e;
@@ -174,6 +247,113 @@ export class Account extends DurableObject<Env> {
     this.set(`bucket:${name}`, `${tokens - cost}:${t}`);
     return true;
   }
+
+  // ---- Jobs: one alarm, several kinds of work, one step per alarm. ----
+
+  /** The account's user id (a Durable Object doesn't know its own name), and its daily collection booked. */
+  remember(user: string) {
+    if (this.gone) return;
+    if (this.get("user") === null) this.set("user", user);
+    if (!this.gcKnown) {
+      this.gcKnown = true;
+      if (!this.job("gc")) { this.putJob("gc", Date.now() + DAY, { phase: "start" }); void this.schedule(); }
+    }
+  }
+
+  job(name: JobName): { due: number; state: any } | null {
+    const r = this.sql.exec("SELECT due, state FROM jobs WHERE name = ?", name).toArray()[0];
+    return r ? { due: r.due as number, state: JSON.parse(r.state as string) } : null;
+  }
+  putJob(name: JobName, due: number, state: unknown) { this.sql.exec("INSERT OR REPLACE INTO jobs (name, due, state) VALUES (?, ?, ?)", name, due, JSON.stringify(state)); }
+  dropJob(name: JobName) { this.sql.exec("DELETE FROM jobs WHERE name = ?", name); }
+  jobs(): { name: string; due: number; state: any }[] { return this.gone ? [] : this.sql.exec("SELECT name, due, state FROM jobs").toArray().map((r) => ({ name: r.name as string, due: r.due as number, state: JSON.parse(r.state as string) })); }
+
+  async schedule() {
+    if (this.gone) return;
+    const r = this.sql.exec("SELECT MIN(due) AS due FROM jobs").one().due as number | null;
+    if (r === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.max(r, Date.now()));
+  }
+
+  /** Garbage collection soon (after a library was removed for good) or at the next daily run. */
+  async scheduleGc(user: string, delayMs = 0, dirty = false) {
+    if (this.gone) return;
+    this.remember(user);
+    if (dirty) this.set("dirty", 1);
+    const j = this.job("gc");
+    const due = Date.now() + delayMs;
+    if (!j) this.putJob("gc", due, { phase: "start" });
+    else if (j.state.phase === "start" && j.due > due) this.putJob("gc", due, j.state);
+    await this.schedule();
+  }
+
+  /** Deleting the account (§5.5): everything else stops; idempotent. */
+  async startPurge(user: string) {
+    if (this.gone) return;
+    this.remember(user);
+    if (!this.job("purge")) this.putJob("purge", Date.now(), { phase: "start" });
+    await this.schedule();
+  }
+
+  /** An export (§5.5) into `exports/<user>/<id>.zip`; false while one is running or the account is being deleted. */
+  async startExport(user: string, id: string, history: boolean): Promise<boolean> {
+    if (this.gone) return false;
+    this.remember(user);
+    if (this.job("purge") || this.job("export")) return false;
+    this.putJob("export", Date.now(), { phase: "start", id, history, key: `exports/${user}/${id}.zip` });
+    await this.schedule();
+    return true;
+  }
+
+  /** Libraries deleted more than 30 days ago, to remove for good. */
+  async dropLibraries(user: string, ids: string[]) {
+    if (this.gone) return;
+    this.remember(user);
+    if (this.job("purge")) return;
+    const j = this.job("drop");
+    const libs = [...new Set([...(j?.state.libs ?? []), ...ids])];
+    this.putJob("drop", Date.now(), { libs });
+    await this.schedule();
+  }
+
+  async alarm() {
+    if (this.gone) return;
+    if (this.running) { await this.ctx.storage.setAlarm(Date.now() + 1000); return; }
+    const user = this.get("user") as string | null;
+    if (!user) return;
+    this.running = true;
+    try {
+      const t = Date.now();
+      const due = new Map(this.sql.exec("SELECT name, due, state FROM jobs WHERE due <= ?", t).toArray().map((r) => [r.name as JobName, JSON.parse(r.state as string)]));
+      const name = (Object.keys(JOBS) as JobName[]).find((n) => due.has(n));
+      if (name) {
+        const state = due.get(name);
+        let next: Step;
+        try { next = await JOBS[name](this, user, state); }
+        catch (e) {
+          console.error(`job ${name}`, e);
+          if (this.gone) return;
+          const errors = (state.errors ?? 0) + 1;
+          next = errors >= 8 && name === "export" ? await JOBS.export(this, user, { ...state, phase: "fail" }) : { state: { ...state, errors }, due: t + Math.min(3_600_000, 15_000 * 2 ** errors) };
+        }
+        if (this.gone) return;
+        if (next === "gone") { await this.wipe(); return; }
+        if (next === null) this.dropJob(name);
+        else this.putJob(name, next.due ?? Date.now(), next.state);
+      }
+    } finally { this.running = false; }
+    await this.schedule();
+  }
+
+  /** The last step of deleting the account: this object's own storage. */
+  private async wipe() {
+    this.gone = true;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** For tests: rows in a table of this object. */
+  count(table: string): number { return this.gone ? 0 : this.sql.exec(`SELECT COUNT(*) AS n FROM ${table.replace(/\W/g, "")}`).one().n as number; }
 }
 
-class Missing extends Error { constructor(public sha: string) { super(sha); } }
+export class Missing extends Error { constructor(public sha: string) { super(sha); } }
