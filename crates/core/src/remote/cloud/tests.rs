@@ -488,6 +488,8 @@ fn status_and_records_round_trip() {
             FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
         ],
         elsewhere: vec![],
+        deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 }, deleted: 5, purge_at: 6 }],
+        export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
     };
     let j = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
