@@ -259,7 +259,7 @@ fn list_folders(opened: &[Opened]) {
 /// What the next visit draws before the editor has downloaded (web/boot.js) and shows until
 /// the worker says who is signed in: the sidebar's folders, the account's name.
 fn save_shell(folders: Vec<String>, user: Option<&User>) {
-    let shell = serde_json::json!({ "folders": folders, "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email })) });
+    let shell = serde_json::json!({ "folders": folders, "signin": crate::settings::tr("登录", "Sign in"), "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email, "picture": u.picture })) });
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) { let _ = s.set_item("quiet.shell", &shell.to_string()); }
 }
 
@@ -267,7 +267,7 @@ fn cached_user() -> Option<User> {
     let s = web_sys::window()?.local_storage().ok()??.get_item("quiet.shell").ok()??;
     let v: serde_json::Value = serde_json::from_str(&s).ok()?;
     let u = v.get("user")?;
-    Some(User { id: String::new(), email: u.get("email")?.as_str()?.into(), name: u.get("name")?.as_str().unwrap_or_default().into(), picture: None, plan: String::new() })
+    Some(User { id: String::new(), email: u.get("email")?.as_str()?.into(), name: u.get("name")?.as_str().unwrap_or_default().into(), picture: u.get("picture").and_then(|p| p.as_str()).map(Into::into), plan: String::new() })
 }
 
 pub fn init(cx: &mut App) {
@@ -364,7 +364,7 @@ fn rebuild(cx: &mut App) {
     let data = fdl_core::store::local_data_dir();
     let status = PAGE.with(|p| {
         let p = p.borrow();
-        let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: None }, None => AccountState::SignedOut };
+        let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
         let folders = tops.iter().map(|(key, name, _, _)| {
             let open = p.opened.iter().any(|o| &o.id == key);
             let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };

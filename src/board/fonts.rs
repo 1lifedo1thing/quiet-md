@@ -111,6 +111,10 @@ fn xiaolai_added() -> bool {
 pub fn family_name(family: u32) -> &'static str {
     // The web build reaches no system fonts: Inter, which it carries, stands in.
     let arial = if cfg!(target_os = "linux") { "Liberation Sans" } else if cfg!(target_family = "wasm") { "Inter" } else { "Arial" };
+    // The web build fetches the board fonts after the first frame (build.rs `LATE`): a board drawn
+    // before (a folder card's picture) is drawn in Inter, as GPUI panics on a family it lacks, and
+    // again in its own once `load` has added them.
+    if cfg!(target_family = "wasm") && TEXT_SYSTEM.with(|t| t.borrow().is_none()) { return arial }
     match family {
         ff::HELVETICA => if cfg!(target_os = "macos") { "Helvetica" } else { arial },
         ff::LIBERATION_SANS => arial,

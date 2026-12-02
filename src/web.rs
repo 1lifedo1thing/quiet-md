@@ -128,8 +128,9 @@ fn skeleton_off() {
 
 pub fn main() {
     gpui_platform::web_init();
-    status("Loading…");
+    // The web client's page has its skeleton (web/boot.js) and says nothing over it.
     if crate::cloud::web_client() { return cloud_main() }
+    status("Loading…");
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
@@ -178,9 +179,12 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
     // Single-threaded: no cross-origin isolation needed on the site. CJK
     // text borrows the browser's fonts through canvas.
     let platform = gpui_web::WebPlatform::new_with_system_font(false, gpui_web::WebBackendPreference::Auto, gpui_web::CanvasFontFallback::EmojiAndCjk, theme::SYSTEM_FONT);
+    // pictures from elsewhere (the account's avatar) go through the browser's fetch
+    let http = std::sync::Arc::new(platform.fetch_http_client());
     let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("fonts: {e}") }
+        cx.set_http_client(http);
         init_app(cx);
         start(true, false, fdl_core::top_folders::TopFolders::load, local_files::Incoming::default(), cx);
         cx.spawn(async |cx| loop {

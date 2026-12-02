@@ -433,7 +433,8 @@ pub struct Workspace {
     /// key), which shows open by that key rather than by matching where it now sits.
     pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
     /// The web client's account menu (the sidebar's footer row), where it was opened.
-    pub account_menu: Option<Point<Pixels>>,
+    /// The web account row's menu, open: the row's bounds when it was pressed (`hang` places the menu).
+    pub account_menu: Option<Bounds<Pixels>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -2177,11 +2178,8 @@ impl Workspace {
             .title_bar()
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    // Without traffic lights it takes the place of the sidebar's 收起侧栏 (`sidebar_header`),
-                    // at the same size, so the icon stays put as the sidebar opens and closes.
-                    if theme::traffic_lights() { crate::design::Button::ghost("open-sidebar").no_drag() } else { crate::ui::header_icon("open-sidebar", "sidebar") }
+                    crate::ui::sidebar_opener("open-sidebar")
                         .ml(px(4.))
-                        .icon("sidebar")
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )

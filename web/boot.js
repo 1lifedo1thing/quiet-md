@@ -55,10 +55,17 @@ function skeleton() {
   const folders = (shell.folders || []).slice(0, 30);
   if (folders.length) for (const f of folders) side.append(el("div", "folder", String(f)));
   else for (const w of [62, 48, 70, 55, 40]) { const g = el("div", "row"); g.append(el("span")); g.lastChild.style.width = `${w}%`; side.append(g); }
-  const who = shell.user?.name || shell.user?.email;
+  // The account row as src/sidebar.rs draws it: the avatar, the name over the email; 登录 signed out.
+  const u = shell.user, who = u?.name || u?.email;
   const foot = el("div", "foot");
-  if (who) { foot.append(el("span", "avatar", who.trim().charAt(0).toUpperCase()), el("span", "name", who)); }
-  else foot.append(el("span", "bar"));
+  if (who) {
+    const av = el("span", "avatar", who.trim().charAt(0).toUpperCase());
+    if (typeof u.picture === "string" && u.picture.startsWith("https://")) { const i = el("img"); i.alt = ""; i.src = u.picture; i.onerror = () => i.remove(); av.append(i); }
+    const text = el("span", "who"); text.append(el("span", "name", who));
+    if (u.name && u.email && u.name !== u.email) text.append(el("span", "email", u.email));
+    foot.append(av, text);
+  } else if (shell.signin) foot.append(el("span", "person"), el("span", "name", String(shell.signin)));
+  else foot.append(el("span", "avatar blank"), el("span", "bar"));
   side.append(foot);
   const note = el("div", "note");
   const page = el("div", "page");
