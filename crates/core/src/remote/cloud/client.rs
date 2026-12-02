@@ -2,12 +2,17 @@
 //! [`engine::sync`](super::super::engine::sync) runs on it unchanged. All the
 //! work of trees and commits happens here; the service only stores objects
 //! and guards the head.
+//!
+//! An edit goes up in one request (`/commit`: the new objects and the head
+//! move together) and another device's edit comes down in one (`/changes`:
+//! the changed paths and their small contents). Services from before those
+//! two answer `no route`; then the separate requests are used, as before.
 
-use super::api::{self, Head, Missing, MoveHead, Shas};
+use super::api::{self, ChangedFile, Changes, ChangesFrom, ErrorBody, Head, Missing, MoveHead, Push, Shas};
 use super::object::{self, Chunks, Commit, Item, Kind, Node};
 use super::super::{Change, Entry, Error, Http, Request, Response, Result, Sha, Status, SyncRemote, blob_sha};
 use crate::vfs::PathExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -36,11 +41,21 @@ pub struct QuietCloud {
     chunked: Mutex<HashMap<Sha, Sha>>,
     /// A head just read by the caller, for the next [`SyncRemote::head`] instead of asking again.
     primed: Mutex<Option<Option<Sha>>>,
+    /// The last `/changes` answer: (from, to, the files).
+    pulled: Mutex<Option<(Option<Sha>, Option<Sha>, Vec<ChangedFile>)>>,
+    /// Contents that came with it, by blob id.
+    inline: Mutex<HashMap<Sha, Vec<u8>>>,
 }
+
+/// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
+static LEGACY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// What a one-request push came to when it didn't move the head.
+enum Pushed { Moved, Unsupported, Missing }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default() }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default() }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
@@ -51,6 +66,28 @@ impl QuietCloud {
     // ------------------------------------------------------------ requests
 
     fn send(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>) -> Result<Response> {
+        let r = self.raw(method, path, body, kind)?;
+        if (200..300).contains(&r.status) { Ok(r) } else { Err(self.failed(&r)) }
+    }
+
+    /// A failed response as an error; a `head_moved` that says where the head is primes it for the retry.
+    fn failed(&self, r: &Response) -> Error {
+        if r.status == 409 && let Ok(b) = serde_json::from_slice::<ErrorBody>(&r.body) && b.error.code == "head_moved" && let Some(h) = b.error.head {
+            self.prime_head(h.commit);
+        }
+        api::error_from(r.status, &r.body, now() / 1000)
+    }
+
+    /// The service doesn't know the route (older than `/commit` and `/changes`).
+    fn no_route(&self, r: &Response) -> bool {
+        let gone = r.status == 404 && serde_json::from_slice::<ErrorBody>(&r.body).is_ok_and(|b| b.error.code == "not_found" && b.error.message.starts_with("no route"));
+        if gone { LEGACY.lock().unwrap().get_or_insert_default().insert(self.session.base.clone()); }
+        gone
+    }
+
+    fn legacy(&self) -> bool { LEGACY.lock().unwrap().as_ref().is_some_and(|l| l.contains(&self.session.base)) }
+
+    fn raw(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>) -> Result<Response> {
         let s = &self.session;
         let mut headers = vec![
             ("Authorization".into(), format!("Bearer {}", s.token)),
@@ -65,8 +102,7 @@ impl QuietCloud {
             None if body.is_some() => headers.push(("Content-Type".into(), "application/json".into())),
             None => {}
         }
-        let r = self.http.send(Request { method: method.into(), url: format!("{}{path}", s.base), headers, body })?;
-        if (200..300).contains(&r.status) { Ok(r) } else { Err(api::error_from(r.status, &r.body, now() / 1000)) }
+        self.http.send(Request { method: method.into(), url: format!("{}{path}", s.base), headers, body })
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<&impl serde::Serialize>) -> Result<T> {
@@ -82,6 +118,38 @@ impl QuietCloud {
     /// Stale is harmless: moving the head checks it, and the sync tries again.
     pub fn prime_head(&self, head: Option<Sha>) { *self.primed.lock().unwrap() = Some(head) }
     pub fn head_seq(&self) -> Result<Head> { self.json("GET", &self.lib("/head"), None::<&()>) }
+
+    /// The head, asked together with what changed since `from` (the commit
+    /// last synced), so a sync that finds the head moved has the changes and
+    /// their small contents already: one request instead of several.
+    pub fn head_since(&self, from: Option<&str>) -> Result<Option<Sha>> {
+        if let Some(f) = from && let Some(c) = self.changes_from(Some(f), None)? { return Ok(c.head.commit) }
+        Ok(self.head_seq()?.commit)
+    }
+
+    /// `/changes` from `from` to `to` (None: the head); None when the service predates it.
+    fn changes_from(&self, from: Option<&str>, to: Option<&str>) -> Result<Option<Changes>> {
+        if self.legacy() { return Ok(None) }
+        let q = ChangesFrom { from: from.map(Into::into), to: to.map(Into::into), budget: None };
+        let r = self.raw("POST", &self.lib("/changes"), Some(serde_json::to_vec(&q).expect("a request encodes")), None)?;
+        if self.no_route(&r) { return Ok(None) }
+        if !(200..300).contains(&r.status) { return Err(self.failed(&r)) }
+        let (c, objs): (Changes, _) = api::decode_framed(&r.body)?;
+        // The new commit and its new trees (kept, for building on it), then contents.
+        for (sha, kind, bytes) in objs {
+            if object::object_sha(kind, &bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+            match kind {
+                Kind::Blob => { self.inline.lock().unwrap().insert(sha, bytes); }
+                _ => { self.keep_on_disk(&sha, &bytes); self.cache.lock().unwrap().insert(sha, Arc::new(bytes)); }
+            }
+        }
+        if let Some(list) = &c.changes {
+            let mut ch = self.chunked.lock().unwrap();
+            for f in list { if let (Some(s), Some(l)) = (&f.sha, &f.chunks) { ch.insert(s.clone(), l.clone()); } }
+            *self.pulled.lock().unwrap() = Some((from.map(Into::into), c.to.clone(), list.clone()));
+        }
+        Ok(Some(c))
+    }
 
     /// An object by id, checked against it.
     fn get(&self, sha: &str, kind: Kind) -> Result<Vec<u8>> {
@@ -141,6 +209,34 @@ impl QuietCloud {
         self.send("POST", "/v1/objects/upload", Some(api::encode_batch(objs)), Some(Kind::Blob)).map(|_| ())
     }
 
+    /// `objs` stored and the head moved to `commit`, in one request.
+    fn push(&self, expect: Option<&str>, commit: &str, objs: &[(&str, Kind, &[u8])]) -> Result<Pushed> {
+        if self.legacy() { return Ok(Pushed::Unsupported) }
+        let body = api::encode_framed(&Push { expect: expect.map(Into::into), commit: commit.into() }, objs);
+        let r = self.raw("POST", &self.lib("/commit"), Some(body), Some(Kind::Blob))?;
+        if (200..300).contains(&r.status) { return Ok(Pushed::Moved) }
+        if self.no_route(&r) { return Ok(Pushed::Unsupported) }
+        if r.status == 409 && serde_json::from_slice::<ErrorBody>(&r.body).is_ok_and(|b| b.error.code == "missing_objects") { return Ok(Pushed::Missing) }
+        Err(self.failed(&r))
+    }
+
+    /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`api::MAX_REQUEST_BYTES`], in order.
+    fn parts<'a>(objs: &[(&'a str, Kind, &'a [u8])]) -> Vec<Vec<(&'a str, Kind, &'a [u8])>> {
+        let mut out = vec![];
+        let mut part: Vec<(&str, Kind, &[u8])> = vec![];
+        let mut size = 0u64;
+        for &(sha, kind, bytes) in objs {
+            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > api::MAX_REQUEST_BYTES) {
+                out.push(std::mem::take(&mut part));
+                size = 0;
+            }
+            part.push((sha, kind, bytes));
+            size += bytes.len() as u64 + 64;
+        }
+        if !part.is_empty() { out.push(part) }
+        out
+    }
+
     /// Small blobs, many per request; what didn't come is fetched one by one.
     fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
         let mut got = HashMap::new();
@@ -169,6 +265,15 @@ impl SyncRemote for QuietCloud {
     }
 
     fn changed(&self, from: &str, to: &str) -> Result<Vec<Change>> {
+        let cached = self.pulled.lock().unwrap().take().filter(|(f, t, _)| f.as_deref() == Some(from) && t.as_deref() == Some(to)).map(|(_, _, l)| l);
+        let list = match cached { Some(l) => Some(l), None => self.changes_from(Some(from), Some(to))?.and_then(|c| c.changes) };
+        if let Some(list) = list {
+            return Ok(list.into_iter().map(|f| {
+                let status = match (&f.before, &f.sha) { (None, _) => Status::Added, (_, None) => Status::Removed, _ => Status::Modified };
+                Change { path: f.path, status, sha: f.sha, previous: None }
+            }).collect());
+        }
+        // The service left it to us (or predates `/changes`): compare the trees here.
         let (a, b) = (self.commit_obj(from)?, self.commit_obj(to)?);
         let mut d = vec![];
         object::diff(Some(&a.tree), Some(&b.tree), "", &|s| self.tree_items(s), &mut d)?;
@@ -183,6 +288,7 @@ impl SyncRemote for QuietCloud {
     }
 
     fn blob(&self, sha: &str) -> Result<Vec<u8>> {
+        if let Some(b) = self.inline.lock().unwrap().get(sha) { return Ok(b.clone()) }
         let list = self.chunked.lock().unwrap().get(sha).cloned();
         let Some(list) = list else { return self.get(sha, Kind::Blob) };
         let c = Chunks::decode(&self.meta(&list, Kind::Chunks)?)?;
@@ -236,26 +342,30 @@ impl SyncRemote for QuietCloud {
 
         let mut seen = std::collections::HashSet::new();
         objs.retain(|(s, _, _)| seen.insert(s.clone()));
-        let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
-        let missing: std::collections::HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
-        // Many objects per request, in the order made (blobs before the trees and commit that name them).
-        let mut part: Vec<(&str, Kind, &[u8])> = vec![];
-        let mut size = 0u64;
-        for (sha, kind, bytes) in objs.iter().filter(|(s, _, _)| missing.contains(s)) {
-            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > api::MAX_REQUEST_BYTES) {
-                self.upload(&part)?;
-                part.clear();
-                size = 0;
+        let all: Vec<(&str, Kind, &[u8])> = objs.iter().map(|(s, k, b)| (s.as_str(), *k, &**b)).collect();
+        let expect = parent;
+        let size: u64 = all.iter().map(|(_, _, b)| b.len() as u64 + 64).sum();
+        // A small push (an edit): everything new in one request, without asking what the service has.
+        let mut done = all.len() <= api::MAX_UPLOAD_OBJECTS && size + 1024 <= api::MAX_REQUEST_BYTES && matches!(self.push(expect, &commit, &all)?, Pushed::Moved);
+        if !done {
+            // A big one: only what's missing, many objects per request (blobs before the trees and commit
+            // that name them); the last request moves the head too.
+            let ids: Vec<Sha> = all.iter().map(|(s, _, _)| s.to_string()).collect();
+            let missing: HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
+            let need: Vec<(&str, Kind, &[u8])> = all.iter().copied().filter(|(s, _, _)| missing.contains(*s)).collect();
+            let mut parts = Self::parts(&need);
+            let last = parts.pop().unwrap_or_default();
+            for p in &parts { self.upload(p)? }
+            done = matches!(self.push(expect, &commit, &last)?, Pushed::Moved);
+            if !done {
+                if !last.is_empty() { self.upload(&last)? }
+                let _: Head = self.json("POST", &self.lib("/head"), Some(&MoveHead { expect: expect.map(Into::into), commit: commit.clone() }))?;
             }
-            part.push((sha, *kind, bytes));
-            size += bytes.len() as u64 + 64;
         }
-        if !part.is_empty() { self.upload(&part)? }
         // What this device just wrote it needn't fetch back next time (each sync has its own client).
         for (sha, kind, bytes) in objs {
             if kind != Kind::Blob { self.keep_on_disk(&sha, &bytes); self.cache.lock().unwrap().insert(sha, Arc::new(bytes.into_owned())); }
         }
-        let _: Head = self.json("POST", &self.lib("/head"), Some(&MoveHead { expect: parent.map(Into::into), commit: commit.clone() }))?;
         Ok(commit)
     }
 }

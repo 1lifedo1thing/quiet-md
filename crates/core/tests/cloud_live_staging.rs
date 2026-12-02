@@ -84,7 +84,8 @@ fn latency_of_an_edit_reaching_another_device() {
     for round in 1..=4 {
         std::fs::write(ra.join("n3.md"), format!("# 3\n\nv{round}\n")).unwrap();
         let t0 = Instant::now();
-        let (_, out) = local::sync_folder(&run_a, &la, &|| false, &|_, _, _| {}).unwrap();
+        // As the app syncs after an edit here (the head taken to be where it was).
+        let (_, out) = local::sync_edit(&run_a, &la, &|| false, &|_, _, _| {}).unwrap();
         let pushed = out.commit.unwrap();
         let t1 = Instant::now();
         loop {

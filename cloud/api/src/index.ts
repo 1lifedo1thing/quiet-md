@@ -6,9 +6,8 @@
 // accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { P, encodeBatch, type DeleteAccount, type MoveHead, type NewExport, type NewLibrary, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
+import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
-import { decodeBatch } from "../../shared/api";
 import { authenticate, signIn, signOut, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
@@ -111,7 +110,10 @@ function checkShas(shas: unknown): string[] {
   return shas as string[];
 }
 
+type AccountStub = DurableObjectStub<import("./account").Account>;
+
 async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who, id: string, rest: string[], url: URL): Promise<Response> {
+  const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first<any>();
   if (!row) fail("not_found", "no such library");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
@@ -130,6 +132,21 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     const b = await body<MoveHead>(req);
     if (!isSha(b.commit) || !(b.expect === null || isSha(b.expect))) fail("bad_request", "expect and commit");
     return moved(env, ctx, id, await lib.move(who.user, b.expect, b.commit, who.device));
+  }
+  // A push in one request: the objects, then the head moved as above.
+  if (m === "POST" && r === "commit") {
+    const bytes = await requestBytes(req, "a push is at most 32 MB");
+    let push: Push, objs: [string, Kind, Uint8Array][];
+    try { [push, objs] = decodeFramed<Push>(bytes); } catch { return fail("bad_request", "bad framing"); }
+    if (!push || !isSha(push.commit) || !(push.expect === null || isSha(push.expect))) fail("bad_request", "expect and commit");
+    await store(env, who, account, objs, bytes.length);
+    return moved(env, ctx, id, await lib.move(who.user, push.expect, push.commit, who.device));
+  }
+  if (m === "POST" && r === "changes") {
+    const b = await body<ChangesFrom>(req);
+    if (!b || !(b.from === null || isSha(b.from)) || !(b.to === undefined || b.to === null || isSha(b.to))) fail("bad_request", "from and to");
+    const budget = Number.isSafeInteger(b.budget) ? Math.min(Math.max(0, b.budget!), P.max_inline_bytes) : P.max_inline_bytes;
+    return changes(env, who, account, await lib.head(), b.from, b.to === undefined ? undefined : b.to, budget);
   }
   if (m === "POST" && r === "restore") {
     const b = await body<Restore>(req);
@@ -161,7 +178,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
 
 /** The answer to a head move (or a restore): the head, with the indexes catching up after answering. */
 function moved(env: Env, ctx: ExecutionContext, id: string, res: Moved): Response {
-  if (!res.ok) fail(res.code, res.message, { ...(res.missing ? { missing: res.missing } : {}), ...(res.retry_after ? { retry_after: res.retry_after } : {}) });
+  if (!res.ok) fail(res.code, res.message, { ...(res.missing ? { missing: res.missing } : {}), ...(res.retry_after ? { retry_after: res.retry_after } : {}), ...(res.code === "head_moved" && res.head ? { head: res.head } : {}) });
   const ok = res as Extract<Moved, { ok: true }>;
   ctx.waitUntil(index(env, id, ok));
   return json(ok.head);
@@ -176,7 +193,7 @@ async function index(env: Env, lib: string, m: Extract<Moved, { ok: true }>) {
   for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
 }
 
-async function putObject(req: Request, env: Env, who: Who, account: DurableObjectStub<import("./account").Account>, sha: string): Promise<Response> {
+async function putObject(req: Request, env: Env, who: Who, account: AccountStub, sha: string): Promise<Response> {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
   const len = Number(req.headers.get("Content-Length") ?? 0);
@@ -198,7 +215,7 @@ async function putObject(req: Request, env: Env, who: Who, account: DurableObjec
   return json({});
 }
 
-async function getObject(req: Request, env: Env, who: Who, account: DurableObjectStub<import("./account").Account>, sha: string): Promise<Response> {
+async function getObject(req: Request, env: Env, who: Who, account: AccountStub, sha: string): Promise<Response> {
   if (!isSha(sha)) fail("bad_request", "an object id");
   const hint = req.headers.get(P.headers.object);
   if (hint !== "blob") {
@@ -211,7 +228,7 @@ async function getObject(req: Request, env: Env, who: Who, account: DurableObjec
 }
 
 /** Many objects in one response, up to MAX_BATCH_BYTES; what's left out is asked for again. */
-async function batch(env: Env, who: Who, account: DurableObjectStub<import("./account").Account>, shas: string[]): Promise<Response> {
+async function batch(env: Env, who: Who, account: AccountStub, shas: string[]): Promise<Response> {
   const small = new Map((await account.getSmall(shas)).map((o) => [o.sha, [o.kind, new Uint8Array(o.bytes)] as const]));
   const out: [string, Kind, Uint8Array][] = [];
   let size = 0;
@@ -234,23 +251,68 @@ async function batch(env: Env, who: Who, account: DurableObjectStub<import("./ac
 }
 
 /** Many objects in one request, framed as `/objects/batch` answers. */
-async function upload(req: Request, env: Env, who: Who, account: DurableObjectStub<import("./account").Account>): Promise<Response> {
-  if (Number(req.headers.get("Content-Length") ?? 0) > P.max_request_bytes) fail("too_large", "an upload is at most 32 MB");
-  const bytes = new Uint8Array(await req.arrayBuffer());
-  if (bytes.length > P.max_request_bytes) fail("too_large", "an upload is at most 32 MB");
+async function upload(req: Request, env: Env, who: Who, account: AccountStub): Promise<Response> {
+  const bytes = await requestBytes(req, "an upload is at most 32 MB");
   let objs: [string, Kind, Uint8Array][];
   try { objs = decodeBatch(bytes); } catch { return fail("bad_request", "bad framing"); }
+  await store(env, who, account, objs, bytes.length);
+  return json({});
+}
+
+async function requestBytes(req: Request, tooLarge: string): Promise<Uint8Array> {
+  if (Number(req.headers.get("Content-Length") ?? 0) > P.max_request_bytes) fail("too_large", tooLarge);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (bytes.length > P.max_request_bytes) fail("too_large", tooLarge);
+  return bytes;
+}
+
+/**
+ * Objects of `/objects/upload` or `/commit`, checked against their ids and
+ * stored, all or none against the space; ones already stored only have
+ * their grace renewed. `size`: the request's bytes, for the upload limit.
+ */
+async function store(env: Env, who: Who, account: AccountStub, objs: [string, Kind, Uint8Array][], size: number) {
   if (objs.length > P.max_upload_objects) fail("bad_request", `at most ${P.max_upload_objects} objects`);
   for (const [sha, kind, b] of objs) {
     if (!isSha(sha)) fail("bad_request", "an object id");
     if (kind !== "blob" && b.length > 4 * 1024 * 1024) fail("too_large", "a tree, commit or chunk list is at most 4 MB");
     if ((await objectSha(kind, b)) !== sha) fail("bad_object", `object ${sha} doesn't match its id`);
   }
-  if (!(await account.take("upload", bytes.length, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
+  if (!objs.length) return;
+  if (!(await account.take("upload", size, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   const r = await account.accept(objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...(kind === "blob" ? {} : { bytes: b.slice().buffer as ArrayBuffer }) })));
   if (!r.ok) fail("quota_exceeded", "the account's space is full");
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s)!)));
   if (r.put.length) await account.storedMany(r.put);
-  return json({});
+}
+
+/**
+ * `/changes`: the files that differ from `from` to `to` (undefined: the
+ * head), worked out in the account (trees are there, no network); `to`'s
+ * commit and new trees; and the new contents of the small files, smallest
+ * first, up to `budget` bytes and as many R2 reads as a request may make.
+ * Chunked files are never inlined.
+ */
+async function changes(env: Env, who: Who, account: AccountStub, head: Head, from: string | null, to: string | null | undefined, budget: number): Promise<Response> {
+  const target = to === undefined ? head.commit : to;
+  const got = from === target ? { changes: [], objects: [] } : await account.changes(from, target);
+  const list = got.changes;
+  // The new commit and its new trees first, then contents.
+  const out: [string, Kind, Uint8Array][] = got.objects.map((o) => [o.sha, o.kind, new Uint8Array(o.bytes)]);
+  if (list) {
+    const want = new Map<string, number>();
+    for (const c of list) if (c.sha && !c.chunks && c.size <= budget) want.set(c.sha, c.size);
+    let size = 0, reads = 0;
+    for (const [sha, n] of [...want].sort((a, b) => a[1] - b[1])) {
+      if (size + n > budget || ++reads > 32) break;
+      const o = await env.OBJECTS.get(blobKey(who.user, sha));
+      if (!o) continue;
+      const b = new Uint8Array(await o.arrayBuffer());
+      size += b.length;
+      out.push([sha, "blob", b]);
+    }
+  }
+  const answer: Changes = { head, to: target, changes: list };
+  return new Response(encodeFramed(answer, out), { headers: { "Content-Type": "application/octet-stream" } });
 }

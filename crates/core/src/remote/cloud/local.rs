@@ -331,7 +331,20 @@ fn absorb(all: &mut Outcome, o: Outcome) {
 /// One sync of `link`'s folder (§6.3, §6.4): under the folder's lock; a big
 /// first upload in batches with progress, stopping between batches when
 /// `paused()` says so; conflicts become records (§6.5). `progress(phase, done, total)`.
+/// The head is asked together with what changed since the last sync (one request).
 pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+    sync(run, link, false, paused, progress)
+}
+
+/// [`sync_folder`] after an edit here: the head is taken to be where the
+/// last sync left it, so the edit goes up in one request. Safe when it has
+/// moved: the push is refused with the head and the sync goes on from there.
+/// When there turns out to be nothing to push, the head is asked after all.
+pub fn sync_edit(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+    sync(run, link, true, paused, progress)
+}
+
+fn sync(run: &Run, link: &Link, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
     let _lock = run.home.folder_lock(&link.key, true)?;
     if !link.path.is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
     let dir = run.home.state_dir(&link.key);
@@ -360,12 +373,14 @@ pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: 
     let mut pending: Vec<Local> = folder.list()?.into_iter().filter(|f| engine::synced(&f.path) && !state.files.contains_key(&f.path)).collect();
     pending.sort_by(|a, b| a.path.cmp(&b.path));
     let bytes: u64 = pending.iter().map(|f| f.size).sum();
-    let head = remote.head("main")?;
+    let small = pending.len() <= BATCH_FILES && bytes <= BATCH_BYTES;
+    let assumed = assume && small && state.commit.is_some();
+    let head = if assumed { state.commit.clone() } else { remote.head_since(state.commit.as_deref())? };
     remote.prime_head(head.clone());
     // A first download: how much is coming, for the progress.
     if state.commit.is_none() && let Some(h) = &head && pending.is_empty() { progress(Phase::FirstDownload, 0, remote.tree(h)?.len() as u64) }
     // Batches only up to an empty or known remote: a first sync into files already there merges in one go.
-    let batched = (pending.len() > BATCH_FILES || bytes > BATCH_BYTES) && (head.is_none() || state.commit.is_some());
+    let batched = !small && (head.is_none() || state.commit.is_some());
     let mut all = Outcome::default();
     if batched {
         let total = pending.len() as u64;
@@ -387,7 +402,14 @@ pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: 
         }
         if done >= pending.len() { return Ok((Done::Synced, all)) }
     }
-    let out = engine::sync(&folder, &remote, &dir, &o)?;
+    let mut out = engine::sync(&folder, &remote, &dir, &o)?;
+    // Nothing went up, so the assumed head was never checked: ask, and sync from it
+    // (that first pass changed nothing here: with the head where it was, there is nothing to take).
+    if assumed && out.commit.is_none() && !out.needs_choice {
+        let h = remote.head_since(State::load(&dir)?.commit.as_deref())?;
+        remote.prime_head(h);
+        out = engine::sync(&folder, &remote, &dir, &o)?;
+    }
     if out.needs_choice { return Ok((Done::NeedsChoice, out)) }
     absorb(&mut all, out);
     Ok((Done::Synced, all))

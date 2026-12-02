@@ -8,7 +8,7 @@
 //!
 //! Sign in with `id_token` `fake:<email>`.
 
-use super::api::{self, ErrorBody, Head, Libraries, Library, Log, LogEntry, Me, MoveHead, NewLibrary, RenameLibrary, Shas, SignedIn, User};
+use super::api::{self, ChangedFile, Changes, ChangesFrom, ErrorBody, Head, Libraries, Library, Log, LogEntry, Me, MoveHead, NewLibrary, Push, RenameLibrary, Shas, SignedIn, User};
 use super::object::{self, Commit, Item, Kind};
 use super::super::{Error, Http, Request, Response, Result, Sha};
 use std::collections::{BTreeMap, HashMap};
@@ -37,6 +37,8 @@ struct Inner {
     fail: Vec<(u16, String)>,
     requests: Vec<(String, String)>,
     next_id: u64,
+    /// Plays a service from before `/commit` and `/changes` (`no route`).
+    legacy: bool,
 }
 
 struct Lib {
@@ -69,6 +71,9 @@ impl FakeCloud {
     /// `f` runs just before the next head move is handled: another device committing first.
     pub fn before_next_move(&self, f: impl FnOnce() + Send + 'static) { *self.before_move.lock().unwrap() = Some(Box::new(f)) }
 
+    /// Answers `/commit` and `/changes` as a service from before them does.
+    pub fn set_legacy(&self, legacy: bool) { self.inner.lock().unwrap().legacy = legacy }
+
     /// The requests so far, as (method, path).
     pub fn requests(&self) -> Vec<(String, String)> { self.inner.lock().unwrap().requests.clone() }
 
@@ -89,7 +94,7 @@ impl FakeCloud {
 impl Http for FakeCloud {
     fn send(&self, req: Request) -> Result<Response> {
         let path = req.url.split_once("://").map_or(req.url.as_str(), |(_, r)| r.find('/').map_or("/", |i| &r[i..])).to_string();
-        if req.method == "POST" && path.ends_with("/head") {
+        if req.method == "POST" && (path.ends_with("/head") || path.ends_with("/commit")) {
             let hook = self.before_move.lock().unwrap().take();
             if let Some(f) = hook { f() }
         }
@@ -109,6 +114,8 @@ type Answer = std::result::Result<Response, (u16, &'static str, String)>;
 fn err(status: u16, code: &str, msg: &str) -> Response {
     let mut b = ErrorBody::new(code, msg);
     if status == 429 { b.error.retry_after = Some(1) }
+    // `head_moved` carries the head (in the message here, as JSON, on its way out).
+    if code == "head_moved" && let Ok(h) = serde_json::from_str::<Head>(msg) { b.error.head = Some(h) }
     Response { status, headers: vec![], body: serde_json::to_vec(&b).unwrap() }
 }
 
@@ -209,11 +216,7 @@ impl Inner {
             }
             ("POST", ["v1", "objects", "upload"]) => {
                 let objs = api::decode_batch(req.body.as_deref().unwrap_or(b"")).map_err(|e| (400, "bad_request", e.to_string()))?;
-                if objs.len() > api::MAX_UPLOAD_OBJECTS { return Err((400, "bad_request", "too many objects".into())) }
-                if objs.iter().any(|(s, k, b)| object::object_sha(*k, b) != *s) { return Err((400, "bad_object", "id doesn't match".into())) }
-                let adding: u64 = objs.iter().filter(|(s, _, _)| !self.objects.contains_key(&(user.clone(), s.clone()))).map(|(_, _, b)| b.len() as u64).sum();
-                if self.used(&user) + adding > self.quota { return Err((413, "quota_exceeded", "the account's space is full".into())) }
-                for (s, k, b) in objs { self.objects.entry((user.clone(), s)).or_insert((k, b)); }
+                self.store(&user, objs)?;
                 ok(&serde_json::json!({}))
             }
             ("PUT", ["v1", "objects", sha]) => {
@@ -232,8 +235,91 @@ impl Inner {
                 Some((k, b)) => Ok(Response { status: 200, headers: vec![(api::H_OBJECT.into(), k.name().into())], body: b.clone() }),
                 None => Err((404, "not_found", "no such object".into())),
             },
-            _ => Err((404, "not_found", format!("{m} {path}"))),
+            _ => Err((404, "not_found", format!("no route {m} {path}"))),
         }
+    }
+
+    /// Objects of `/objects/upload` or `/commit`: checked, then all or none against the space.
+    fn store(&mut self, user: &str, objs: Vec<(Sha, Kind, Vec<u8>)>) -> std::result::Result<(), (u16, &'static str, String)> {
+        if objs.len() > api::MAX_UPLOAD_OBJECTS { return Err((400, "bad_request", "too many objects".into())) }
+        if objs.iter().any(|(s, k, b)| object::object_sha(*k, b) != *s) { return Err((400, "bad_object", "id doesn't match".into())) }
+        let adding: u64 = objs.iter().filter(|(s, _, _)| !self.objects.contains_key(&(user.to_string(), s.clone()))).map(|(_, _, b)| b.len() as u64).sum();
+        if self.used(user) + adding > self.quota { return Err((413, "quota_exceeded", "the account's space is full".into())) }
+        for (s, k, b) in objs { self.objects.entry((user.to_string(), s)).or_insert((k, b)); }
+        Ok(())
+    }
+
+    fn get(&self, user: &str, s: &str, k: Kind) -> Option<Vec<u8>> { self.objects.get(&(user.to_string(), s.to_string())).filter(|(kk, _)| *kk == k).map(|(_, b)| b.clone()) }
+
+    /// Moves `id`'s head from `expect` to `commit` once what it needs is stored.
+    fn move_head(&mut self, user: &str, id: &str, expect: Option<Sha>, commit: Sha) -> Answer {
+        let head = |l: &Lib| Head { commit: l.head.clone(), seq: l.seq };
+        let l = &self.libraries[id];
+        if l.head != expect { return Err((409, "head_moved", serde_json::to_string(&head(l)).unwrap())) }
+        let get = |s: &str, k: Kind| self.get(user, s, k);
+        let c = get(&commit, Kind::Commit).ok_or((409, "missing_objects", "commit".into()))?;
+        let c = Commit::decode(&c).map_err(|e| (400, "bad_object", e.to_string()))?;
+        if c.parent != expect { return Err((400, "bad_object", "the commit's parent isn't the expected head".into())) }
+        if c.format > api::FORMAT { return Err((426, "upgrade_required", "folder format".into())) }
+        let old_tree = c.parent.as_ref().and_then(|p| get(p, Kind::Commit)).and_then(|b| Commit::decode(&b).ok()).map(|p| p.tree);
+        let fetch = |s: &str| -> Result<Vec<Item>> { object::decode_tree(&get(s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?) };
+        let mut need = vec![];
+        if let Err(e) = object::introduced(&c.tree, old_tree.as_deref(), &fetch, &mut need) {
+            return Err((409, "missing_objects", e.to_string()));
+        }
+        let missing: Vec<Sha> = need.into_iter().filter(|(s, k)| get(s, *k).is_none()).map(|(s, _)| s).collect();
+        if !missing.is_empty() { return Err((409, "missing_objects", missing.join(","))) }
+        let l = self.libraries.get_mut(id).unwrap();
+        l.seq += 1;
+        l.head = Some(commit.clone());
+        l.updated = super::client::now();
+        l.log.push(LogEntry { seq: l.seq, commit, parent: c.parent, time: c.time, device_name: c.device_name, message: c.message });
+        ok(&head(l))
+    }
+
+    /// `/changes`: the files that differ, with the small new contents, smallest first, up to the budget.
+    fn changes(&self, user: &str, id: &str, q: ChangesFrom) -> Answer {
+        let l = &self.libraries[id];
+        let head = Head { commit: l.head.clone(), seq: l.seq };
+        let to = q.to.or_else(|| head.commit.clone());
+        let tree_of = |c: &Option<Sha>| -> Option<Option<Sha>> {
+            match c { None => Some(None), Some(c) => self.get(user, c, Kind::Commit).and_then(|b| Commit::decode(&b).ok()).map(|c| Some(c.tree)) }
+        };
+        let fetch = |s: &str| -> Result<Vec<Item>> { object::decode_tree(&self.get(user, s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?) };
+        let list = if q.from == to { Some(vec![]) } else {
+            match (tree_of(&q.from), tree_of(&to)) {
+                (Some(a), Some(b)) => {
+                    let mut d = vec![];
+                    object::diff(a.as_deref(), b.as_deref(), "", &fetch, &mut d).ok().map(|_| d.into_iter().map(|(path, x, y)| ChangedFile {
+                        path, before: x.map(|i| i.sha), size: y.as_ref().and_then(|i| i.size).unwrap_or(0), chunks: y.as_ref().and_then(|i| i.chunks.clone()), sha: y.map(|i| i.sha),
+                    }).collect::<Vec<_>>())
+                }
+                _ => None,
+            }
+        };
+        let budget = q.budget.unwrap_or(api::MAX_INLINE_BYTES).min(api::MAX_INLINE_BYTES);
+        let mut want: Vec<(Sha, u64)> = list.iter().flatten().filter(|f| f.chunks.is_none() && f.size <= budget).filter_map(|f| f.sha.clone().map(|s| (s, f.size))).collect();
+        want.sort_by_key(|w| w.1);
+        want.dedup();
+        // `to`'s commit and the trees it adds over `from`, then contents.
+        let mut out: Vec<(Sha, Kind, Vec<u8>)> = vec![];
+        if list.is_some() && let Some(t) = &to && let Some(cb) = self.get(user, t, Kind::Commit) {
+            let (a, b) = (tree_of(&q.from).flatten(), Commit::decode(&cb).map(|c| c.tree).ok());
+            out.push((t.clone(), Kind::Commit, cb));
+            let mut need = vec![];
+            if let Some(b) = b && object::introduced(&b, a.as_deref(), &fetch, &mut need).is_ok() {
+                for (s, k) in need { if k == Kind::Tree && let Some(tb) = self.get(user, &s, k) { out.push((s, k, tb)) } }
+            }
+        }
+        let mut size = 0;
+        for (s, n) in want.into_iter().take(32) {
+            if size + n > budget { break }
+            let Some(b) = self.get(user, &s, Kind::Blob) else { continue };
+            size += b.len() as u64;
+            out.push((s, Kind::Blob, b));
+        }
+        let objs: Vec<(&str, Kind, &[u8])> = out.iter().map(|(s, k, b)| (s.as_str(), *k, b.as_slice())).collect();
+        Ok(Response { status: 200, headers: vec![], body: api::encode_framed(&Changes { head, to, changes: list }, &objs) })
     }
 
     fn in_library(&mut self, req: &Request, user: &str, id: &str, rest: &[&str], query: &str) -> Answer {
@@ -243,30 +329,13 @@ impl Inner {
             ("PATCH", []) => { let b: RenameLibrary = body(req)?; self.libraries.get_mut(id).unwrap().name = b.name; ok(&self.library(id)) }
             ("DELETE", []) => { self.libraries.get_mut(id).unwrap().deleted = true; ok(&serde_json::json!({})) }
             ("GET", ["head"]) => ok(&head(&self.libraries[id])),
-            ("POST", ["head"]) => {
-                let b: MoveHead = body(req)?;
-                let l = &self.libraries[id];
-                if l.head != b.expect { return Err((409, "head_moved", serde_json::to_string(&head(l)).unwrap())) }
-                let get = |s: &str, k: Kind| self.objects.get(&(user.to_string(), s.to_string())).filter(|(kk, _)| *kk == k).map(|(_, b)| b.clone());
-                let c = get(&b.commit, Kind::Commit).ok_or((409, "missing_objects", "commit".into()))?;
-                let c = Commit::decode(&c).map_err(|e| (400, "bad_object", e.to_string()))?;
-                if c.parent != b.expect { return Err((400, "bad_object", "the commit's parent isn't the expected head".into())) }
-                if c.format > api::FORMAT { return Err((426, "upgrade_required", "folder format".into())) }
-                let old_tree = c.parent.as_ref().and_then(|p| get(p, Kind::Commit)).and_then(|b| Commit::decode(&b).ok()).map(|p| p.tree);
-                let fetch = |s: &str| -> Result<Vec<Item>> { object::decode_tree(&get(s, Kind::Tree).ok_or_else(|| Error::NotFound(s.into()))?) };
-                let mut need = vec![];
-                if let Err(e) = object::introduced(&c.tree, old_tree.as_deref(), &fetch, &mut need) {
-                    return Err((409, "missing_objects", e.to_string()));
-                }
-                let missing: Vec<Sha> = need.into_iter().filter(|(s, k)| get(s, *k).is_none()).map(|(s, _)| s).collect();
-                if !missing.is_empty() { return Err((409, "missing_objects", missing.join(","))) }
-                let l = self.libraries.get_mut(id).unwrap();
-                l.seq += 1;
-                l.head = Some(b.commit.clone());
-                l.updated = super::client::now();
-                l.log.push(LogEntry { seq: l.seq, commit: b.commit, parent: c.parent, time: c.time, device_name: c.device_name, message: c.message });
-                ok(&head(l))
+            ("POST", ["head"]) => { let b: MoveHead = body(req)?; self.move_head(user, id, b.expect, b.commit) }
+            ("POST", ["commit"]) if !self.legacy => {
+                let (p, objs): (Push, _) = api::decode_framed(req.body.as_deref().unwrap_or(b"")).map_err(|e| (400, "bad_request", e.to_string()))?;
+                self.store(user, objs)?;
+                self.move_head(user, id, p.expect, p.commit)
             }
+            ("POST", ["changes"]) if !self.legacy => { let q: ChangesFrom = body(req)?; self.changes(user, id, q) }
             ("GET", ["log"]) => {
                 let q: HashMap<&str, &str> = query.split('&').filter_map(|kv| kv.split_once('=')).collect();
                 let before: u64 = q.get("before").and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
@@ -274,7 +343,7 @@ impl Inner {
                 let l = &self.libraries[id];
                 ok(&Log { commits: l.log.iter().rev().filter(|e| e.seq < before).take(limit).cloned().collect() })
             }
-            _ => Err((404, "not_found", "no such route".into())),
+            (m, _) => Err((404, "not_found", format!("no route {m} {}", rest.join("/")))),
         }
     }
 }

@@ -14,6 +14,9 @@
     "sha": "2703d566ad6b823440c3ce5f5c2b857fb1c73f11",
     "text": "{\"v\":1,\"tree\":\"7b687d5d2b99e42b8faf56bd0bce66babb0e023d\",\"parent\":null,\"device\":\"d1\",\"device_name\":\"Mac 😀\",\"time\":1764000000000,\"message\":\"周报 (Mac)\",\"enc\":\"none\",\"format\":6,\"app\":\"0.2.1/macos\"}"
   },
+  "push": {
+    "text": "{\"expect\":null,\"commit\":\"2703d566ad6b823440c3ce5f5c2b857fb1c73f11\"}\n0c3dd90b19be56e9cd94f052f74526aac2458521 blob 7\n中文\n"
+  },
   "tree": {
     "kind": "tree",
     "sha": "7b687d5d2b99e42b8faf56bd0bce66babb0e023d",

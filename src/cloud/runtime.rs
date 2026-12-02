@@ -307,6 +307,8 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         let go = due || settled || retry.is_some_and(|t| now >= t) || now >= scanned + FULL_SCAN;
         if !go || paused.load(Ordering::SeqCst) || (blocked && !due) { continue }
         let changed = first_change.is_some();
+        // Only an edit here (no pull asked for): the head is taken to be where it was.
+        let edit = changed && !due;
         (due, first_change, last_change, retry) = (false, None, None, None);
         scanned = now;
         flush(&ctx.events);
@@ -322,7 +324,8 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
             *l = Instant::now();
             report(SyncState::Syncing { phase: p, done, total, bytes: None });
         };
-        let r = local::sync_folder(&ctx.run(), &link, &|| paused.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst), &progress);
+        let sync = if edit { local::sync_edit } else { local::sync_folder };
+        let r = sync(&ctx.run(), &link, &|| paused.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst), &progress);
         busy.store(false, Ordering::SeqCst);
         if let Ok((_, o)) = &r {
             let t = Instant::now();

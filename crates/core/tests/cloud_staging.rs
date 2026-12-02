@@ -160,7 +160,8 @@ impl Http for Flaky {
     fn send(&self, req: Request) -> Result<Response> {
         if self.left.load(Ordering::SeqCst) == 0 { return Err(Error::Offline("unplugged".into())) }
         self.left.fetch_sub(1, Ordering::SeqCst);
-        if req.url.ends_with("/objects/upload") { self.puts.fetch_add(1, Ordering::SeqCst); }
+        // An upload, or the last part going up with the head move.
+        if req.url.ends_with("/objects/upload") || req.url.ends_with("/commit") { self.puts.fetch_add(1, Ordering::SeqCst); }
         if std::env::var_os("E2E_TRACE").is_some() { eprintln!("{} {}", req.method, req.url) }
         self.inner.send(req)
     }
@@ -181,7 +182,7 @@ fn an_interrupted_upload_resumes_without_starting_over() {
     assert_eq!(flaky.puts.load(Ordering::SeqCst), 1);
     flaky.left.store(usize::MAX, Ordering::SeqCst);
     a.sync().unwrap();
-    // The 40 that went up aren't sent again: two more uploads, not three.
+    // The 40 that went up aren't sent again: two more requests with objects (the last one moves the head), not three.
     assert_eq!(flaky.puts.load(Ordering::SeqCst), 3, "uploaded again what was there");
     let b = Dev::new(&acct, &lib, "PC");
     b.sync().unwrap();

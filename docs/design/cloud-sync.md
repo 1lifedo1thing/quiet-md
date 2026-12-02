@@ -116,7 +116,7 @@
 
 - `Authorization: Bearer <token>`；
 - `Quiet-Protocol: 1`，`Quiet-App: <版本>/<平台>`；
-- 返回 JSON；错误统一 `{error: {code, message, retry_after?}}`。
+- 返回 JSON；错误统一 `{error: {code, message, retry_after?, missing?, head?}}`（`head_moved` 附当前 head）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -131,6 +131,8 @@
 | GET | `/v1/exports/:id/:token` | 导出的一次性下载链接（不要会话，由 `/v1/me/export/:id` 给出） |
 | GET | `/v1/libraries/:id/head` | `{commit, seq}` |
 | POST | `/v1/libraries/:id/head` | `{expect, commit}` 比较后交换：成功 200；head 已变则 409，附当前 head |
+| POST | `/v1/libraries/:id/commit` | 一次请求推送：请求体第一行是 `{expect, commit}` 的 JSON，换行后是新对象（`/objects/batch` 的分帧，最多 `max_upload_objects` 个、`max_request_bytes`）。先像 `/objects/upload` 一样存对象（服务端已有的只刷新宽限，配额全有或全无、上传限流照旧），再像 `POST .../head` 一样校验并比较后交换；回答也一样（`{commit, seq}`，或 409 `head_moved` 附 head、409 `missing_objects` 附缺的） |
+| POST | `/v1/libraries/:id/changes` | `{from, to?, budget?}`：两次提交之间变了的文件 `[{path, before, sha, size, chunks?}]`（`to` 省略 = 当前 head；`from` 为 null = 全部）。回答第一行是 `{head, to, changes}` 的 JSON，换行后按分帧依次是：`to` 的 commit 和它比 `from` 多出来的 tree（最多 1 MB，设备不用再取就能在上面提交），然后是变了的小文件内容，从小到大，最多 `budget`（上限 `max_inline_bytes`，8 MB）且最多 32 个，分块的大文件不带。`changes` 为 null：`from` 不在、或差异太大（超过 400 个 tree 或 2000 个文件），由设备自己比较 tree |
 | GET | `/v1/libraries/:id/log?before=&limit=` | 提交日志（版本历史用） |
 | GET | `/v1/libraries/:id/history?path=` | 一个文件的历次版本 `[{commit, sha, time, device_name}]` |
 | POST | `/v1/libraries/:id/restore` | `{commit}` 把整个库恢复到某次提交：服务端写一个新提交，不改写历史 |
@@ -139,6 +141,16 @@
 | POST | `/v1/objects/batch` | `{shas}` → 打包下载多个小对象（首次下载提速，减少请求数） |
 | GET | `/v1/libraries/:id/live` | WebSocket：服务端推 `{type: "head", commit, seq}`；客户端可发 `{type: "ping"}` |
 | GET | `/v1/status` | 服务状态、最低支持的协议版本、最低支持的应用版本 |
+
+`/commit` 和 `/changes` 是后加的（协议版本仍是 1，旧接口都在）：没有它们的服务端回答 404 `no route …`，客户端就记下这个地址、改用分开的请求（`/objects/missing`、`/objects/upload`、`POST .../head`；`GET .../head`、逐个取 commit 和 tree），所以新客户端连旧服务端、旧客户端连新服务端都照常同步。
+
+**一次编辑的请求数**（2026-12-02 实测 staging，连接已热，每个请求约 0.2–0.5 秒）：
+
+| | 以前 | 现在 |
+|---|---|---|
+| 编辑的设备 | `GET head` → `/objects/missing` → `/objects/upload` → `POST head`，约 1.3 秒 | `/commit`，约 0.5 秒 |
+| 另一台设备（推送之后） | `GET head` → 取 commit → 逐个取 tree → 取内容，约 0.9 秒 | `/changes`，约 0.3 秒 |
+| 合计（`latency_of_an_edit_reaching_another_device`） | 1.8–3.4 秒 | 0.8–1.1 秒 |
 
 **head 写入时的校验**（Library DO 里串行执行）：
 
@@ -317,6 +329,11 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 - 实现 `SyncRemote`，只依赖已有的 `Http` trait：桌面用 `CurlHttp`，iOS 用 NSURLSession，网页用 `fetch`。
 - 对象缓存：本机应用数据 `quiet-md/cloud/<user>/objects/`，存 tree 和 commit，blob 不缓存（磁盘上就有）。比较两次提交时只读不同的子树。
 - 下载并发 8 路，小对象用 `/objects/batch` 打包取。
+- **每次同步的请求**：
+  - 同步一开始用 `/changes {from: 上次同步到的提交}` 问 head，顺便拿到变化、新 tree 和小文件内容；head 没动时它和 `GET head` 一样只是一个请求，动了就省掉后面所有的取对象。`changed()` 和 `blob()` 先用这次拿到的。
+  - 本机刚编辑过（文件监听触发、没有待拉的推送）时用 `local::sync_edit`：直接假定 head 还在上次同步的位置，一个 `/commit` 推上去。假定错了，服务端 409 附上当前 head，引擎照常重试一轮（`/changes` 拉、合并、再 `/commit`）；什么都没推时假定没被检验过，就再问一次 head 照常同步。所以假定只省请求，不会漏掉别处的修改。
+  - 推送：新对象能装进一个请求（不超过 `max_upload_objects` 个、`max_request_bytes`）就一个 `/commit`，不先问缺哪些（重复发送服务端已有的对象无害）；大的推送先 `/objects/missing`，缺的分批 `/objects/upload`，最后一批随 `/commit` 一起移动 head。
+  - 推送通知 `Live::Head` 里本来就有 `commit` 和 `seq`；另一台设备收到后同步，`/changes` 已经一并回答 head，不再需要单独问。
 
 ### 6.2 引擎要补的（`remote::engine`）
 
