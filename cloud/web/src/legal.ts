@@ -40,7 +40,7 @@ export const PRIVACY = `
 
 <h2>Your choices</h2>
 <ul>
-  <li><strong>Export:</strong> download all your folders, with or without their history, as a zip from your <a href="/account">account page</a>.</li>
+  <li><strong>Export:</strong> download all your folders, with or without their history, as a zip from your <a href="/settings/account">account page</a>.</li>
   <li><strong>Delete:</strong> delete a folder, or your whole account and all its data, from the same page.</li>
   <li><strong>Stop syncing</strong> at any time in Quiet's settings; the files on your computer stay.</li>
 </ul>
@@ -70,7 +70,7 @@ export const TERMS = `
 <p>We may suspend or close an account that breaks these rules or puts the service or others at risk. When we can, we tell you first and give you the chance to export your data.</p>
 
 <h2>Ending</h2>
-<p>You can stop using the service and delete your account at any time from your <a href="/account">account page</a>. If we ever shut the service down, we will give at least 60 days' notice so you can export everything.</p>
+<p>You can stop using the service and delete your account at any time from your <a href="/settings/account">account page</a>. If we ever shut the service down, we will give at least 60 days' notice so you can export everything.</p>
 
 <h2>Liability</h2>
 <p>As far as the law allows, we are not liable for indirect or consequential damages or for lost data, and our total liability is limited to the amount you paid us for the service in the past twelve months (nothing, during the free beta). Nothing in these terms limits rights you have under laws that can't be waived.</p>

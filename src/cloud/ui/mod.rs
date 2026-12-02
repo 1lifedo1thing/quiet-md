@@ -27,7 +27,7 @@ pub enum Act {
     SignIn,
     CancelSignIn,
     SignOut,
-    /// app.quiet.md/account in the browser (space, restoring a removed folder).
+    /// app.quiet.md/settings/account in the browser (space, restoring a removed folder).
     ManageAccount,
     /// Sync on or off for a top-level folder (key).
     Toggle(String, bool),

@@ -174,7 +174,7 @@ fn handle(msg: &JsValue) {
             let r = if get(msg, "ok").is_truthy() { Ok(get(msg, "value")) } else { Err(get(msg, "error").as_string().unwrap_or_default()) };
             if let Some(tx) = PAGE.with(|p| p.borrow_mut().waiting.remove(&id)) { let _ = tx.send(r); }
         }
-        "signed_out" => go("/?next=%2Fapp%2F"),
+        "signed_out" => go("/"),
         // The copies here are gone: end the session and go.
         "forgotten" => sign_out_now(),
         "progress" => {}
@@ -275,7 +275,7 @@ fn rebuild(cx: &mut App) {
 // ------------------------------------------------------------ Cloud's actions
 
 /// Signing in happens on app.quiet.md's own page.
-pub fn sign_in(_: &mut App) { go("/auth/google?next=%2Fapp%2F") }
+pub fn sign_in(_: &mut App) { go("/auth/google?next=%2F") }
 pub fn sign_in_error(_: &App) -> Option<String> { None }
 pub fn cancel_sign_in(_: &mut App) {}
 
@@ -366,5 +366,5 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
 }
 
 pub fn account_url() -> String {
-    web_sys::window().and_then(|w| w.location().origin().ok()).map(|o| format!("{o}/account")).unwrap_or_else(|| "https://app.quiet.md/account".into())
+    web_sys::window().and_then(|w| w.location().origin().ok()).map(|o| format!("{o}/settings/account")).unwrap_or_else(|| "https://app.quiet.md/settings/account".into())
 }

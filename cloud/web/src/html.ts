@@ -122,7 +122,7 @@ export const GOOGLE = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#
 
 export function page(o: PageOpts, body: string, headers: Record<string, string> = {}): Response {
   const nav = o.signedIn
-    ? `<div class="links"><a class="btn" href="/account">Account</a><form class="inline" method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form></div>`
+    ? `<div class="links"><a class="btn" href="/">Open Quiet</a><a class="btn" href="/settings/account">Account</a><form class="inline" method="post" action="/auth/sign-out"><button class="btn">Sign out</button></form></div>`
     : `<div class="links"><a class="btn" href="https://quiet.md">quiet.md</a></div>`;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<title>${h(o.title)}</title><meta name="color-scheme" content="light dark"><link rel="icon" href="https://quiet.md/icon.png">` +
@@ -135,7 +135,7 @@ export function page(o: PageOpts, body: string, headers: Record<string, string> 
 }
 
 /**
- * The web client's pages (/app/): its own scripts and wasm (instantiated: 'wasm-unsafe-eval'),
+ * The web client's page (/) and files: its own scripts and wasm (instantiated: 'wasm-unsafe-eval'),
  * its sync worker, requests and the live feed to this origin only. No inline script.
  */
 export const APP_SECURITY: Record<string, string> = {

@@ -119,7 +119,7 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
         .when_some(attention, |d, (_, fixes)| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().gap(px(8.)).children(fix_buttons(&id, fixes, on))))
 }
 
-/// The web client (app.quiet.md/app/): the folders are copies kept in this browser, not this computer's.
+/// The web client (app.quiet.md): the folders are copies kept in this browser, not this computer's.
 fn web() -> bool { crate::cloud::web_client() }
 
 pub fn folders(s: &CloudStatus, on: &OnAct) -> Div {

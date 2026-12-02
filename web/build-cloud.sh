@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Build the web client (docs/design/cloud-sync.md §12) into the web Worker's
-# static files, cloud/web/public/app/ by default: the editor as for the demo
+# static files (served at the site's root), cloud/web/public/app/ by default: the editor as for the demo
 # (web/build.sh) with cloud.html as its page, and the sync worker
 # (crates/web-sync, as quiet_sync.js) beside it.
 # usage: [FAST=1] web/build-cloud.sh [out dir]

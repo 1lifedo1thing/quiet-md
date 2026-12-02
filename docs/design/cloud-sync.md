@@ -480,9 +480,9 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 ---
 
-## 12. 网页客户端（app.quiet.md/app/）
+## 12. 网页客户端（app.quiet.md）
 
-已实现（`feat/cloud-web-client`）。在 app.quiet.md 登录后点「打开」，浏览器里就是桌面版的界面，打开和编辑云端的文件夹；只编辑云端的库，不碰本机文件。
+已实现（`feat/cloud-web-client`）。在 app.quiet.md 登录后直接进笔记，浏览器里就是桌面版的界面，打开和编辑云端的文件夹；只编辑云端的库，不碰本机文件。
 
 ### 12.1 结构
 
@@ -524,8 +524,9 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 - app.quiet.md 的 Worker 把 `/v1/*` 原样转给 api（service binding `API_WORKER`），请求保留 app.quiet.md 的地址和 HttpOnly 的 `__Host-quiet_session` cookie。
 - api 只在请求地址的 origin 等于 `PUBLIC_WEB`（staging.app.quiet.md / app.quiet.md）时认这个 cookie：写操作和 WebSocket 的 `Origin` 必须是它（或 `Sec-Fetch-Site: same-origin`），带了别的 `Origin` 一律拒绝；会话必须是网页登录的（`kind = web`），桌面的 token 放进 cookie 不认。设备取 `Quiet-Device` 头或 `device` 参数；协议版本可以放在 `protocol` 参数（WebSocket 设不了头）。
-- `/app/` 只给已登录的浏览器（否则回首页，登录后回来），静态文件来自 Workers Static Assets（`cloud/web/public/app/`，由 `web/build-cloud.sh` 生成，不进仓库），CSP 是 `APP_SECURITY`：`script-src 'self' 'wasm-unsafe-eval'`、`connect-src 'self'`，没有内联脚本。
-- 账号页每个库有「打开」（`/app/?library=<id>`，只开这个），顶部有「打开 Quiet」（第一次打开全部库，之后打开上次开着的）。
+- **app.quiet.md 就是网页客户端**（第 0.2 节的定法）：已登录时 `/` 是客户端的页面，没登录是登录页（登录后回到原来要去的地方）。客户端的文件来自 Workers Static Assets（`cloud/web/public/app/`，由 `web/build-cloud.sh` 生成，不进仓库），挂在站点根下，不会盖住站点自己的地址；CSP 是 `APP_SECURITY`：`script-src 'self' 'wasm-unsafe-eval'`、`connect-src 'self'`，没有内联脚本。
+- 账号页是兜底（导出、注销、最近删除），挂在 `/settings/account`；`/privacy`、`/terms`、`/status` 网址不变。旧地址 `/account…` 和 `/app/` 跳到新地址。客户端 设置 › 同步 的「管理账号…」打开它。
+- 账号页每个库有「打开」（`/?library=<id>`，只开这个）；页头有「打开 Quiet」（第一次打开全部库，之后打开上次开着的）。
 - 会话过期时页面回到登录页。
 
 ### 12.6 推送和同步时机

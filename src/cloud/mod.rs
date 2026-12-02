@@ -166,7 +166,7 @@ impl Cloud {
         cx.background_spawn(async { Ok(vec![]) })
     }
 
-    /// `https://app.quiet.md/account` (staging when the runtime points there).
+    /// `https://app.quiet.md/settings/account` (staging when the runtime points there).
     pub fn account_url() -> String { backend::account_url() }
 
     /// One of `QUIET_CLOUD_FAKE`'s made-up states, for the 组件库 panel.
