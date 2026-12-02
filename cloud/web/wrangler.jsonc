@@ -1,6 +1,13 @@
 // Worker "web": app.quiet.md (staging: staging.app.quiet.md). Pages for
 // people (sign-in, account, privacy, terms, status), Google's redirect for
 // the web client and, later, the wasm web client's files (§12).
+//
+// It reads sessions from the shared D1 and does everything else through the
+// api Worker's `Internal` entrypoint (a service binding, never reachable
+// from the Internet). GOOGLE_WEB_CLIENT_ID is the "Quiet web" OAuth client
+// (public); its secret goes in with
+// `wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env <env>`.
+// Until both are set the sign-in page says so instead of offering Google.
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "quiet-web",
@@ -10,20 +17,23 @@
   "env": {
     "dev": {
       "name": "quiet-web-dev",
-      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787" },
-      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }]
+      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
+      "services": [{ "binding": "INTERNAL", "service": "quiet-api-dev", "entrypoint": "Internal" }]
     },
     "staging": {
       "name": "quiet-web-staging",
       "routes": [{ "pattern": "staging.app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md" },
-      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }]
+      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
+      "services": [{ "binding": "INTERNAL", "service": "quiet-api-staging", "entrypoint": "Internal" }]
     },
     "prod": {
       "name": "quiet-web",
       "routes": [{ "pattern": "app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md" },
-      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }]
+      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
+      "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }]
     }
   }
 }

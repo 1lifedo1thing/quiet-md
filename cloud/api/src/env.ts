@@ -3,7 +3,7 @@ import type { Library } from "./library";
 
 export interface Env {
   DB: D1Database;
-  /** Blobs (file contents and chunks), keyed `u/<user id>/o/<sha>`. */
+  /** Blobs (file contents and chunks), keyed `u/<user id>/o/<sha>`; exports under `exports/<user id>/`. */
   OBJECTS: R2Bucket;
   LIBRARY: DurableObjectNamespace<Library>;
   ACCOUNT: DurableObjectNamespace<Account>;
@@ -18,6 +18,8 @@ export interface Env {
    * signs in without Google, for the automated end-to-end tests. Ignored in prod.
    */
   TEST_AUTH_SECRET?: string;
+  /** This Worker's public origin, for links it hands out (an export's download link). */
+  PUBLIC_API: string;
   /** Apps older than this are asked to update. */
   MIN_APP?: string;
 }

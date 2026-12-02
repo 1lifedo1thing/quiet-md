@@ -1,0 +1,169 @@
+// The web Worker's pages and sign-in, with its service binding to the api
+// Worker standing in as the same functions over this test's bindings.
+import { describe, expect, it } from "vitest";
+import { internalApi } from "../api/src/ops";
+import web, { type Env as WebEnv } from "../web/src/index";
+import { E, call, commit, move, newLibrary, signIn, userOf } from "./helpers";
+
+const SITE = "https://app.test";
+
+function webEnv(over: Partial<WebEnv> = {}): WebEnv {
+  return { ENVIRONMENT: "dev", API: "http://localhost:8787", DB: E.DB, INTERNAL: internalApi(E), GOOGLE_WEB_CLIENT_ID: "", ...over } as WebEnv;
+}
+
+async function get(path: string, cookie?: string, env = webEnv()) {
+  return web.fetch(new Request(`${SITE}${path}`, { headers: cookie ? { Cookie: cookie } : {}, redirect: "manual" }), env);
+}
+
+async function post(path: string, form: Record<string, string>, cookie?: string, origin: string | null = SITE, env = webEnv()) {
+  const headers: Record<string, string> = { "Content-Type": "application/x-www-form-urlencoded" };
+  if (cookie) headers.Cookie = cookie;
+  if (origin) headers.Origin = origin;
+  return web.fetch(new Request(`${SITE}${path}`, { method: "POST", headers, body: new URLSearchParams(form), redirect: "manual" }), env);
+}
+
+/** Signs in through the test route; returns the session cookie. */
+async function webSignIn(email: string): Promise<string> {
+  const r = await post("/auth/test", { id_token: `dev:${email}`, next: "/account" });
+  expect(r.status).toBe(303);
+  expect(r.headers.get("Location")).toBe("/account");
+  const c = r.headers.get("Set-Cookie")!;
+  expect(c).toMatch(/^__Host-quiet_session=qs_[a-z2-7]+; Path=\/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax$/);
+  return c.split(";")[0];
+}
+
+describe("web", () => {
+  it("serves the public pages with a strict policy", async () => {
+    for (const p of ["/", "/privacy", "/terms", "/status", "/signed-in", "/auth/desktop-done"]) {
+      const r = await get(p);
+      expect(r.status, p).toBe(200);
+      expect(r.headers.get("Content-Security-Policy"), p).toContain("default-src 'none'");
+      expect(r.headers.get("Content-Security-Policy"), p).not.toContain("script-src");
+      expect(r.headers.get("X-Frame-Options")).toBe("DENY");
+      const html = await r.text();
+      expect(html).not.toContain("<script");
+      expect(html).toContain('name="viewport"');
+    }
+    expect(await (await get("/status")).text()).toContain("Everything is working");
+    expect(await (await get("/auth/desktop-done")).text()).toContain("You're signed in");
+    const err = await (await get("/auth/desktop-done?error=%3Cscript%3Ealert(1)%3C/script%3E")).text();
+    expect(err).toContain("Sign-in didn't finish");
+    expect(err).not.toContain("alert(1)");
+    expect((await get("/nope")).status).toBe(404);
+  });
+
+  it("says so while Google sign-in isn't set up, and starts it with PKCE once it is", async () => {
+    expect(await (await get("/")).text()).toContain("available yet");
+    let r = await get("/auth/google");
+    expect(r.status).toBe(303);
+    expect(r.headers.get("Location")).toBe("/?error=not_configured");
+    const env = webEnv({ GOOGLE_WEB_CLIENT_ID: "web-client.apps.googleusercontent.com", GOOGLE_WEB_CLIENT_SECRET: "s" });
+    expect(await (await get("/", undefined, env)).text()).toContain('href="/auth/google?next=%2Faccount"');
+    r = await get("/auth/google?next=/account", undefined, env);
+    expect(r.status).toBe(302);
+    const to = new URL(r.headers.get("Location")!);
+    expect(to.origin + to.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(Object.fromEntries(to.searchParams)).toMatchObject({ client_id: "web-client.apps.googleusercontent.com", redirect_uri: `${SITE}/auth/google/callback`, response_type: "code", scope: "openid email profile", code_challenge_method: "S256" });
+    for (const k of ["state", "nonce", "code_challenge"]) expect(to.searchParams.get(k)!.length).toBeGreaterThanOrEqual(43);
+    const c = r.headers.get("Set-Cookie")!;
+    expect(c).toMatch(/^__Host-quiet_oauth=[\w.-]+; Path=\/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/);
+    const [state] = c.split(";")[0].split("=")[1].split(".");
+    expect(state).toBe(to.searchParams.get("state"));
+    // A callback whose state isn't this browser's.
+    r = await get(`/auth/google/callback?code=x&state=forged`, c.split(";")[0], env);
+    expect(r.headers.get("Location")).toBe("/?error=state");
+    r = await get(`/auth/google/callback?error=access_denied`, c.split(";")[0], env);
+    expect(r.headers.get("Location")).toBe("/?error=cancelled");
+    // Somewhere else after signing in: never.
+    r = await get("/auth/google?next=//evil.example/x", undefined, env);
+    expect(new URL(r.headers.get("Location")!).searchParams.get("state")).toBeTruthy();
+    const next = atob(r.headers.get("Set-Cookie")!.split(";")[0].split(".")[3].replace(/-/g, "+").replace(/_/g, "/"));
+    expect(next).toBe("/account");
+  });
+
+  it("refuses changes from other sites", async () => {
+    const cookie = await webSignIn("origin@example.com");
+    for (const origin of [null, "https://evil.example"]) {
+      expect((await post("/account/export", {}, cookie, origin)).status).toBe(403);
+      expect((await post("/auth/test", { id_token: "dev:x@example.com" }, undefined, origin)).status).toBe(403);
+    }
+    // A browser that sends no Origin but says it's the same site.
+    const r = await web.fetch(new Request(`${SITE}/auth/sign-out`, { method: "POST", headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" }, redirect: "manual" }), webEnv());
+    expect(r.status).toBe(303);
+  });
+
+  it("shows the account, and manages folders and exports for its own account only", async () => {
+    const email = "webuser@example.com";
+    const cookie = await webSignIn(email);
+    // The desktop's sign-in with the same Google account reaches the same account.
+    const t = await signIn(email), other = await signIn("webother@example.com");
+    const lib = await newLibrary(t, "Work <notes>");
+    await move(t, lib, null, await commit(t, { "a.md": "hello" }, null));
+    const theirs = await newLibrary(other, "Theirs");
+    await new Promise((r) => setTimeout(r, 50));
+    let html = await (await get("/account", cookie)).text();
+    expect(html).toContain(email);
+    expect(html).toContain("Work &lt;notes&gt;");
+    expect(html).not.toContain("Work <notes>");
+    expect(html).not.toContain("Theirs");
+    expect(html).toContain("Cloud space");
+    expect(html).toContain("2 GB");
+
+    let r = await post(`/account/libraries/${lib}/delete`, {}, cookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=deleted");
+    html = await (await get("/account?msg=deleted", cookie)).text();
+    expect(html).toContain("Recently deleted");
+    expect(html).toContain(`/account/libraries/${lib}/undelete`);
+    r = await post(`/account/libraries/${lib}/undelete`, {}, cookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=undeleted");
+    // Someone else's library: not found, and untouched.
+    r = await post(`/account/libraries/${theirs}/delete`, {}, cookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=not_found");
+    expect(((await (await call(other, "GET", "/v1/libraries")).json()) as any).libraries.map((l: any) => l.id)).toEqual([theirs]);
+
+    r = await post("/account/export", { history: "1" }, cookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=export_started#export");
+    html = await (await get("/account", cookie)).text();
+    expect(html).toContain('http-equiv="refresh"');
+    expect(html).toContain("All files and history");
+    const [x] = ((await (await call(t, "GET", "/v1/me/export")).json()) as any).exports;
+    expect(x.history).toBe(true);
+    // Another account's export id gives no link.
+    const otherCookie = await webSignIn("webother@example.com");
+    r = await get(`/account/export/${x.id}/download`, otherCookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=export_gone#export");
+    expect(await userOf(t)).toBeTruthy();
+  });
+
+  it("deletes the account only with the email typed and a recent sign-in", async () => {
+    const email = "webdelete@example.com";
+    const cookie = await webSignIn(email);
+    let r = await post("/account/delete", { confirm: "wrong@example.com" }, cookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=confirm_mismatch#delete");
+    // A sign-in older than ten minutes must be renewed first.
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(cookie.split("=")[1]))) ].map((b) => b.toString(16).padStart(2, "0")).join("");
+    await E.DB.prepare("UPDATE sessions SET created_at = created_at - 3600000 WHERE token_hash = ?").bind(hash).run();
+    r = await post("/account/delete", { confirm: email }, cookie);
+    expect(r.headers.get("Location")).toBe("/account?msg=reauth#delete");
+    expect(await (await get("/account", cookie)).text()).toContain("Sign in again to delete");
+    await E.DB.prepare("UPDATE sessions SET created_at = ? WHERE token_hash = ?").bind(Date.now(), hash).run();
+    r = await post("/account/delete", { confirm: email }, cookie);
+    expect(r.headers.get("Location")).toBe("/account/deleted");
+    expect(r.headers.get("Set-Cookie")).toMatch(/^__Host-quiet_session=; Path=\/; Max-Age=0/);
+    r = await get("/account", cookie);
+    expect(r.status).toBe(303);
+    expect(r.headers.get("Location")).toBe("/?next=%2Faccount");
+    expect(await E.DB.prepare("SELECT deleted_at FROM users WHERE email = ?").bind(email).first()).not.toMatchObject({ deleted_at: null });
+  });
+
+  it("signs out", async () => {
+    const cookie = await webSignIn("webout@example.com");
+    expect((await get("/account", cookie)).status).toBe(200);
+    const r = await post("/auth/sign-out", {}, cookie);
+    expect(r.headers.get("Location")).toBe("/?msg=signed_out");
+    expect((await get("/account", cookie)).status).toBe(303);
+    // An app session's token isn't a web session.
+    const app = await signIn("webout@example.com");
+    expect((await get("/account", `__Host-quiet_session=${app}`)).status).toBe(303);
+  });
+});

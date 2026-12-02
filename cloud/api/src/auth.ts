@@ -1,7 +1,8 @@
 // Signing in (docs/design/cloud-sync.md §4): the app sends Google's
 // id_token, we check it against Google's keys and our client ids, find or
 // make the account, and hand back a session token of our own. Only the
-// token's SHA-256 is stored.
+// token's SHA-256 is stored. The web Worker signs in through the same code
+// (Internal.signIn), with the nonce it sent Google.
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { P, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
@@ -11,13 +12,13 @@ import { ApiError, body, fail, newId, now, sha256hex } from "./http";
 const GOOGLE_KEYS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const DAY = 86_400_000;
 /** How long a session lasts since last used, by kind (§4.2). */
-const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
+export const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
 
-export interface Who { user: string; session: string; device: string }
+export interface Who { user: string; session: string; device: string; device_name: string }
 
 interface Identity { subject: string; email: string; name: string; picture: string | null; quota?: number }
 
-async function google(env: Env, token: string): Promise<Identity> {
+async function google(env: Env, token: string, nonce?: string): Promise<Identity> {
   if (env.DEV_AUTH === "1" && env.ENVIRONMENT === "dev" && token.startsWith("dev:")) {
     const email = token.slice(4);
     return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
@@ -35,6 +36,7 @@ async function google(env: Env, token: string): Promise<Identity> {
   try {
     const { payload: p } = await jwtVerify(token, GOOGLE_KEYS, { issuer: ["https://accounts.google.com", "accounts.google.com"], audience });
     if (p.email_verified !== true || typeof p.email !== "string" || typeof p.sub !== "string") fail("unauthorized", "the Google account's email isn't verified");
+    if (nonce !== undefined && p.nonce !== nonce) fail("unauthorized", "the Google sign-in doesn't match this request");
     return { subject: p.sub!, email: p.email as string, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null };
   } catch (e) {
     if (e instanceof ApiError) throw e;
@@ -45,10 +47,15 @@ async function google(env: Env, token: string): Promise<Identity> {
 export async function signIn(env: Env, req: Request): Promise<SignedIn> {
   const b = await body<GoogleSignIn>(req);
   if (typeof b.id_token !== "string") fail("bad_request", "id_token");
-  const id = await google(env, b.id_token);
+  return signInWith(env, b, req.headers.get(P.headers.app) ?? "");
+}
+
+/** Finds or makes the account behind a Google id_token and opens a session of the platform's kind. */
+export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, nonce?: string): Promise<SignedIn> {
+  const id = await google(env, b.id_token, nonce);
   const t = now();
   let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(id.subject).first<any>();
-  if (row?.deleted_at) fail("forbidden", "this account was deleted");
+  if (row?.deleted_at) fail("forbidden", "this account is being deleted");
   if (!row) {
     const uid = newId("u_");
     const quota = id.quota ?? P.quota_bytes;
@@ -65,7 +72,7 @@ export async function signIn(env: Env, req: Request): Promise<SignedIn> {
   const token = `qs_${newId("")}${newId("")}`;
   await env.DB.batch([
     env.DB.prepare("INSERT INTO sessions (token_hash, user_id, kind, device_id, device_name, platform, app_version, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? ""), String(b.platform ?? ""), req.headers.get(P.headers.app) ?? "", t, t, t + LIFETIME[kind]),
+      .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? "").slice(0, 200), String(b.platform ?? ""), appVersion.slice(0, 100), t, t, t + LIFETIME[kind]),
     env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sign_in', ?, ?)").bind(row.id, kind, t),
   ]);
   const user: User = { id: row.id, email: id.email, name: id.name, picture: id.picture, plan: row.plan ?? "beta" };
@@ -77,13 +84,13 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   const token = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1];
   if (!token) return fail("unauthorized", "sign in");
   const hash = await sha256hex(token);
-  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
+  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
   const t = now();
   if (!s || s.revoked_at || s.deleted_at || s.expires_at < t) return fail("unauthorized", "the sign-in ran out; sign in again");
   if (t - s.last_seen > 3_600_000) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
   }
-  return { user: s.user_id, session: hash, device: s.device_id };
+  return { user: s.user_id, session: hash, device: s.device_id, device_name: s.device_name ?? "" };
 }
 
 export async function signOut(env: Env, who: Who) {

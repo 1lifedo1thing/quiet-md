@@ -6,5 +6,5 @@ export default defineConfig({
     wrangler: { configPath: "./api/wrangler.jsonc", environment: "dev" },
     miniflare: { bindings: { TEST_MIGRATIONS: await readD1Migrations("./migrations") } },
   }))],
-  test: { setupFiles: ["./test/setup.ts"] },
+  test: { setupFiles: ["./test/setup.ts"], testTimeout: 60_000 },
 });

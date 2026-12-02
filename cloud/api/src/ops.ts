@@ -1,0 +1,193 @@
+// Account-level operations, shared by the HTTP routes (index.ts) and the
+// web Worker, which reaches them over a service binding (Internal) with the
+// user id of its own cookie session. Every query is scoped by that user id.
+
+import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type Me, type SignedIn, type Status } from "../../shared/api";
+import { signInWith } from "./auth";
+import type { Env } from "./env";
+import { ApiError, fail, newId, now, sha256hex } from "./http";
+
+const DAY = 86_400_000;
+/** How long a deleted library can be brought back (§0.2). */
+export const UNDELETE_DAYS = 30;
+/** Exports a person may start in a day. */
+const EXPORTS_PER_DAY = 5;
+
+export function library(r: any): LibraryBody {
+  return { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+}
+
+const account = (env: Env, user: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user));
+
+export async function me(env: Env, user: string): Promise<Me> {
+  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first<any>();
+  if (!u) fail("not_found", "no such account");
+  return {
+    user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
+    usage: await account(env, user).usage(),
+    limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
+  };
+}
+
+export async function libraries(env: Env, user: string): Promise<LibraryBody[]> {
+  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all<any>();
+  return rows.results.map(library);
+}
+
+export async function deletedLibraries(env: Env, user: string): Promise<DeletedLibrary[]> {
+  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ? ORDER BY deleted_at DESC").bind(user, now() - UNDELETE_DAYS * DAY).all<any>();
+  return rows.results.map((r) => ({ ...library(r), deleted: r.deleted_at, purge_at: r.deleted_at + UNDELETE_DAYS * DAY }));
+}
+
+/** Restorable for 30 days; removed for good by the hourly Cron after that. */
+export async function deleteLibrary(env: Env, user: string, id: string) {
+  const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
+  if (!r.meta.changes) fail("not_found", "no such library");
+}
+
+export async function undeleteLibrary(env: Env, user: string, id: string): Promise<LibraryBody> {
+  const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?").bind(id, user, now() - UNDELETE_DAYS * DAY).first<any>();
+  if (!row) fail("not_found", "no deleted library with that id in the last 30 days");
+  await env.DB.prepare("UPDATE libraries SET deleted_at = NULL WHERE id = ? AND user_id = ?").bind(id, user).run();
+  return library(row);
+}
+
+/**
+ * Deleting the account (§5.5): every session ends now and the account is
+ * marked; its Durable Object then removes all of it in the background.
+ */
+export async function deleteAccount(env: Env, user: string, confirm: unknown) {
+  const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first<{ email: string }>();
+  if (!u) fail("not_found", "no such account");
+  if (typeof confirm !== "string" || confirm.trim().toLowerCase() !== u!.email.toLowerCase()) fail("bad_request", "type the account's email to confirm");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, user),
+    env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user),
+  ]);
+  await account(env, user).startPurge(user);
+}
+
+function exportBody(r: any, url: string | null = null): Export {
+  return { id: r.id, status: r.status, history: !!r.history, created: r.created_at, ready: r.ready_at ?? null, expires: r.expires_at ?? null, bytes: r.bytes, files: r.files, url };
+}
+
+export async function startExport(env: Env, user: string, history: boolean): Promise<Export> {
+  const t = now();
+  const running = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? AND status = 'running'").bind(user).first<any>();
+  if (running) return exportBody(running);
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM exports WHERE user_id = ? AND created_at > ?").bind(user, t - DAY).first<{ n: number }>();
+  if ((n?.n ?? 0) >= EXPORTS_PER_DAY) fail("rate_limited", `at most ${EXPORTS_PER_DAY} exports a day`, { retry_after: 3600 });
+  const id = newId("x_");
+  const row = { id, user_id: user, status: "running", history: history ? 1 : 0, r2_key: `exports/${user}/${id}.zip`, bytes: 0, files: 0, created_at: t };
+  await env.DB.prepare("INSERT INTO exports (id, user_id, status, history, r2_key, created_at) VALUES (?, ?, 'running', ?, ?, ?)").bind(id, user, row.history, row.r2_key, t).run();
+  if (!(await account(env, user).startExport(user, id, history))) {
+    await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ?").bind(id).run();
+    fail("rate_limited", "an export is already being made", { retry_after: 60 });
+  }
+  return exportBody(row);
+}
+
+export async function exportsOf(env: Env, user: string): Promise<Export[]> {
+  const rows = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").bind(user).all<any>();
+  return rows.results.map((r) => exportBody(r));
+}
+
+/** An export's state; while it's ready, with a fresh one-time link (earlier links stop working). */
+export async function exportStatus(env: Env, user: string, id: string): Promise<Export> {
+  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ? AND user_id = ?").bind(id, user).first<any>();
+  if (!r) fail("not_found", "no such export");
+  if (r.status !== "ready" || r.expires_at < now()) return exportBody(r);
+  const token = newId("") + newId("");
+  await env.DB.prepare("UPDATE exports SET token_hash = ? WHERE id = ? AND user_id = ?").bind(await sha256hex(token), id, user).run();
+  return exportBody(r, `${env.PUBLIC_API.replace(/\/$/, "")}/v1/exports/${id}/${token}`);
+}
+
+/** The one-time link: streams the zip once, then removes it. No session: the link is the key. */
+export async function downloadExport(env: Env, ctx: ExecutionContext, id: string, token: string): Promise<Response> {
+  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ?").bind(id).first<any>();
+  const gone = () => fail("not_found", "this download link was used already or has expired; make a new export");
+  if (!r || r.status !== "ready" || !r.token_hash || r.expires_at < now() || r.token_hash !== (await sha256hex(token))) return gone();
+  const used = await env.DB.prepare("UPDATE exports SET status = 'downloaded', token_hash = NULL WHERE id = ? AND token_hash = ? AND status = 'ready'").bind(id, r.token_hash).run();
+  if (used.meta.changes !== 1) return gone();
+  const o = await env.OBJECTS.get(r.r2_key);
+  if (!o) return gone();
+  const { readable, writable } = new FixedLengthStream(o.size);
+  ctx.waitUntil(o.body.pipeTo(writable).then(() => env.OBJECTS.delete(r.r2_key)).catch(() => { /* cut short: the hourly Cron removes it at expiry */ }));
+  const day = new Date(r.created_at).toISOString().slice(0, 10);
+  return new Response(readable, { headers: {
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename="Quiet export ${day}.zip"`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  } });
+}
+
+export function status(env: Env): Status {
+  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null };
+}
+
+/**
+ * The hourly Cron: finds what is due and hands it to the accounts' Durable
+ * Objects, which do the work in their own alarms. Bounded to stay inside one
+ * invocation's 50 subrequests; whatever is left is picked up next hour.
+ */
+export async function due(env: Env) {
+  const t = now();
+  // Libraries past their 30 days.
+  const libs = (await env.DB.prepare("SELECT l.id, l.user_id FROM libraries l JOIN users u ON u.id = l.user_id WHERE l.deleted_at IS NOT NULL AND l.deleted_at < ? AND u.deleted_at IS NULL LIMIT 200")
+    .bind(t - UNDELETE_DAYS * DAY).all<{ id: string; user_id: string }>()).results;
+  const byUser = new Map<string, string[]>();
+  for (const l of libs) byUser.set(l.user_id, [...(byUser.get(l.user_id) ?? []), l.id]);
+  for (const [user, ids] of [...byUser].slice(0, 10)) await account(env, user).dropLibraries(user, ids);
+  // Accounts being deleted whose purge hasn't finished: nudge them again (idempotent).
+  const gone = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 5").bind(t - 600_000).all<{ id: string }>()).results;
+  for (const u of gone) await account(env, u.id).startPurge(u.id);
+  // Exports past their 24 hours, and ones stuck for two days.
+  const old = (await env.DB.prepare("SELECT id, r2_key FROM exports WHERE status IN ('ready', 'downloaded') AND expires_at IS NOT NULL AND expires_at < ? LIMIT 500").bind(t).all<{ id: string; r2_key: string }>()).results;
+  if (old.length) await env.OBJECTS.delete(old.map((e) => e.r2_key));
+  const stmts = [];
+  for (let i = 0; i < old.length; i += 90) {
+    const ids = old.slice(i, i + 90).map((e) => e.id);
+    stmts.push(env.DB.prepare(`UPDATE exports SET status = CASE status WHEN 'ready' THEN 'expired' ELSE status END, expires_at = NULL, token_hash = NULL WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids));
+  }
+  stmts.push(env.DB.prepare("UPDATE exports SET status = 'failed' WHERE status = 'running' AND created_at < ?").bind(t - 2 * DAY));
+  stmts.push(env.DB.prepare("DELETE FROM exports WHERE status != 'running' AND created_at < ? AND expires_at IS NULL").bind(t - 30 * DAY));
+  await env.DB.batch(stmts);
+  // Accounts whose daily collection hasn't run for two days (their alarm schedules it; this is the safety net).
+  const late = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NULL AND created_at < ? AND (gc_at IS NULL OR gc_at < ?) ORDER BY gc_at LIMIT 15").bind(t - 2 * DAY, t - 2 * DAY).all<{ id: string }>()).results;
+  for (const u of late) await account(env, u.id).scheduleGc(u.id);
+}
+
+type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string; retry_after?: number };
+
+async function wrap<T>(f: () => Promise<T>): Promise<Result<T>> {
+  try { return { ok: true, value: await f() }; }
+  catch (e) {
+    if (e instanceof ApiError) return { ok: false, code: e.code, message: e.message, ...(e.extra.retry_after ? { retry_after: e.extra.retry_after } : {}) };
+    console.error(e);
+    return { ok: false, code: "internal", message: "something went wrong on our side" };
+  }
+}
+
+/**
+ * What the web Worker may call (index.ts exports it as the `Internal`
+ * entrypoint of a service binding). It is trusted with a user id; it got it
+ * from its own session cookie. Failures come back as values, codes intact.
+ */
+export function internalApi(env: Env) {
+  return {
+    signIn: (idToken: string, nonce: string | null, deviceName: string): Promise<Result<SignedIn>> =>
+      wrap(() => signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined)),
+    me: (user: string) => wrap(() => me(env, user)),
+    libraries: (user: string) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })),
+    deleteLibrary: (user: string, id: string) => wrap(() => deleteLibrary(env, user, id)),
+    undeleteLibrary: (user: string, id: string) => wrap(() => undeleteLibrary(env, user, id)),
+    deleteAccount: (user: string, confirm: string) => wrap(() => deleteAccount(env, user, confirm)),
+    startExport: (user: string, history: boolean) => wrap(() => startExport(env, user, history)),
+    exports: (user: string) => wrap(() => exportsOf(env, user)),
+    exportStatus: (user: string, id: string) => wrap(() => exportStatus(env, user, id)),
+    status: () => wrap(async () => status(env)),
+  };
+}
+export type InternalApi = ReturnType<typeof internalApi>;

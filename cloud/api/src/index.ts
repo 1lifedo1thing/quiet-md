@@ -1,19 +1,38 @@
 // Worker "api" (api.quiet.md): the routes of docs/design/cloud-sync.md §3.
-// Every route but /v1/status and sign-in needs a session; libraries and
-// objects are always looked up under the session's account, and blobs are
-// kept under `u/<user id>/` in R2, so one account can never reach another's.
+// Every route but /v1/status, sign-in and an export's one-time link needs a
+// session; libraries and objects are always looked up under the session's
+// account, and blobs are kept under `u/<user id>/` in R2, so one account can
+// never reach another's. The hourly Cron (`scheduled`) hands due work to the
+// accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
-import { P, encodeBatch, type Libraries, type Library as LibraryBody, type Me, type MoveHead, type NewLibrary, type RenameLibrary, type Shas, type Status } from "../../shared/api";
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { P, encodeBatch, type DeleteAccount, type MoveHead, type NewExport, type NewLibrary, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
 import { decodeBatch } from "../../shared/api";
 import { authenticate, signIn, signOut, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
+import { blobKey } from "./jobs";
+import type { Moved } from "./library";
+import * as ops from "./ops";
 
 export { Account } from "./account";
 export { Library } from "./library";
 
-const blobKey = (user: string, sha: string) => `u/${user}/o/${sha}`;
+/** The web Worker's way in (a service binding with `entrypoint: "Internal"`); not reachable from the Internet. */
+export class Internal extends WorkerEntrypoint<Env> {
+  private api = ops.internalApi(this.env);
+  signIn(idToken: string, nonce: string | null, deviceName: string) { return this.api.signIn(idToken, nonce, deviceName); }
+  me(user: string) { return this.api.me(user); }
+  libraries(user: string) { return this.api.libraries(user); }
+  deleteLibrary(user: string, id: string) { return this.api.deleteLibrary(user, id); }
+  undeleteLibrary(user: string, id: string) { return this.api.undeleteLibrary(user, id); }
+  deleteAccount(user: string, confirm: string) { return this.api.deleteAccount(user, confirm); }
+  startExport(user: string, history: boolean) { return this.api.startExport(user, history); }
+  exports(user: string) { return this.api.exports(user); }
+  exportStatus(user: string, id: string) { return this.api.exportStatus(user, id); }
+  status() { return this.api.status(); }
+}
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -25,6 +44,9 @@ export default {
       return errorResponse(new ApiError("internal", "something went wrong on our side"));
     }
   },
+  async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(ops.due(env));
+  },
 } satisfies ExportedHandler<Env>;
 
 async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -33,10 +55,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const m = req.method;
   const is = (method: string, ...path: string[]) => m === method && parts.length === path.length && path.every((p, i) => p === "*" || p === parts[i]);
 
-  if (is("GET", "v1", "status")) {
-    const s: Status = { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null };
-    return json(s);
-  }
+  if (is("GET", "v1", "status")) return json(ops.status(env));
+  // Opened by a browser: no protocol header, no session.
+  if (is("GET", "v1", "exports", "*", "*")) return ops.downloadExport(env, ctx, parts[2], parts[3]);
   const protocol = Number(req.headers.get(P.headers.protocol));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
 
@@ -47,11 +68,18 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (!(await account.take("requests", 1, P.requests_per_minute, 60_000))) fail("rate_limited", "too many requests", { retry_after: 10 });
 
   if (is("POST", "v1", "auth", "logout")) { await signOut(env, who); return json({}); }
-  if (is("GET", "v1", "me")) return json(await me(env, who, account));
+  if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));
+  if (is("DELETE", "v1", "me")) { await ops.deleteAccount(env, who.user, (await body<DeleteAccount>(req)).confirm); return json({}, 202); }
+  if (is("POST", "v1", "me", "export")) {
+    const b = req.headers.get("Content-Length") === "0" ? {} : await body<NewExport>(req).catch(() => ({} as NewExport));
+    return json(await ops.startExport(env, who.user, b.history === true), 202);
+  }
+  if (is("GET", "v1", "me", "export")) return json({ exports: await ops.exportsOf(env, who.user) });
+  if (is("GET", "v1", "me", "export", "*")) return json(await ops.exportStatus(env, who.user, parts[3]));
 
   if (is("GET", "v1", "libraries")) {
-    const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(who.user).all<any>();
-    return json({ libraries: rows.results.map(library) } satisfies Libraries);
+    if (url.searchParams.get("deleted") === "1") return json({ libraries: await ops.deletedLibraries(env, who.user) });
+    return json({ libraries: await ops.libraries(env, who.user) });
   }
   if (is("POST", "v1", "libraries")) {
     const b = await body<NewLibrary>(req);
@@ -60,8 +88,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
     const id = newId("l_"), t = now();
     await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, t, t).run();
-    return json(library({ id, name, format: b.format, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
+    return json(ops.library({ id, name, format: b.format, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
   }
+  if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));
   if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url);
 
   if (is("POST", "v1", "objects", "missing")) {
@@ -82,47 +111,33 @@ function checkShas(shas: unknown): string[] {
   return shas as string[];
 }
 
-function library(r: any): LibraryBody {
-  return { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
-}
-
-async function me(env: Env, who: Who, account: DurableObjectStub<import("./account").Account>): Promise<Me> {
-  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ?").bind(who.user).first<any>();
-  return {
-    user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
-    usage: await account.usage(),
-    limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
-  };
-}
-
 async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who, id: string, rest: string[], url: URL): Promise<Response> {
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first<any>();
   if (!row) fail("not_found", "no such library");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
-  if (m === "GET" && r === "") return json(library(row));
+  if (m === "GET" && r === "") return json(ops.library(row));
   if (m === "PATCH" && r === "") {
     const b = await body<RenameLibrary>(req);
     const name = typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if (!name) fail("bad_request", "name");
     await env.DB.prepare("UPDATE libraries SET name = ?, updated_at = ? WHERE id = ?").bind(name, now(), id).run();
-    return json(library({ ...row, name }));
+    return json(ops.library({ ...row, name }));
   }
-  if (m === "DELETE" && r === "") {
-    // Restorable for 30 days from the account page; removed for good by the deletion queue after that.
-    await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ?").bind(now(), id).run();
-    return json({});
-  }
+  if (m === "DELETE" && r === "") { await ops.deleteLibrary(env, who.user, id); return json({}); }
   if (m === "GET" && r === "head") return json(await lib.head());
   if (m === "POST" && r === "head") {
     const b = await body<MoveHead>(req);
     if (!isSha(b.commit) || !(b.expect === null || isSha(b.expect))) fail("bad_request", "expect and commit");
-    const moved = await lib.move(who.user, b.expect, b.commit, who.device);
-    if (!moved.ok) fail(moved.code, moved.message, { ...(moved.missing ? { missing: moved.missing } : {}), ...(moved.retry_after ? { retry_after: moved.retry_after } : {}) });
-    const ok = moved as Extract<typeof moved, { ok: true }>;
-    // The indexes catch up after answering: the head is what counts.
-    ctx.waitUntil(index(env, id, ok.head.commit!, ok.head.seq, ok.entry.time, ok.entry.device_name, ok.changes));
-    return json(ok.head);
+    return moved(env, ctx, id, await lib.move(who.user, b.expect, b.commit, who.device));
+  }
+  if (m === "POST" && r === "restore") {
+    const b = await body<Restore>(req);
+    if (!isSha(b.commit)) fail("bad_request", "commit");
+    const res = await lib.restore(who.user, b.commit, who.device, who.device_name || "Quiet");
+    if (res.ok && "unchanged" in res) return json(res.head);
+    if (res.ok) ctx.waitUntil(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'restore', ?, ?)").bind(who.user, id, now()).run());
+    return moved(env, ctx, id, res as Moved);
   }
   if (m === "GET" && r === "log") {
     const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
@@ -144,10 +159,20 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   return fail("not_found", `no route ${m} ${url.pathname}`);
 }
 
-async function index(env: Env, lib: string, commit: string, seq: number, time: number, device: string, changes: { path: string; sha: string | null; size: number }[]) {
+/** The answer to a head move (or a restore): the head, with the indexes catching up after answering. */
+function moved(env: Env, ctx: ExecutionContext, id: string, res: Moved): Response {
+  if (!res.ok) fail(res.code, res.message, { ...(res.missing ? { missing: res.missing } : {}), ...(res.retry_after ? { retry_after: res.retry_after } : {}) });
+  const ok = res as Extract<Moved, { ok: true }>;
+  ctx.waitUntil(index(env, id, ok));
+  return json(ok.head);
+}
+
+async function index(env: Env, lib: string, m: Extract<Moved, { ok: true }>) {
+  const { head, entry } = m;
   const ins = env.DB.prepare("INSERT OR IGNORE INTO file_versions (library_id, path, seq, commit_sha, sha, size, time, device_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  const stmts = changes.map((c) => ins.bind(lib, c.path, seq, commit, c.sha, c.size, time, device));
-  stmts.push(env.DB.prepare("UPDATE libraries SET head = ?, updated_at = ? WHERE id = ?").bind(commit, now(), lib));
+  const stmts = m.changes.map((c) => ins.bind(lib, c.path, head.seq, head.commit, c.sha, c.size, entry.time, entry.device_name));
+  // Only forward: a slower index of an older move never overwrites a newer one.
+  stmts.push(env.DB.prepare("UPDATE libraries SET head = ?, seq = ?, bytes = ?, files = ?, updated_at = ? WHERE id = ? AND seq < ?").bind(head.commit, head.seq, m.bytes, m.files, now(), lib, head.seq));
   for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
 }
 
