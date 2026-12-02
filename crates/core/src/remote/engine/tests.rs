@@ -202,6 +202,90 @@ fn a_rename_is_a_removal_and_an_addition() {
     assert_eq!(b.files(), map(&[("新/甲.xml", "甲")]));
 }
 
+fn mv(d: &Device, from: &str, to: &str) { let s = d.read(from).unwrap(); d.remove(from); d.write(to, &s) }
+
+/// Moved on one side, changed on the other: one file, at the new path, with the change.
+#[test]
+fn a_move_meets_a_change() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("甲.xml", "1");
+    a.write("乙.xml", "1");
+    a.sync(&r);
+    b.sync(&r);
+    // Moved here first, changed there.
+    mv(&a, "甲.xml", "f/甲.xml");
+    b.write("甲.xml", "2");
+    // Changed here first, moved there.
+    a.write("乙.xml", "2");
+    mv(&b, "乙.xml", "g/乙.xml");
+    a.sync(&r);
+    b.sync(&r);
+    a.sync(&r);
+    let want = map(&[("f/甲.xml", "2"), ("g/乙.xml", "2")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+}
+
+#[test]
+fn a_move_meets_a_change_the_other_way_round() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("甲.xml", "1");
+    a.sync(&r);
+    b.sync(&r);
+    b.write("甲.xml", "2");
+    b.sync(&r);
+    mv(&a, "甲.xml", "f/甲.xml");
+    a.sync(&r);
+    b.sync(&r);
+    let want = map(&[("f/甲.xml", "2")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+}
+
+/// Both moved it, to different places: the later name wins, no second copy.
+#[test]
+fn both_moving_a_file_keeps_one() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("甲.xml", "1");
+    a.sync(&r);
+    b.sync(&r);
+    mv(&a, "甲.xml", "a.xml");
+    mv(&b, "甲.xml", "b.xml");
+    a.sync(&r);
+    b.sync(&r);
+    a.sync(&r);
+    let want = map(&[("b.xml", "1")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+}
+
+/// A folder renamed on one side while the other adds to it: the addition lands in the renamed folder.
+#[test]
+fn an_addition_follows_its_folders_rename() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("旧/甲.xml", "甲");
+    a.write("旧/子/乙.xml", "乙");
+    a.sync(&r);
+    b.sync(&r);
+    mv(&a, "旧/甲.xml", "新/甲.xml");
+    mv(&a, "旧/子/乙.xml", "新/子/乙.xml");
+    b.write("旧/丙.xml", "丙");
+    b.write("旧/子/丁.xml", "丁");
+    // And the other way round, renamed there first.
+    b.sync(&r);
+    a.sync(&r);
+    b.sync(&r);
+    let want = map(&[("新/甲.xml", "甲"), ("新/子/乙.xml", "乙"), ("新/丙.xml", "丙"), ("新/子/丁.xml", "丁")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+    mv(&b, "新/甲.xml", "再/甲.xml");
+    mv(&b, "新/子/乙.xml", "再/子/乙.xml");
+    mv(&b, "新/丙.xml", "再/丙.xml");
+    mv(&b, "新/子/丁.xml", "再/子/丁.xml");
+    a.write("新/戊.xml", "戊");
+    b.sync(&r);
+    a.sync(&r);
+    b.sync(&r);
+    assert_eq!(a.files().keys().filter(|p| !p.starts_with("再/")).count(), 0, "{:?}", a.files());
+    assert_eq!((a.files(), remote_text(&r)), (b.files(), b.files()));
+}
+
 #[test]
 fn pushed_first_elsewhere_pulls_and_tries_again() {
     let (r, a) = (FakeRemote::new(), Device::new("MacBook"));
@@ -520,9 +604,10 @@ fn random_two_device_syncs_lose_nothing() {
 /// it was this device's own last version).
 fn checked_sync(d: &Device, r: &FakeRemote, seed: u64) {
     let state = d.state();
-    let mine: Vec<String> = d.files().into_iter().filter(|(p, s)| synced(p) && state.files.get(p) != Some(&blob_sha(s.as_bytes()))).map(|(_, s)| s).collect();
-    let before = remote_text(r);
     let known: HashSet<String> = state.files.values().cloned().collect();
+    // Changed here (a file only moved, unchanged, may take the other side's change at its new path).
+    let mine: Vec<String> = d.files().into_iter().filter(|(p, s)| synced(p) && !known.contains(&blob_sha(s.as_bytes()))).map(|(_, s)| s).collect();
+    let before = remote_text(r);
     // Another device's push landing mid-sync replaces files too; only a quiet remote tells who did.
     let racing = r.racing();
     match d.sync_with(r, |o| o.retries = 2) {

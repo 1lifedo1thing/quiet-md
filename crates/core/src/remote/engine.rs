@@ -423,6 +423,10 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     theirs.retain(|p, _| synced(p));
     out.skipped = theirs.keys().filter(|p| !safe_path(p)).cloned().collect();
     theirs.retain(|p, _| safe_path(p));
+    let (mut ours, mut base) = (ours, base);
+    // The remote as it is, for the base from here on (`theirs` is rewritten with the moves still to make there).
+    let remote_files = theirs.clone();
+    let remote_moves = follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?;
 
     let paths: BTreeSet<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
     let mut acts = vec![];
@@ -491,10 +495,16 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         }
     }
 
+    // Moved here, changed there: the remote gets the move too, with the result.
+    for (from, to) in remote_moves {
+        push.insert(from, None);
+        if folder.exists(&to) { push.insert(to.clone(), Some(folder.read(&to)?)); }
+    }
+
     // Pulled and merged: the remote's head is the base from here on, also if
     // the push below is refused (then the next round merges from it).
     state.commit = head.clone();
-    state.files = theirs;
+    state.files = remote_files;
     let mut changes = vec![];
     for (p, bytes) in push {
         let size = bytes.as_ref().map_or(0, |b| b.len() as u64);
@@ -530,6 +540,91 @@ fn finish(dir: &Path, state: &State) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Files one side moved unchanged since `base` (by contents: a file gone
+/// from its path whose exact bytes turned up at one new path), from → to.
+fn moves(base: &BTreeMap<String, Sha>, side: &BTreeMap<String, Sha>) -> BTreeMap<String, String> {
+    let mut gone: HashMap<&Sha, Vec<&String>> = HashMap::new();
+    let mut new: HashMap<&Sha, Vec<&String>> = HashMap::new();
+    for (p, s) in base { if !side.contains_key(p) { gone.entry(s).or_default().push(p) } }
+    for (p, s) in side { if !base.contains_key(p) { new.entry(s).or_default().push(p) } }
+    gone.iter().filter_map(|(s, from)| match (from.as_slice(), new.get(s)?.as_slice()) { ([f], [t]) => Some(((*f).clone(), (*t).clone())), _ => None }).collect()
+}
+
+/// Folders a side moved whole (every file in it under its old path moved to
+/// the same place under one new path, and nothing left there), old → new.
+fn folder_moves(base: &BTreeMap<String, Sha>, side: &BTreeMap<String, Sha>, moved: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for (from, to) in moved {
+        let (f, t): (Vec<&str>, Vec<&str>) = (from.split('/').collect(), to.split('/').collect());
+        let k = f.iter().rev().zip(t.iter().rev()).take_while(|(a, b)| a == b).count();
+        if k == 0 || k >= f.len() || k >= t.len() { continue }
+        let (d, d2) = (f[..f.len() - k].join("/"), t[..t.len() - k].join("/"));
+        if out.iter().any(|(a, _)| *a == d) { continue }
+        let pre = format!("{d}/");
+        let whole = base.keys().filter(|p| p.starts_with(&pre)).all(|p| moved.get(p).is_some_and(|q| *q == format!("{d2}/{}", &p[pre.len()..])));
+        if whole && !side.keys().any(|p| p.starts_with(&pre)) { out.push((d, d2)) }
+    }
+    out
+}
+
+/// Renames (cloud-sync.md §6.2): a file one side moved and the other changed
+/// ends up once, at the new path, with the change, instead of twice. When
+/// both moved it, this side's name wins (the later). A file the other side
+/// added to a folder one side moved lands in the moved folder. Moves made
+/// here are done to the folder now; moves to make on the remote are
+/// returned (from → to) and `theirs` is rewritten as if they were made.
+/// `base` follows so the file still merges three ways.
+fn follow_moves(folder: &dyn Folder, base: &mut BTreeMap<String, Sha>, ours: &mut BTreeMap<String, Sha>, theirs: &mut BTreeMap<String, Sha>, out: &mut Outcome) -> Result<Vec<(String, String)>> {
+    let (mine, other) = (moves(base, ours), moves(base, theirs));
+    let (mine_dirs, other_dirs) = (folder_moves(base, ours, &mine), folder_moves(base, theirs, &other));
+    let mut remote = vec![];
+    let mut local = vec![];
+    for (from, to) in &other {
+        // Moved there, changed (and not moved) here: move it here too.
+        if mine.contains_key(from) || ours.contains_key(to) { continue }
+        if let Some(l) = ours.get(from) && Some(l) != base.get(from) { local.push((from.clone(), to.clone())) }
+    }
+    for (d, d2) in &other_dirs {
+        let pre = format!("{d}/");
+        for p in ours.keys().filter(|p| p.starts_with(&pre) && !base.contains_key(*p) && !theirs.contains_key(*p)) {
+            let to = format!("{d2}/{}", &p[pre.len()..]);
+            if !ours.contains_key(&to) && !theirs.contains_key(&to) { local.push((p.clone(), to)) }
+        }
+    }
+    for (from, to) in local {
+        let Some(sha) = ours.remove(&from) else { continue };
+        folder.write(&to, &folder.read(&from)?)?;
+        folder.remove(&from)?;
+        ours.insert(to.clone(), sha);
+        if let Some(b) = base.remove(&from) { base.insert(to.clone(), b); }
+        out.downloaded.extend([from, to]);
+    }
+    for (from, to) in &mine {
+        if theirs.contains_key(to) { continue }
+        // Moved here; there changed, or moved elsewhere: theirs comes here.
+        let at = match other.get(from) { Some(t) if t != to && !ours.contains_key(t) => t.clone(), Some(_) => continue, None => from.clone() };
+        let Some(r) = theirs.get(&at) else { continue };
+        if at == *from && Some(r) == base.get(from) { continue }
+        let r = r.clone();
+        theirs.remove(&at);
+        theirs.insert(to.clone(), r);
+        if let Some(b) = base.remove(from) { base.insert(to.clone(), b); }
+        remote.push((at, to.clone()));
+    }
+    for (d, d2) in &mine_dirs {
+        let pre = format!("{d}/");
+        let added: Vec<String> = theirs.keys().filter(|p| p.starts_with(&pre) && !base.contains_key(*p) && !ours.contains_key(*p)).cloned().collect();
+        for p in added {
+            let to = format!("{d2}/{}", &p[pre.len()..]);
+            if ours.contains_key(&to) || theirs.contains_key(&to) { continue }
+            let r = theirs.remove(&p).expect("listed");
+            theirs.insert(to.clone(), r);
+            remote.push((p, to));
+        }
+    }
+    Ok(remote)
 }
 
 /// The folder's synced files by id, reading only those whose size or time changed.

@@ -201,6 +201,16 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 
 ### 4.4 要用户在 Google Cloud Console 里建的东西
 
+**已建好（2026-12-02）**：Google Cloud 项目 `quiet-516421`（控制台 https://console.cloud.google.com/auth/clients?project=quiet-516421 ），不要再新建项目或客户端。
+
+- Web 客户端「Quiet Web (app.quiet.md)」：`314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com`
+  - JavaScript 来源：`https://staging.app.quiet.md`（正式域名上线时再加 `https://app.quiet.md`）；
+  - 重定向：`https://app.quiet.md/auth/google/callback`、`https://staging.app.quiet.md/auth/google/callback`、`http://localhost:8787/auth/google/callback`。
+- 桌面客户端「Quiet Desktop」：`314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com`
+- secret 只在维护者 Mac 的钥匙串：`quiet-google-web-secret`、`quiet-google-desktop-secret`（`security find-generic-password -s <名字> -w`）；Web 的同时在 web Worker 的 wrangler secret `GOOGLE_WEB_CLIENT_SECRET`。两个客户端各还有一条最初建的、已经没人知道的旧 secret（Web `****kgvj`、桌面 `****jNlO`），确认新的能用后在控制台停用并删除。
+
+下面是最初的清单（项目名等以上面为准）：
+
 1. 新建项目 `quiet-sync`。
 2. **OAuth 同意屏幕**：
    - 用户类型：External；
@@ -291,7 +301,7 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 
 ### 6.2 引擎要补的（`remote::engine`）
 
-- **改名检测**：FORMAT 6 的元数据分片按文档 id 记录 `path`。一个 id 在两边换了路径，就当作改名，内容照样三方合并，不变成「删一个、加一个」。
+- **改名检测**（已实现，`engine::follow_moves`）：一边的文件从原路径消失、同样的内容出现在唯一一个新路径，就当作改名（按内容认，不依赖元数据分片，GitHub 同步也受益）。另一边改了内容：结果只有一份，在新路径，带上改动，三方合并照常；两边改成不同名字：本机（后写者）的名字胜；一边把整个文件夹改名、另一边往旧文件夹里加文件：加的文件落进新文件夹。改名同时改了内容的，仍按「删一个、加一个」处理（不丢内容，只是多一份）。
 - **冲突交给回调**：GitHub 同步继续写冲突副本；云同步写冲突记录（6.5）。
 - **大文件**：分块上传和下载；部分下载写临时文件，校验完整后再换上。
 - **断点续传**：上传前先问缺哪些对象，天然幂等；大文件的每一块（8 MB）本身就是一个对象，断了重来时已传的块不再上传，不需要单独的分段上传接口。每轮同步结束才落盘 `State`，中途崩溃重来不会出错。
@@ -312,8 +322,9 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 
 ### 6.5 冲突记录
 
-- 位置：本机 `quiet-md/roots/<文件夹 key>/conflicts/<文档 id>/<时间>.json`。
-- 内容：`{path, theirs_bytes(base64), theirs_device, regions: [{block_range}], time}`。
+- 位置：本机 `quiet-md/roots/<文件夹 key>/conflicts/<路径哈希>/<时间>.json`（按文件在文件夹里的路径，改名时 `conflict::rename` 跟着走；不按文档 id，因为文件里没有 id，非文档文件也要能记）。
+- 内容：`{path, theirs(base64 整个文件), theirs_device, regions: [{parent, start, len, ours, theirs, head}], time}`：`parent/start/len` 是合并结果里那几块的位置，`ours/theirs` 是两边那几块的 DocxXML 片段（文档被改动后靠 `ours` 重新找到位置）；`regions` 为空表示整个文件冲突。
+- 引擎通过 `Options::record_conflict` 回调交出冲突（`engine::Found`），`conflict::from_found` 生成记录；提示条的三个按钮走 `conflict::apply(当前文件, 记录, Mine/Theirs/Both)`。
 - 编辑器读取后在对应块上方显示提示条；处理完删除这条记录。
 - 冲突记录只存在于发现冲突的那台设备，另一台收到的是合并结果，不会重复提示。
 
