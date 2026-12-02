@@ -678,8 +678,8 @@ impl Editor {
             return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, r, cx);
         }
         let shape = menus::MenuShape::of(&kind);
-        // 两端对齐只出现在正文段落上：标题与表格单元格不提供。
-        let offer_justify = shape == menus::MenuShape::Text && !matches!(kind, BlockKind::Heading { .. }) && !self.core.is_in_table(block);
+        // 两端对齐只出现在有正文的段落上：标题、表格单元格与引用容器不提供。
+        let offer_justify = menus::justify_offered(&self.core, block);
         let act = |a: BlockAct| {
             cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -1347,7 +1347,7 @@ impl Editor {
                     .child(item("ta-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
                     .child(item("ta-c", "align-center", crate::settings::text("居中对齐"), crate::shortcuts::hint("editor::AlignCenter", "⌘ + Shift + E"), Align::Center))
                     .child(item("ta-r", "align-right", crate::settings::text("右对齐"), crate::shortcuts::hint("editor::AlignRight", "⌘ + Shift + R"), Align::Right))
-                    .when(!matches!(head_kind, BlockKind::Heading { .. }), |d| {
+                    .when(menus::justify_offered(&self.core, s.block), |d| {
                         d.child(item("ta-j", "align-justify", crate::settings::text("两端对齐"), crate::shortcuts::hint("editor::AlignJustify", "⌘ + Shift + J"), Align::Justify))
                     });
                 Some(drop(Menu::Align, x_align).child(list).into_any_element())

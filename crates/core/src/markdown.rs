@@ -3145,6 +3145,21 @@ mod tests {
         assert_eq!(write_file(&doc, "", None).trim_end(), "| a | b | c |\n| --- | :---: | ---: |\n| 1 | 2 | 3 |");
     }
 
+    /// 两端对齐的表格列在 Markdown 里没有写法：列回退为 `---`，
+    /// 转换为 Markdown 时记一条 Loss::Align。
+    #[test]
+    fn justified_table_cells_lose_their_alignment() {
+        let cell = |s: &str, align: Align| {
+            let mut b = Block::new(BlockKind::Text, RichText::plain(s));
+            b.align = align;
+            TableCell { blocks: vec![b], ..TableCell::empty() }
+        };
+        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("h", Align::Left)], vec![cell("1", Align::Justify)]] };
+        let doc = Document { title: RichText::plain("t"), blocks: vec![Block::new(BlockKind::Table(t), RichText::default())], ..Default::default() };
+        assert_eq!(write_file(&doc, "", None).trim_end(), "| h |\n| --- |\n| 1 |");
+        assert!(losses(&doc).contains(&Loss::Align), "{:?}", losses(&doc));
+    }
+
     /// `![[a.png]]`, as Obsidian and its exports write it: beside the page,
     /// in the vault's attachment folder, or by a name only one file has.
     #[test]

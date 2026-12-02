@@ -1484,11 +1484,10 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    /// 两端对齐只作用于正文段落：与「…」菜单里出现该入口的块型一致，
-    /// 标题、表格（含单元格）等其它块一律跳过。
+    /// 两端对齐只作用于正文段落：与菜单里出现该入口的块型一致（标题、
+    /// 文档标题、表格单元格与引用容器跳过）。
     fn justify_allowed(&self, id: BlockId) -> bool {
-        !self.core.is_in_table(id)
-            && self.core.kind_of(id).is_some_and(|k| !matches!(k, BlockKind::Heading { .. }) && menus::MenuShape::of(k) == menus::MenuShape::Text)
+        menus::justify_offered(&self.core, id)
     }
 
     pub fn current_align(&self) -> Align {
