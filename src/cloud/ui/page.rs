@@ -1,12 +1,14 @@
 //! Settings › Sync: signed out, one sentence and 用 Google 登录; signing in, 请在浏览器中完成登录
 //! and 取消; signed in, who, the space, this computer's top-level folders each with its switch and
-//! state, the folders in the cloud that aren't here, then 退出登录 and 管理账号…. Drawn from a
+//! state, the folders in the cloud that aren't here (同步到这台电脑, one click), folders removed from
+//! the cloud in the last 30 days (找回), exporting everything as a zip, then 退出登录 and 注销账号. The
+//! account is managed here, not on a web page (docs/design/cloud-sync.md §0.2). Drawn from a
 //! [`CloudStatus`] alone, so the 组件库 panel shows every state.
 
 use super::*;
 use crate::design::{Avatar, Button, ButtonSize, Card, Item, Notice, Progress, Separator, Spinner, alpha, color, geo, icon};
 use crate::settings::group;
-use fdl_core::remote::cloud::api::Library;
+use fdl_core::remote::cloud::api::{DeletedLibrary, Export, Library};
 use gpui::prelude::FluentBuilder;
 
 /// The page's body under its title.
@@ -20,11 +22,13 @@ pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
             .child(account(name, email, picture.clone(), s, on))
             .child(folders(s, on))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
-            .child(footer(on)),
+            .children((!s.deleted.is_empty()).then(|| deleted(&s.deleted, on)))
+            .child(data(s.export.as_ref(), on))
+            .child(footer(true, on)),
         AccountState::Expired { email } => body
             .child(account("", email, None, s, on))
             .child(folders(s, on))
-            .child(footer(on)),
+            .child(footer(false, on)),
     }
 }
 
@@ -128,29 +132,75 @@ pub fn folders(s: &CloudStatus, on: &OnAct) -> Div {
     group("sync-folders", Some(tr("这台电脑上的文件夹", "Folders on this computer")), rows)
 }
 
-/// A library in the cloud with no folder here: name, size, when it last changed, and 下载到这台电脑….
+/// A library in the cloud with no folder here: name, size, when it last changed, and 同步到这台电脑 (one
+/// click: the folder appears in the sidebar, in 文稿, and syncs).
 pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
     let files = crate::localized_count!(l.files as usize, "{} 个文件", "{} file", "{} files", count(l.files));
     let desc = format!("{} · {files} · {}", size(l.bytes), crate::localized_format!("更新于 {}", "Changed {}", ago(l.updated)));
     div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
-        .child(Button::outline(SharedString::from(format!("sync-download-{}", l.id))).sized(ButtonSize::Sm).icon("cloud-download").label(tr("下载到这台电脑…", "Download to this computer…"))
-            .on_click(send(on, Act::Download(l.id.clone(), l.name.clone())))))
+        .child(Button::outline(SharedString::from(format!("sync-download-{}", l.id))).sized(ButtonSize::Sm).icon("cloud-download").label(tr("同步到这台电脑", "Sync to this computer"))
+            .on_click(send(on, Act::SyncHere(l.id.clone(), l.name.clone())))))
 }
 
 pub fn elsewhere(libs: &[Library], on: &OnAct) -> Div {
     group("sync-elsewhere", Some(tr("云端的其他文件夹", "More folders in the cloud")), libs.iter().map(|l| elsewhere_row(l, on).into_any_element()).collect())
 }
 
-fn footer(on: &OnAct) -> Div {
-    let row = |title: &str, desc: &str, control: Button| div().w_full().child(Item::new(title.to_string()).description(Some(desc.to_string())).child(control)).into_any_element();
-    group("sync-footer", None, vec![
-        row(tr("账号", "Account"), tr("在 app.quiet.md 查看用量、导出数据或删除账号。", "Usage, exporting your data and deleting the account are on app.quiet.md."),
-            Button::outline("sync-manage").sized(ButtonSize::Sm).label(tr("管理账号…", "Manage account…")).on_click(send(on, Act::ManageAccount))),
-        row(tr("退出登录", "Sign out"), tr("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this computer stay as they are; they just stop syncing."),
-            Button::outline("sync-sign-out").sized(ButtonSize::Sm).label(tr("退出登录", "Sign out")).on_click(send(on, Act::SignOut))),
+/// A folder removed from the cloud, kept 30 days: name, size, when, how long is left, and 找回.
+pub fn deleted_row(d: &DeletedLibrary, on: &OnAct) -> Div {
+    let l = &d.library;
+    let left = (d.purge_at.saturating_sub(crate::time::now() * 1000) / 86_400_000).max(1);
+    let desc = format!("{} · {} · {}", size(l.bytes), crate::localized_format!("删除于 {}", "Removed {}", ago(d.deleted)),
+        crate::localized_count!(left as usize, "{} 天后彻底删除", "deleted for good in {} day", "deleted for good in {} days", left));
+    div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
+        .child(Button::outline(SharedString::from(format!("sync-restore-{}", l.id))).sized(ButtonSize::Sm).label(tr("找回", "Restore"))
+            .on_click(send(on, Act::Restore(l.id.clone())))))
+}
+
+pub fn deleted(libs: &[DeletedLibrary], on: &OnAct) -> Div {
+    group("sync-deleted", Some(tr("最近从云端删除", "Recently removed from the cloud")), libs.iter().map(|d| deleted_row(d, on).into_any_element()).collect())
+}
+
+/// 导出数据: every folder in the cloud as one zip, made on the server; while it is made a spinner, then
+/// 下载 for a day.
+pub fn data(x: Option<&Export>, on: &OnAct) -> Div {
+    let now = crate::time::now() * 1000;
+    let start = |history: bool, label: &str| Button::outline(SharedString::from(format!("sync-export-{history}"))).sized(ButtonSize::Sm).label(label.to_string()).on_click(send(on, Act::StartExport(history))).into_any_element();
+    let fresh = || vec![start(false, tr("导出", "Export")), start(true, tr("连同历史版本导出", "Export with history"))];
+    let (desc, lead, controls): (String, Option<AnyElement>, Vec<AnyElement>) = match x {
+        Some(x) if x.status == "running" => (tr("正在打包，完成后在这里下载。可以先做别的。", "Packing it up; download it here when it’s done. Feel free to carry on meanwhile.").into(),
+            Some(Spinner::new(14.).id("sync-export-spin").into_any_element()), vec![]),
+        Some(x) if x.status == "ready" && x.expires.is_some_and(|e| e > now) => (
+            format!("{} · {} · {}", size(x.bytes), crate::localized_count!(x.files as usize, "{} 个文件", "{} file", "{} files", count(x.files)),
+                crate::localized_format!("{}前可以下载", "download by {}", crate::ui::format_time(x.expires.unwrap_or(0) / 1000))),
+            None,
+            vec![Button::primary("sync-export-download").sized(ButtonSize::Sm).icon("cloud-download").label(tr("下载", "Download")).on_click(send(on, Act::DownloadExport(x.id.clone()))).into_any_element(),
+                start(x.history, tr("重新导出", "Export again"))]),
+        Some(x) if x.status == "failed" => (tr("上次导出没有完成，请再试一次。", "The last export didn’t finish; try again.").into(), None, fresh()),
+        _ => (tr("把云端所有文件夹打包成一个 zip，里面是原样的文件。", "Pack every folder in the cloud into one zip of plain files.").into(), None, fresh()),
+    };
+    let g = geo();
+    group("sync-data", Some(tr("导出数据", "Export your data")), vec![
+        div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
+            .child(div().flex().items_start().gap(px(6.)).text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
+                .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
+                .child(div().flex_1().min_w_0().child(crate::ui::ui_para(desc))))
+            .when(!controls.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(8.)).children(controls)))
+            .into_any_element(),
     ])
 }
 
+/// 退出登录, and (signed in) 注销账号.
+fn footer(signed_in: bool, on: &OnAct) -> Div {
+    let row = |title: &str, desc: &str, control: Button| div().w_full().child(Item::new(title.to_string()).description(Some(desc.to_string())).child(control)).into_any_element();
+    let mut rows = vec![row(tr("退出登录", "Sign out"), tr("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this computer stay as they are; they just stop syncing."),
+        Button::outline("sync-sign-out").sized(ButtonSize::Sm).label(tr("退出登录", "Sign out")).on_click(send(on, Act::SignOut)))];
+    if signed_in {
+        rows.push(row(tr("注销账号", "Delete account"), tr("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Deletes the account and every folder in the cloud for good; the files on this computer stay."),
+            Button::destructive("sync-delete-account").sized(ButtonSize::Sm).label(tr("注销账号…", "Delete Account…")).on_click(send(on, Act::DeleteAccount))));
+    }
+    group("sync-footer", None, rows)
+}
 
 impl Workspace {
     pub(crate) fn sync_page(&self, cx: &mut Context<Self>) -> AnyElement {

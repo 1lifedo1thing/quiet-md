@@ -263,6 +263,16 @@ impl Api {
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
+    /// Libraries removed in the last 30 days, newest first.
+    pub fn deleted(&self) -> Result<Vec<api::DeletedLibrary>> { self.call::<api::DeletedLibraries>("GET", "/v1/libraries?deleted=1", None).map(|l| l.libraries) }
+    pub fn undelete(&self, id: &str) -> Result<Library> { self.call("POST", &format!("/v1/libraries/{id}/undelete"), None) }
+    /// Starts an export of every folder (with every older version when `history`); one at a time.
+    pub fn start_export(&self, history: bool) -> Result<api::Export> { self.call("POST", "/v1/me/export", Some(serde_json::to_value(api::NewExport { history }).expect("encodes"))) }
+    /// The account's exports, newest first; a ready one's `url` comes from [`Api::export`].
+    pub fn exports(&self) -> Result<Vec<api::Export>> { self.call::<api::Exports>("GET", "/v1/me/export", None).map(|e| e.exports) }
+    pub fn export(&self, id: &str) -> Result<api::Export> { self.call("GET", &format!("/v1/me/export/{id}"), None) }
+    /// Deletes the account and everything in the cloud (`confirm`: its email); the files on computers stay.
+    pub fn delete_account(&self, confirm: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", "/v1/me", Some(serde_json::to_value(api::DeleteAccount { confirm: confirm.into() }).expect("encodes"))).map(|_| ()) }
     /// A file's versions, newest first.
     pub fn history(&self, library: &str, path: &str) -> Result<Vec<FileVersion>> {
         self.call::<api::History>("GET", &format!("/v1/libraries/{library}/history?path={}", query(path)), None).map(|h| h.versions)
@@ -466,15 +476,23 @@ pub fn retry_at(e: &Error, failures: u32) -> Option<u64> {
 /// Links folder `key` at `path` with `join` (an existing library, chosen by
 /// the person), else the library it synced with before sync was turned off
 /// for it (if that is still in the cloud: put together with what the folder
-/// has now), else a new library named `name`.
+/// has now), else — the folder empty — the cloud folder named `name` that
+/// nothing here syncs with, else a new library named `name`.
 pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join: Option<&str>) -> Result<Link> {
     if home.other_sync(key) { return Err(Error::Local("this folder already syncs with GitHub".into())) }
     let c = home.load();
     if let Some(l) = c.link(key) { return Ok(l.clone()) }
+    let libraries = || api.libraries();
+    // A folder with nothing of its own yet (Quiet's `.quiet/` aside) and a cloud folder of the same name no
+    // other folder here syncs with: that is the one meant, so it is joined, not uploaded as a second.
+    let empty = || crate::remote::engine::Dir(path.to_path_buf()).list().is_ok_and(|l| l.iter().all(|f| f.path.starts_with(".quiet/")));
     let (library, merge) = match (join, c.former.get(key)) {
-        (Some(id), _) => (api.libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id, false),
-        (None, Some(id)) if api.libraries()?.iter().any(|l| &l.id == id) => (id.clone(), true),
-        (None, _) => (api.create(name)?.id, false),
+        (Some(id), _) => (libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id, false),
+        (None, Some(id)) if libraries()?.iter().any(|l| &l.id == id) => (id.clone(), true),
+        (None, _) => match libraries()?.into_iter().find(|l| l.name == name && !c.folders.iter().any(|x| x.library == l.id)) {
+            Some(l) if empty() => (l.id, true),
+            _ => (api.create(name)?.id, false),
+        },
     };
     let link = Link { key: key.into(), path: path.into(), library, merge, paused: false };
     let l = link.clone();

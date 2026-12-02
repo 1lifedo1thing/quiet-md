@@ -459,6 +459,7 @@ impl Workspace {
             Confirm::Migrate(_) => self.migrate_library(window, cx),
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
             Confirm::RemoveFromCloud(key, _) => crate::cloud::Cloud::remove_from_cloud(&key, cx),
+            Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
@@ -579,8 +580,14 @@ impl Workspace {
             ),
             Confirm::RemoveFromCloud(_, name) => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
-                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在账号页找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it from your account page for 30 days.").to_string(),
+                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it in Settings › Sync for 30 days.").to_string(),
                 crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
+            ),
+            Confirm::DeleteAccount(email) => (
+                crate::settings::tr("注销账号？", "Delete your account?").to_string(),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored. Folders and files on this computer stay.", email),
+                crate::settings::tr("注销账号", "Delete Account"),
                 true,
             ),
             Confirm::Convert { markdown, losses, .. } => (

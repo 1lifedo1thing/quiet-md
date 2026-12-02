@@ -12,7 +12,7 @@
 //! what they hold, so a download never meets an unsaved edit of the same
 //! file (and if one comes in between, the save refuses to write over it).
 
-use fdl_core::remote::cloud::api::{Library, Usage, User};
+use fdl_core::remote::cloud::api::{DeletedLibrary, Export, Library, Usage, User};
 use fdl_core::remote::cloud::live;
 use fdl_core::remote::cloud::local::{self, Device, Done, Home, Link, Run};
 use fdl_core::remote::cloud::status::{Phase, SyncState};
@@ -44,12 +44,19 @@ pub enum Event {
     Folder(String, SyncState),
     /// The service refused the session.
     Expired,
-    Account { usage: Option<Usage>, libraries: Option<Vec<Library>> },
+    Account { usage: Option<Usage>, libraries: Option<Vec<Library>>, deleted: Option<Vec<DeletedLibrary>>, export: Option<Option<Export>> },
+    /// A fresh one-time link to the latest export, to open in the browser; or why not.
+    ExportLink(Result<String, String>),
+    /// The account is gone from the service: sign out here.
+    AccountDeleted,
+    /// A library removed from the cloud is back: its folders here sync again.
+    Restored(String),
+    /// An account action failed (restoring, exporting, deleting): logged and shown.
+    Failed(String),
     SignedIn(Result<(User, String), String>),
     /// A folder linked (turning sync on), or why not.
     Linked(String, Result<Link, Error>),
     /// A library downloaded into a new folder under a stand-in key: (stand-in key, folder, library).
-    Downloaded(Result<(String, PathBuf, String), String>),
     /// Save what the windows hold, then answer.
     Flush(Sender<()>),
 }
@@ -95,10 +102,12 @@ pub struct Runtime {
     pub states: HashMap<String, SyncState>,
     pub usage: Option<Usage>,
     pub libraries: Vec<Library>,
+    pub deleted: Vec<DeletedLibrary>,
+    pub export: Option<Export>,
     pub signing_in: Option<Arc<AtomicBool>>,
     pub sign_in_error: Option<String>,
-    /// Downloads waiting for their folder to be added: (stand-in key, folder, library).
-    pub downloads: Vec<(String, PathBuf, String)>,
+    /// Cloud folders being brought to this computer, waiting for their folder to be listed: (folder, library).
+    pub joining: Vec<(PathBuf, String)>,
     /// Folders being turned on (a library being made or joined).
     pub linking: std::collections::HashSet<String>,
     last_account: Option<Instant>,
@@ -111,7 +120,7 @@ impl Runtime {
         let home = Home::new();
         let rt = Runtime {
             http: local::http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], signing_in: None, sign_in_error: None, downloads: vec![], linking: Default::default(), last_account: None,
+            usage: None, libraries: vec![], deleted: vec![], export: None, signing_in: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
         };
         std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
             let token = home.token();
@@ -163,7 +172,7 @@ impl Runtime {
             let me = api.me();
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
-            let _ = tx.send(Event::Account { usage: me.ok().map(|m| m.usage), libraries: api.libraries().ok() });
+            let _ = tx.send(Event::Account { usage: me.ok().map(|m| m.usage), libraries: api.libraries().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }
 
@@ -358,6 +367,19 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
 
 // ------------------------------------------------------------ actions off the main thread
 
+/// An account action off the main thread with a signed-in [`local::Api`]; its result as an event.
+pub fn account_action(home: Home, http: Arc<dyn Http + Send + Sync>, token: String, tx: Sender<Event>, name: &'static str, f: impl FnOnce(&local::Api) -> Result<Option<Event>, Error> + Send + 'static) {
+    background(name, move || {
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        match f(&api) {
+            Ok(Some(e)) => { let _ = tx.send(e); }
+            Ok(None) => {}
+            Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(e.to_string())); }
+        }
+    });
+}
+
 /// Where the account's picture at `url` is kept on this computer (GPUI's `img` has no HTTP client
 /// here, so the picture is fetched once and shown from the file).
 pub fn avatar_path(home: &Home, url: &str) -> PathBuf {
@@ -392,34 +414,6 @@ pub fn link(home: Home, http: Arc<dyn Http + Send + Sync>, token: String, key: S
         let _ = tx.send(Event::Linked(key, r));
     });
 }
-
-/// Downloads `library` into `into` (new or empty) under a stand-in key; the main thread then adds the folder.
-pub fn download(ctx: Ctx, library: String, into: PathBuf) {
-    background("cloud-download", move || {
-        let r = (|| -> Result<(String, PathBuf, String), Error> {
-            local::empty_dest(&into)?;
-            let temp = format!("download-{}", uuid::Uuid::new_v4().simple());
-            let link = Link { key: temp.clone(), path: into.clone(), library: library.clone(), merge: false, paused: false };
-            let report = |p: Phase, done: u64, total: u64| if total > 0 { let _ = ctx.events.send(Event::Folder(temp.clone(), SyncState::Syncing { phase: p, done, total, bytes: None })); };
-            if let Err(e) = local::sync_folder(&ctx.run(), &link, &|| false, &report) { let _ = std::fs::remove_dir_all(ctx.home.state_dir(&temp)); return Err(e) }
-            Ok((temp, into.clone(), library.clone()))
-        })();
-        let _ = ctx.events.send(Event::Downloaded(r.map_err(|e| e.to_string())));
-    });
-}
-
-/// The stand-in key's state becomes folder `key`'s, and the folder is linked.
-pub fn adopt_download(home: &Home, temp: &str, key: &str, path: &Path, library: &str) -> Result<(), Error> {
-    let to = home.state_dir(key);
-    if let Some(p) = to.parent() { let _ = std::fs::create_dir_all(p); }
-    let _ = std::fs::remove_dir_all(&to);
-    std::fs::rename(home.state_dir(temp), &to).map_err(|e| Error::Local(e.to_string()))?;
-    let link = Link { key: key.into(), path: path.into(), library: library.into(), merge: false, paused: false };
-    home.update(|c| { c.folders.retain(|x| x.key != key); c.folders.push(link) })?;
-    home.set_last_state(key, &SyncState::Synced { at: fdl_core::remote::cloud::now() });
-    Ok(())
-}
-
 
 #[cfg(test)]
 #[path = "runtime_tests.rs"]

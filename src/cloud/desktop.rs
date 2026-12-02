@@ -6,7 +6,7 @@ use super::runtime::{self, Event, Runtime};
 use super::{Cloud, Keep};
 use fdl_core::remote::cloud::api::FileVersion;
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
-use fdl_core::remote::cloud::local::{self, Home};
+use fdl_core::remote::cloud::local::{self, Home, Link};
 use fdl_core::remote::cloud::status::*;
 use fdl_core::remote::engine::{Dir, Folder};
 use fdl_core::remote::{Error, SyncRemote};
@@ -40,6 +40,8 @@ pub fn init(cx: &mut App) {
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx) } else if changed { rebuild(cx) }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
+                // an export being packed: its state every 4 s
+                else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
             });
         }
     }).detach();
@@ -64,10 +66,27 @@ fn apply(e: Event, cx: &mut App) {
             let _ = rt.home.update(|c| c.expired = true);
             rt.stop_all();
         }
-        Event::Account { usage, libraries } => {
+        Event::Account { usage, libraries, deleted, export } => {
             if usage.is_some() { rt.usage = usage }
             if let Some(l) = libraries { rt.libraries = l }
+            if let Some(d) = deleted { rt.deleted = d }
+            if let Some(x) = export { rt.export = x }
         }
+        Event::ExportLink(Ok(url)) => {
+            if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
+            if let Some(rt) = the(cx) { rt.refresh_account(true) }
+        }
+        Event::ExportLink(Err(m)) | Event::Failed(m) => {
+            if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
+                crate::design::toast::show(w, crate::design::Toast::new(crate::design::ToastTone::Error, m), cx);
+            }
+        }
+        Event::AccountDeleted => { sign_out(cx); }
+        Event::Restored(lib) => if let Some(rt) = the(cx) {
+            let keys: Vec<String> = rt.home.load().folders.iter().filter(|l| l.library == lib).map(|l| l.key.clone()).collect();
+            for k in keys { rt.states.insert(k.clone(), SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }); rt.sync_now(Some(&k)) }
+            rt.refresh_account(true);
+        },
         Event::SignedIn(r) => {
             rt.signing_in = None;
             match r {
@@ -82,15 +101,6 @@ fn apply(e: Event, cx: &mut App) {
                 Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
             }
         }
-        Event::Downloaded(Ok(d)) => {
-            let path = d.1.clone();
-            rt.downloads.push(d);
-            // Added as a folder picked in 添加文件夹 is; linked once it is listed.
-            if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-                let _ = h.update(cx, |w, window, cx| w.add_folders(&[path], window, cx));
-            }
-        }
-        Event::Downloaded(Err(m)) => runtime::log(&format!("cloud: download failed: {m}")),
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
     }
 }
@@ -106,12 +116,18 @@ fn adopt_downloads(cx: &mut App) {
     let store = cx.global::<crate::shared_store::SharedStore>().clone();
     let Some(rt) = the(cx) else { return };
     let mut adopted = false;
-    rt.downloads.retain(|(temp, path, lib)| {
+    let home = rt.home.clone();
+    let mut linked = vec![];
+    rt.joining.retain(|(path, lib)| {
         let Some(key) = store.folder_of_path(path) else { return true };
-        if let Err(e) = runtime::adopt_download(&rt.home, temp, &key, path, lib) { runtime::log(&format!("cloud: {e}")) }
+        // Its first sync brings the library down (put together with the `.quiet/` Quiet just made there).
+        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false };
+        if let Err(e) = home.update(|c| { c.folders.retain(|x| x.key != key); c.former.remove(&key); c.folders.push(link) }) { runtime::log(&format!("cloud: {e}")); return true }
+        linked.push(key);
         adopted = true;
         false
     });
+    for key in linked { rt.states.insert(key, SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None }); }
     if adopted { rt.reconcile(); rt.refresh_account(true) }
 }
 
@@ -140,8 +156,9 @@ pub fn rebuild(cx: &mut App) {
         };
         FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
     }).collect();
-    let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).cloned().collect() } else { vec![] };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere };
+    let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
+    let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, deleted, export };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
@@ -208,11 +225,22 @@ pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { r
 pub fn pause(key: &str, paused: bool, cx: &mut App) { if let Some(rt) = the(cx) { rt.pause(key, paused) } changed(cx) }
 pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_all(); rt.refresh_account(false) } }
 
+/// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in
+/// the sidebar at once, linked, and its first sync downloads it (retried like any sync), the sidebar's
+/// ring turning meanwhile.
 pub fn download(library: &str, into: PathBuf, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
-    let Some(ctx) = rt.ctx() else { return };
-    runtime::download(ctx, library.into(), into);
+    if rt.token.is_none() || rt.joining.iter().any(|(_, l)| l == library) || rt.home.load().folders.iter().any(|l| l.library == library) { return }
+    if let Err(e) = std::fs::create_dir_all(&into) { runtime::log(&format!("cloud: {}: {e}", into.display())); return }
+    rt.joining.push((into.clone(), library.into()));
+    // Added as a folder picked in 添加文件夹 is; linked once it is listed.
+    if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+        let _ = h.update(cx, |w, window, cx| w.add_folders(&[into], window, cx));
+    }
+    adopt_downloads(cx);
+    changed(cx)
 }
+
 
 pub fn remove_from_cloud(key: &str, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
@@ -230,6 +258,48 @@ pub fn remove_from_cloud(key: &str, cx: &mut App) {
     });
     rt.refresh_account(true);
     changed(cx)
+}
+
+/// Brings back a library removed from the cloud in the last 30 days; it shows in 云端的其他文件夹 again.
+pub fn restore(library: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.deleted.retain(|d| d.library.id != id);
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-restore", move |api| { api.undelete(&id)?; Ok(Some(Event::Restored(id))) });
+    changed(cx)
+}
+
+/// Starts an export of every folder in the cloud (with older versions when `history`).
+pub fn start_export(history: bool, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let tx = rt.events.clone();
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-export", move |api| {
+        let x = api.start_export(history)?;
+        let _ = tx.send(Event::Account { usage: None, libraries: None, deleted: None, export: Some(Some(x)) });
+        Ok(None)
+    });
+    changed(cx)
+}
+
+/// Opens the latest ready export's one-time link in the browser, which downloads the zip.
+pub fn download_export(id: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = id.to_string();
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-export-link", move |api| {
+        let x = api.export(&id)?;
+        Ok(Some(Event::ExportLink(x.url.ok_or_else(|| crate::settings::tr("这份导出已经过期，请重新导出。", "This export has expired; make a new one.").to_string()))))
+    });
+}
+
+/// Deletes the account and everything in the cloud; this computer signs out, its folders and files stay.
+pub fn delete_account(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let Some(email) = rt.home.load().user.map(|u| u.email) else { return };
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-delete-account", move |api| { api.delete_account(&email)?; Ok(Some(Event::AccountDeleted)) });
 }
 
 pub fn merge_first(key: &str, cx: &mut App) {

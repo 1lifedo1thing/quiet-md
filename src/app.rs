@@ -338,6 +338,8 @@ pub enum Confirm {
     RemoveFolder(String, String),
     /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
     RemoveFromCloud(String, String),
+    /// Settings › Sync's 注销账号 (the account's email): everything in the cloud is deleted.
+    DeleteAccount(String),
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?

@@ -361,6 +361,6 @@ pub fn status(home: &Home) -> CloudStatus {
         FolderSync { key: e.key.clone(), name: name_of(&e.path), library: link.map(|l| l.library.clone()), state, conflicts: home.conflicts(&e.key) }
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
-    CloudStatus { account, usage, folders, elsewhere }
+    CloudStatus { account, usage, folders, elsewhere, deleted: vec![], export: None }
 }
 

@@ -169,6 +169,45 @@ pub struct RenameLibrary { pub name: String }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Libraries { pub libraries: Vec<Library> }
 
+/// A library removed from the cloud, restorable until `purge_at` (`GET /v1/libraries?deleted=1`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedLibrary {
+    #[serde(flatten)]
+    pub library: Library,
+    pub deleted: u64,
+    pub purge_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedLibraries { pub libraries: Vec<DeletedLibrary> }
+
+/// `POST /v1/me/export`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewExport { pub history: bool }
+
+/// An export of the whole account (`POST /v1/me/export`, `GET /v1/me/export[/:id]`); `url` is a one-time
+/// download link, only while `ready`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Export {
+    pub id: String,
+    /// running, ready, downloaded, expired, failed.
+    pub status: String,
+    pub history: bool,
+    pub created: u64,
+    pub ready: Option<u64>,
+    pub expires: Option<u64>,
+    pub bytes: u64,
+    pub files: u64,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exports { pub exports: Vec<Export> }
+
+/// `DELETE /v1/me`: the account's email, as a guard against accidents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteAccount { pub confirm: String }
+
 /// `GET /v1/libraries/:id/head`; also the body of a 409 and of the live feed's `head`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head { pub commit: Option<Sha>, pub seq: u64 }

@@ -89,6 +89,26 @@ fn two_devices_offline_and_back() {
 }
 
 #[test]
+fn an_empty_folder_turned_on_joins_the_cloud_folder_of_its_name() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("周报.md", "a1");
+    let lib = turn_on(&a.home, &a.api(), "k", &a.root, "Notes", None).unwrap().library;
+    assert!(synced(&a.state()));
+    // B has only Quiet's own `.quiet/` in an empty folder of that name: on joins A's, and brings its files.
+    b.write(".quiet/format.json", "{}");
+    let l = turn_on(&b.home, &b.api(), "k", &b.root, "Notes", None).unwrap();
+    assert_eq!((l.library.as_str(), l.merge), (lib.as_str(), true));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    assert_eq!(b.files()["周报.md"], "a1");
+    assert_eq!(b.api().libraries().unwrap().len(), 1);
+    // A folder with files of its own is uploaded as a folder of its own, even with the same name.
+    let c = Pc::new(&cloud, "Air");
+    c.write("别的.md", "c");
+    assert_ne!(turn_on(&c.home, &c.api(), "k", &c.root, "Notes", None).unwrap().library, lib);
+}
+
+#[test]
 fn turning_sync_off_and_on_again_joins_the_same_library() {
     let cloud = Arc::new(FakeCloud::new());
     let a = Pc::new(&cloud, "Mac");

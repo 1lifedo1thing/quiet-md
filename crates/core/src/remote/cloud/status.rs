@@ -16,6 +16,12 @@ pub struct CloudStatus {
     pub folders: Vec<FolderSync>,
     /// Libraries in the cloud with no folder on this device (offered for download).
     pub elsewhere: Vec<Library>,
+    /// Libraries removed from the cloud in the last 30 days, restorable.
+    #[serde(default)]
+    pub deleted: Vec<super::api::DeletedLibrary>,
+    /// The account's latest export, if any.
+    #[serde(default)]
+    pub export: Option<super::api::Export>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
