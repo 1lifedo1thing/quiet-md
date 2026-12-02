@@ -997,6 +997,10 @@ fn local_base(root: &Path) -> PathBuf {
     else { dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md") }
 }
 
+/// This computer's application data folder (`quiet-md/`), a temporary one
+/// for tests and scripted runs (`QUIET_MD_HOME`): cloud sync keeps its state there.
+pub fn local_data_dir() -> PathBuf { local_base(Path::new("")) }
+
 const BAD_ID: &str = "无效的文档编号";
 const FROM_OUTSIDE: &str = "恢复的文档原是文档库以外的文件，已放进文档库";
 /// A 回收站 entry, or where it would go back to, that leads out of the library.

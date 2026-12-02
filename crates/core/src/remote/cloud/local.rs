@@ -1,0 +1,490 @@
+//! What this device keeps for cloud sync, and one sync of a folder, shared by
+//! the app (`src/cloud/runtime.rs`) and the CLI (`quiet sync`), which count as
+//! one device (cloud-sync.md §8): the same session, the same links, the same
+//! sync state, a lock per folder so the two never sync it at once.
+//!
+//! `<app data>/cloud/<api host>/`: `config.json` (the account, this device's
+//! id, which top-level folders sync with which library), `folders/<key>/`
+//! (the engine's [`State`], the last status), `objects/<user>/` (trees and
+//! commits). The session token is in the system keychain, or in `session`
+//! there for test runs (`QUIET_MD_HOME`, `QUIET_CLOUD_HOME`), which never
+//! touch the real app data nor the keychain.
+
+use super::api::{self, FileVersion, Libraries, Library, Log, Me, NewLibrary, SignedIn, User};
+use super::conflict;
+use super::status::{Phase, Reason, SyncState};
+use super::{QuietCloud, Session, now};
+use super::super::engine::{self, Dir, First, Folder, Local, Options, Outcome, State};
+use super::super::{Error, Http, Request, Result, SyncRemote, UreqHttp, safe_path};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const DEFAULT_API: &str = "https://api.quiet.md";
+/// A first upload commits this many files at most at a time (§6.4) …
+pub const BATCH_FILES: usize = if cfg!(test) { 50 } else { 500 };
+/// … or this many bytes.
+pub const BATCH_BYTES: u64 = 200 * 1024 * 1024;
+const KEYCHAIN_SERVICE: &str = "md.quiet.cloud";
+
+/// The service: `QUIET_CLOUD_API`, else `https://api.quiet.md`; no trailing `/`.
+pub fn api_base() -> String {
+    std::env::var("QUIET_CLOUD_API").ok().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_API.into())
+}
+
+/// `api.quiet.md` from `https://api.quiet.md`, a name for a folder.
+pub fn host(base: &str) -> String {
+    let h = base.split_once("://").map_or(base, |(_, r)| r);
+    h.split('/').next().unwrap_or(h).replace(':', "_")
+}
+
+/// The website beside the service: `app.quiet.md` for `api.quiet.md`, `staging.app…` for `staging.api…`.
+pub fn web_base(base: &str) -> String {
+    if base.contains("://api.") || base.contains(".api.") { base.replacen("api.", "app.", 1) } else { base.to_string() }
+}
+
+/// `macos`, `windows` or `linux`.
+pub fn platform() -> &'static str { match std::env::consts::OS { "macos" => "macos", "windows" => "windows", _ => "linux" } }
+
+/// `Quiet-App`: `<version>/<platform>` (the CLI says `cli`).
+pub fn app_header(platform: &str) -> String { format!("{}/{platform}", env!("CARGO_PKG_VERSION")) }
+
+/// HTTP for `base`, through `proxy` (`http://host:port`, the system's) when given; plain `http://` only for a local `wrangler dev`.
+pub fn http_for(base: &str, proxy: Option<&str>) -> Arc<dyn Http + Send + Sync> {
+    if base.starts_with("http://") { Arc::new(UreqHttp::local()) } else { Arc::new(UreqHttp::new(proxy)) }
+}
+
+fn local(p: &Path, e: impl std::fmt::Display) -> Error { Error::Local(format!("{}: {e}", p.display())) }
+
+// ------------------------------------------------------------ what this device keeps
+
+/// One top-level folder synced with one library.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    /// The top-level folder's key (`folders.json`) and where it is.
+    pub key: String,
+    pub path: PathBuf,
+    pub library: String,
+    /// The person chose to put the folder and the library together (`First::Merge`) on the first sync.
+    #[serde(default)]
+    pub merge: bool,
+    /// A first upload or download the person paused.
+    #[serde(default)]
+    pub paused: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    /// The id the service knows this device by (FORMAT 6's, or a fresh one for a test home).
+    #[serde(default)]
+    pub device_id: String,
+    /// Who is signed in; None signed out.
+    #[serde(default)]
+    pub user: Option<User>,
+    /// The service refused the session: sign in again (folders stay linked).
+    #[serde(default)]
+    pub expired: bool,
+    #[serde(default)]
+    pub folders: Vec<Link>,
+}
+
+impl Config {
+    pub fn link(&self, key: &str) -> Option<&Link> { self.folders.iter().find(|l| l.key == key) }
+    pub fn link_mut(&mut self, key: &str) -> Option<&mut Link> { self.folders.iter_mut().find(|l| l.key == key) }
+}
+
+/// This device as the service and commits name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device { pub id: String, pub name: String }
+
+/// Where this device keeps its cloud state for one service.
+#[derive(Clone, Debug)]
+pub struct Home {
+    /// The app data folder (`quiet-md/`): conflict records go in `roots/` there.
+    pub data: PathBuf,
+    pub base: String,
+    /// The token goes in the system keychain (the real app data), else in a file here.
+    keychain: bool,
+}
+
+impl Home {
+    /// This computer's, for the service `QUIET_CLOUD_API` names: `QUIET_CLOUD_HOME`
+    /// when set (each test device its own), else the app data (temporary for scripted runs).
+    pub fn new() -> Home {
+        let base = api_base();
+        match std::env::var_os("QUIET_CLOUD_HOME").filter(|v| !v.is_empty()) {
+            Some(d) => Home { data: PathBuf::from(d), base, keychain: false },
+            None => Home { data: crate::store::local_data_dir(), base, keychain: !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none() },
+        }
+    }
+
+    /// A home in `data` for `base`, the token kept in a file (tests).
+    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false } }
+
+    pub fn dir(&self) -> PathBuf { self.data.join("cloud").join(host(&self.base)) }
+    fn config_file(&self) -> PathBuf { self.dir().join("config.json") }
+    /// The engine's state and the last status of folder `key`.
+    pub fn state_dir(&self, key: &str) -> PathBuf { self.dir().join("folders").join(key) }
+    pub fn objects(&self, user: &str) -> PathBuf { self.dir().join("objects").join(user) }
+
+    pub fn load(&self) -> Config {
+        crate::vfs::read(self.config_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, c: &Config) -> Result<()> {
+        let p = self.config_file();
+        if let Some(d) = p.parent() { crate::vfs::create_dir_all(d).map_err(|e| local(d, e))? }
+        crate::store::write_atomic(&p, &serde_json::to_vec_pretty(c).expect("config encodes")).map_err(|e| local(&p, e))
+    }
+
+    /// `f` on the config, read and written under a lock (the app and the CLI may both change it).
+    pub fn update<T>(&self, f: impl FnOnce(&mut Config) -> T) -> Result<T> {
+        let _l = self.lock_file("config.lock", true)?;
+        let mut c = self.load();
+        let r = f(&mut c);
+        self.save(&c)?;
+        Ok(r)
+    }
+
+    fn lock_file(&self, name: &str, wait: bool) -> Result<Option<crate::vfs::File>> {
+        let p = self.dir().join(name);
+        if let Some(d) = p.parent() { crate::vfs::create_dir_all(d).map_err(|e| local(d, e))? }
+        let f = crate::vfs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).map_err(|e| local(&p, e))?;
+        if wait { f.lock().map_err(|e| local(&p, e))?; return Ok(Some(f)) }
+        match f.try_lock() { Ok(()) => Ok(Some(f)), Err(std::fs::TryLockError::WouldBlock) => Ok(None), Err(std::fs::TryLockError::Error(e)) => Err(local(&p, e)) }
+    }
+
+    /// Folder `key`'s sync lock, waiting (`wait`) or None when another process holds it.
+    pub fn folder_lock(&self, key: &str, wait: bool) -> Result<Option<crate::vfs::File>> { self.lock_file(&format!("folders/{key}.lock"), wait) }
+
+    /// This device: its id made once (FORMAT 6's own for the real app data) and its name.
+    pub fn device(&self) -> Result<Device> {
+        let d = crate::store::device();
+        let id = self.update(|c| {
+            if c.device_id.is_empty() { c.device_id = if self.keychain { d.id.clone() } else { uuid::Uuid::new_v4().to_string() } }
+            c.device_id.clone()
+        })?;
+        Ok(Device { id, name: d.label() })
+    }
+
+    // ------------------------------------------------------------ the session
+
+    fn token_file(&self) -> PathBuf { self.dir().join("session") }
+
+    fn entry(&self) -> Option<keyring::Entry> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
+
+    /// The session token, if signed in.
+    pub fn token(&self) -> Option<String> {
+        if let Some(e) = self.entry() && let Ok(t) = e.get_password() && !t.is_empty() { return Some(t) }
+        crate::vfs::read_to_string(self.token_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
+    /// Keeps the token in the keychain; where there is none (Linux without a
+    /// Secret Service), in a file only this user can read.
+    pub fn set_token(&self, token: &str) -> Result<()> {
+        if let Some(e) = self.entry() && e.set_password(token).is_ok() { let _ = crate::vfs::remove_file(self.token_file()); return Ok(()) }
+        let p = self.token_file();
+        if let Some(d) = p.parent() { crate::vfs::create_dir_all(d).map_err(|e| local(d, e))? }
+        crate::store::write_atomic(&p, token.as_bytes()).map_err(|e| local(&p, e))?;
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
+        Ok(())
+    }
+
+    pub fn forget_token(&self) {
+        if let Some(e) = self.entry() { let _ = e.delete_credential(); }
+        let _ = crate::vfs::remove_file(self.token_file());
+    }
+
+    /// The account calls with this home's session.
+    pub fn api(&self, http: Arc<dyn Http + Send + Sync>, platform: &str) -> Api { Api { http, base: self.base.clone(), token: self.token(), app: app_header(platform) } }
+
+    // ------------------------------------------------------------ status kept per folder
+
+    /// The last status a sync left for folder `key` (the CLI shows what the app's runtime saw).
+    pub fn last_state(&self, key: &str) -> Option<SyncState> {
+        crate::vfs::read(self.state_dir(key).join("status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    pub fn set_last_state(&self, key: &str, s: &SyncState) {
+        let d = self.state_dir(key);
+        if crate::vfs::create_dir_all(&d).is_ok() { let _ = crate::store::write_atomic(&d.join("status.json"), &serde_json::to_vec(s).expect("status encodes")); }
+    }
+
+    /// Whether folder `key` also syncs with GitHub (`<app data>/sync/<key>/github.json`): one or the other (§6.6).
+    pub fn other_sync(&self, key: &str) -> bool { crate::vfs::metadata(self.data.join("sync").join(key).join("github.json")).is_ok() }
+
+    /// Conflict records waiting in folder `key`.
+    pub fn conflicts(&self, key: &str) -> usize { conflict::count(&self.data, key) }
+}
+
+impl Default for Home { fn default() -> Self { Home::new() } }
+
+// ------------------------------------------------------------ the account
+
+/// The account's calls (QuietCloud does a library's).
+pub struct Api { pub http: Arc<dyn Http + Send + Sync>, pub base: String, pub token: Option<String>, pub app: String }
+
+/// `s` for a query string.
+pub fn query(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+impl Api {
+    fn call<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> Result<T> {
+        let mut headers = vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string()), (api::H_APP.into(), self.app.clone())];
+        if let Some(t) = &self.token { headers.push(("Authorization".into(), format!("Bearer {t}"))) }
+        if body.is_some() { headers.push(("Content-Type".into(), "application/json".into())) }
+        let r = self.http.send(Request { method: method.into(), url: format!("{}{path}", self.base), headers, body: body.map(|b| b.to_string().into_bytes()) })?;
+        if !(200..300).contains(&r.status) { return Err(api::error_from(r.status, &r.body, now() / 1000)) }
+        let body = if r.body.is_empty() { b"null".to_vec() } else { r.body };
+        serde_json::from_slice(&body).map_err(|e| Error::Other(format!("{path}: {e}")))
+    }
+
+    /// Google's id token (or a test one: `test:<secret>:<email>` on staging, `fake:<email>` with [`super::FakeCloud`]) for a session.
+    pub fn sign_in(&self, id_token: &str, device: &Device, platform: &str) -> Result<SignedIn> {
+        let b = api::GoogleSignIn { id_token: id_token.into(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
+        self.call("POST", "/v1/auth/google", Some(serde_json::to_value(b).expect("encodes")))
+    }
+    pub fn logout(&self) -> Result<()> { self.call::<serde_json::Value>("POST", "/v1/auth/logout", None).map(|_| ()) }
+    pub fn me(&self) -> Result<Me> { self.call("GET", "/v1/me", None) }
+    pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
+    pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT }).expect("encodes"))) }
+    pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
+    /// A file's versions, newest first.
+    pub fn history(&self, library: &str, path: &str) -> Result<Vec<FileVersion>> {
+        self.call::<api::History>("GET", &format!("/v1/libraries/{library}/history?path={}", query(path)), None).map(|h| h.versions)
+    }
+    pub fn log(&self, library: &str, limit: usize) -> Result<Log> { self.call("GET", &format!("/v1/libraries/{library}/log?limit={limit}"), None) }
+}
+
+/// Signs in with `id_token` and keeps the session; returns who it is.
+pub fn sign_in(home: &Home, http: Arc<dyn Http + Send + Sync>, id_token: &str, platform: &str) -> Result<User> {
+    let device = home.device()?;
+    let s = home.api(http, platform).sign_in(id_token, &device, platform)?;
+    home.set_token(&s.token)?;
+    let user = s.user.clone();
+    home.update(|c| { c.user = Some(user); c.expired = false })?;
+    Ok(s.user)
+}
+
+/// Signs out: the session ends at the service (when reachable) and leaves the keychain; folders stay on disk, unlinked.
+pub fn sign_out(home: &Home, http: Arc<dyn Http + Send + Sync>, platform: &str) -> Result<()> {
+    let api = home.api(http, platform);
+    if api.token.is_some() { let _ = api.logout(); }
+    home.forget_token();
+    home.update(|c| { c.user = None; c.expired = false; c.folders.clear() })
+}
+
+// ------------------------------------------------------------ one sync of a folder
+
+/// How a sync ended (an error aside).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Done {
+    Synced,
+    /// The person paused a first upload after `done` of `total` files.
+    Paused { done: u64, total: u64 },
+    /// First sync with files on both sides: nothing was done (`Reason::FirstChoice`).
+    NeedsChoice,
+}
+
+/// What a sync needs besides the folder: the service, the session, this device.
+pub struct Run<'a> {
+    pub home: &'a Home,
+    pub http: Arc<dyn Http + Send + Sync>,
+    pub token: String,
+    pub user: String,
+    pub device: Device,
+    pub app: String,
+}
+
+impl Run<'_> {
+    pub fn remote(&self, library: &str) -> QuietCloud {
+        let s = Session { base: self.home.base.clone(), token: self.token.clone(), device_id: self.device.id.clone(), device_name: self.device.name.clone(), app: self.app.clone() };
+        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user))
+    }
+    fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
+}
+
+/// The folder as a first upload's batch sees it: the files not yet let in
+/// are not there. Writing one of them (another device made a file of the same
+/// name meanwhile) stops the batch, and the folder is synced whole instead.
+struct Gate<'a> { inner: &'a Dir, hidden: HashSet<String> }
+
+const GATED: &str = "a held-back file changed remotely";
+
+impl Folder for Gate<'_> {
+    fn list(&self) -> Result<Vec<Local>> { Ok(self.inner.list()?.into_iter().filter(|f| !self.hidden.contains(&f.path)).collect()) }
+    fn read(&self, path: &str) -> Result<Vec<u8>> { self.inner.read(path) }
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.write(path, bytes) }
+    fn remove(&self, path: &str) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.remove(path) }
+    fn exists(&self, path: &str) -> bool { self.inner.exists(path) }
+}
+
+fn absorb(all: &mut Outcome, o: Outcome) {
+    all.uploaded.extend(o.uploaded); all.downloaded.extend(o.downloaded); all.merged.extend(o.merged); all.conflicts.extend(o.conflicts);
+    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped;
+    if o.commit.is_some() { all.commit = o.commit }
+}
+
+/// One sync of `link`'s folder (§6.3, §6.4): under the folder's lock; a big
+/// first upload in batches with progress, stopping between batches when
+/// `paused()` says so; conflicts become records (§6.5). `progress(phase, done, total)`.
+pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+    let _lock = run.home.folder_lock(&link.key, true)?;
+    if !link.path.is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
+    let dir = run.home.state_dir(&link.key);
+    let mut state = State::load(&dir)?;
+    // A new link (or the folder linked to another library): start over.
+    if state.repo != link.library { state = State::new(&link.library, "main"); state.save(&dir)? }
+    let remote = run.remote(&link.library);
+    let api = run.api();
+    let theirs_device = std::cell::OnceCell::new();
+    // Conflicts become records here, not copies in the folder.
+    let record = |f: &engine::Found| {
+        let device: &String = theirs_device.get_or_init(|| api.log(&link.library, 1).ok().and_then(|l| l.commits.into_iter().next()).map(|c| c.device_name).unwrap_or_default());
+        conflict::save(&run.home.data, &link.key, &conflict::from_found(f.path, f.merged, f.theirs, f.places, device, now())).map(|_| ())
+    };
+    let copy = |p: &str| format!("{p}.conflict");
+    let message = |paths: &[String]| engine::titles(paths).join("、");
+    let mut o = Options::new(&copy, &message);
+    o.record_conflict = Some(&record);
+    o.first = if link.merge { First::Merge } else { First::Ask };
+    o.retries = 5;
+    o.too_large = api::MAX_FILE_BYTES;
+    o.large = api::MAX_FILE_BYTES;
+
+    let folder = Dir(link.path.clone());
+    progress(Phase::Checking, 0, 0);
+    let mut pending: Vec<Local> = folder.list()?.into_iter().filter(|f| engine::synced(&f.path) && !state.files.contains_key(&f.path)).collect();
+    pending.sort_by(|a, b| a.path.cmp(&b.path));
+    let bytes: u64 = pending.iter().map(|f| f.size).sum();
+    let head = remote.head("main")?;
+    // A first download: how much is coming, for the progress.
+    if state.commit.is_none() && let Some(h) = &head && pending.is_empty() { progress(Phase::FirstDownload, 0, remote.tree(h)?.len() as u64) }
+    // Batches only up to an empty or known remote: a first sync into files already there merges in one go.
+    let batched = (pending.len() > BATCH_FILES || bytes > BATCH_BYTES) && (head.is_none() || state.commit.is_some());
+    let mut all = Outcome::default();
+    if batched {
+        let total = pending.len() as u64;
+        let mut done = 0usize;
+        progress(Phase::FirstUpload, 0, total);
+        while done < pending.len() {
+            if paused() { return Ok((Done::Paused { done: done as u64, total }, all)) }
+            let (mut n, mut size) = (0, 0u64);
+            while done + n < pending.len() && n < BATCH_FILES && (n == 0 || size + pending[done + n].size <= BATCH_BYTES) { size += pending[done + n].size; n += 1 }
+            let gate = Gate { inner: &folder, hidden: pending[done + n..].iter().map(|f| f.path.clone()).collect() };
+            match engine::sync(&gate, &remote, &dir, &o) {
+                Ok(out) if out.needs_choice => return Ok((Done::NeedsChoice, out)),
+                Ok(out) => absorb(&mut all, out),
+                Err(Error::Other(m)) if m == GATED => break,
+                Err(e) => return Err(e),
+            }
+            done += n;
+            progress(Phase::FirstUpload, done as u64, total);
+        }
+        if done >= pending.len() { return Ok((Done::Synced, all)) }
+    }
+    let out = engine::sync(&folder, &remote, &dir, &o)?;
+    if out.needs_choice { return Ok((Done::NeedsChoice, out)) }
+    absorb(&mut all, out);
+    Ok((Done::Synced, all))
+}
+
+/// What a folder shows after a sync (`prev` while it only waits to try again).
+pub fn folder_state(prev: &SyncState, r: &Result<(Done, Outcome)>) -> SyncState {
+    match r {
+        Ok((Done::Paused { done, total }, _)) => SyncState::Paused { done: *done, total: *total },
+        Ok((Done::NeedsChoice, _)) => SyncState::Attention(Reason::FirstChoice),
+        Ok((Done::Synced, o)) if !o.too_large.is_empty() => SyncState::Attention(Reason::TooLarge { files: o.too_large.clone() }),
+        Ok((Done::Synced, o)) if !o.skipped.is_empty() => SyncState::Attention(Reason::BadNames { files: o.skipped.clone() }),
+        Ok((Done::Synced, _)) => SyncState::Synced { at: now() },
+        Err(e) => match e {
+            Error::Offline(_) => SyncState::Offline,
+            Error::RateLimited { .. } | Error::Rejected => match prev { SyncState::Syncing { .. } | SyncState::Off => SyncState::Offline, p => p.clone() },
+            Error::Quota(_) => SyncState::Attention(Reason::QuotaFull),
+            Error::Upgrade => SyncState::Attention(Reason::Upgrade),
+            Error::Auth(_) => SyncState::Attention(Reason::SignIn),
+            Error::NotFound(_) => SyncState::Attention(Reason::LibraryGone),
+            Error::Local(m) => SyncState::Attention(Reason::Local { message: m.clone() }),
+            Error::Other(m) => SyncState::Attention(Reason::Other { message: m.clone() }),
+        },
+    }
+}
+
+/// When to try again after `e` (milliseconds since 1970); None: not until something changes (the person acts, a sign-in).
+pub fn retry_at(e: &Error, failures: u32) -> Option<u64> {
+    let backoff = |base: u64| now() + (base << failures.min(6)).min(300_000);
+    match e {
+        Error::RateLimited { reset: Some(t) } => Some((t * 1000).max(now() + 1000)),
+        Error::RateLimited { reset: None } | Error::Rejected => Some(backoff(5_000)),
+        Error::Offline(_) => Some(backoff(5_000)),
+        // The service's own trouble passes; a few tries before bothering the person.
+        Error::Other(_) => Some(backoff(10_000)),
+        Error::Quota(_) => Some(now() + 600_000),
+        Error::Auth(_) | Error::Upgrade | Error::NotFound(_) | Error::Local(_) => None,
+    }
+}
+
+// ------------------------------------------------------------ turning sync on and off
+
+/// Links folder `key` at `path` with a new library named `name`, or with
+/// `join` (an existing library, chosen by the person).
+pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join: Option<&str>) -> Result<Link> {
+    if home.other_sync(key) { return Err(Error::Local("this folder already syncs with GitHub".into())) }
+    if let Some(l) = home.load().link(key) { return Ok(l.clone()) }
+    let library = match join {
+        Some(id) => api.libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id,
+        None => api.create(name)?.id,
+    };
+    let link = Link { key: key.into(), path: path.into(), library, merge: false, paused: false };
+    let l = link.clone();
+    home.update(|c| { c.folders.retain(|x| x.key != key); c.folders.push(l) })?;
+    Ok(link)
+}
+
+/// Stops syncing folder `key`: its files stay, what this device knew of the library goes.
+pub fn turn_off(home: &Home, key: &str) -> Result<Option<Link>> {
+    let _lock = home.folder_lock(key, true)?;
+    let link = home.update(|c| { let l = c.link(key).cloned(); c.folders.retain(|x| x.key != key); l })?;
+    let _ = crate::vfs::remove_dir_all(home.state_dir(key));
+    Ok(link)
+}
+
+/// A library's contents at `commit` (its head when None) into `dest`, which
+/// must be new or empty: a download that keeps no link (export).
+pub fn download_to(run: &Run, library: &str, commit: Option<&str>, dest: &Path) -> Result<usize> {
+    let remote = run.remote(library);
+    let head = match commit { Some(c) => Some(c.to_string()), None => remote.head("main")? };
+    let Some(head) = head else { return Ok(0) };
+    let folder = Dir(dest.to_path_buf());
+    let mut n = 0;
+    for (path, bytes) in remote.snapshot(&head)? {
+        if !safe_path(&path) { continue }
+        folder.write(&path, &bytes)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// A version of `path` in `library` (from [`Api::history`]), checked against its commit.
+pub fn version(run: &Run, library: &str, commit: &str, path: &str) -> Result<Vec<u8>> {
+    let remote = run.remote(library);
+    let (_, item) = remote.files(commit)?.into_iter().find(|(p, _)| p == path).ok_or_else(|| Error::NotFound(format!("{path} at {commit}")))?;
+    remote.blob(&item.sha)
+}
+
+/// `dest` is new or an empty folder.
+pub fn empty_dest(dest: &Path) -> Result<()> {
+    match std::fs::read_dir(dest) {
+        Ok(mut rd) => if rd.next().is_some() { return Err(Error::Local(format!("{} is not empty", dest.display()))) },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::vfs::create_dir_all(dest).map_err(|e| local(dest, e))?,
+        Err(e) => return Err(local(dest, e)),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "local_tests.rs"]
+mod tests;
