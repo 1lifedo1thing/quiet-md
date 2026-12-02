@@ -219,6 +219,8 @@ impl Element for Scheme {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::design::menu::set_viewport(window);
+        // the panel has the keys when nothing in it does (Tab starts from here, `focus::root`)
+        if window.focused(cx).is_none() { window.focus(&self.focus, cx); }
         // the inputs' colours follow the theme
         for e in self.inputs.all() { e.update(cx, |t, _| { t.color = color::foreground(); t.placeholder_color = color::placeholder(); }); }
         let dark = crate::theme::dark();

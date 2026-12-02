@@ -28,6 +28,8 @@ thread_local! {
     /// Layers that took the focus without a `Scope` to give it back (a menu: it just stops being
     /// drawn), each with whom it took it from, latest last.
     static RETURN: RefCell<Vec<(WeakFocusHandle, WeakFocusHandle)>> = const { RefCell::new(Vec::new()) };
+    /// The roving group (`Roving`) being laid out: its members check in (`member`).
+    static GROUP: RefCell<Option<Group>> = const { RefCell::new(None) };
 }
 
 /// The keyboard moved the focus last: focused controls show their ring.
@@ -218,6 +220,121 @@ pub fn trap<E: InteractiveElement>(e: E, scope: &FocusHandle) -> E {
         step(!ev.keystroke.modifiers.shift, Some(&s), window, cx);
         cx.stop_propagation();
     })
+}
+
+/// A focusable wrapper for a clickable box that draws a control the caller's box takes the click for
+/// (a `Switch`, a checkbox row): in the tab order, ↩ / space click it, the ring round it (`control`).
+#[derive(IntoElement)]
+pub struct Focusable { base: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pick> }
+use super::base::element;
+element!(Focusable, parent);
+/// `e` with the focus of a control, corners `r` for its ring.
+pub fn focusable(e: Stateful<Div>, r: f32) -> Focusable { Focusable { base: e, r, on: false, off: false, pick: None } }
+impl Focusable {
+    /// The picked one of a `Roving` group (a radio that is on): its tab stop.
+    pub fn picked(mut self, on: bool) -> Self { self.on = on; self }
+    /// Out of the tab order and the arrows' way (its click is the caller's to leave off).
+    pub fn disabled(mut self, off: bool) -> Self { self.off = off; self }
+    /// Its click, which the arrow keys also run when they land on it in a group that picks.
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        let f: Pick = std::rc::Rc::new(f);
+        let g = f.clone();
+        self.base = self.base.on_click(move |ev, window, cx| g(ev, window, cx));
+        self.pick = Some(f);
+        self
+    }
+}
+impl RenderOnce for Focusable {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { member(self.base, self.r, self.on, self.off, self.pick, window, cx) }
+}
+
+/// What a member's click does, for a group that picks as the focus moves (`Roving::picks`).
+pub type Pick = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+struct Member { handle: FocusHandle, on: bool, off: bool, pick: Option<Pick> }
+#[derive(Default)]
+struct Members { now: Vec<Member>, picks: bool, had_on: bool, had_focus: bool }
+type Group = std::rc::Rc<RefCell<Members>>;
+
+/// A group with one tab stop that the arrow keys move through (Radix's roving focus, as in
+/// `RadioGroup`, `ToggleGroup` and `Tabs`): Tab reaches its picked member (else the first), ← → ↑ ↓
+/// go to the previous or next member that isn't disabled, round the end, Home and End to the first
+/// and last. With `picks` the member the keys land on is picked as well (Tabs' and RadioGroup's
+/// automatic activation); without, ↩ / space pick (ToggleGroup). Its members are the controls
+/// inside (`member`: a `Segment`, a `Focusable`).
+pub struct Roving { id: ElementId, child: AnyElement, picks: bool }
+impl Roving {
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self { Roving { id: id.into(), child: child.into_any_element(), picks: false } }
+    pub fn picks(mut self) -> Self { self.picks = true; self }
+}
+impl Element for Roving {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> { Some(self.id.clone()) }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let g: Group = window.with_element_state(id.unwrap(), |s: Option<Group>, _| { let g = s.unwrap_or_default(); (g.clone(), g) });
+        {
+            let mut m = g.borrow_mut();
+            m.had_on = m.now.iter().any(|x| x.on && !x.off);
+            m.had_focus = m.now.iter().any(|x| x.handle.is_focused(window));
+            m.picks = self.picks;
+            m.now.clear();
+        }
+        let prev = GROUP.with(|c| c.replace(Some(g)));
+        let l = self.child.request_layout(window, cx);
+        GROUP.with(|c| *c.borrow_mut() = prev);
+        (l, ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) { self.child.prepaint(window, cx); }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) { self.child.paint(window, cx) }
+}
+
+/// The member a key moves to from `at` (`next_row`'s rules: `step` 1, -1, `i32::MIN`, `i32::MAX`).
+fn rove(key: &str) -> Option<i32> {
+    Some(match key { "right" | "down" => 1, "left" | "up" => -1, "home" => i32::MIN, "end" => i32::MAX, _ => return None })
+}
+
+/// A control's focus (`control`), or inside a `Roving` group one of its members: a tab stop only
+/// when picked (`on`; else the group's first, unless another member has the keys), the arrows
+/// moving on. `pick` is its click, for a group that picks as the keys move.
+pub fn member(mut e: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let Some(group) = GROUP.with(|c| c.borrow().clone()) else { return if off { e } else { control(e, r, false, false, window, cx) } };
+    let Some(id) = e.interactivity().element_id.clone() else { return e };
+    let h = handle(&id, window, cx);
+    let at = { let mut g = group.borrow_mut(); g.now.push(Member { handle: h.clone(), on, off, pick }); g.now.len() - 1 };
+    // the stop: this one when picked; from the last frame's members, the first when none is (a
+    // member with the keys keeps them, so Tab out and back returns to it)
+    let stop = !off && {
+        let g = group.borrow();
+        let focused = h.is_focused(window);
+        if g.had_focus { focused } else { on || (at == 0 && !g.had_on) }
+    };
+    let h = h.tab_stop(stop);
+    if off { return e }
+    let shown = visible() && h.is_focused(window);
+    let g2 = group.clone();
+    let mut e = e.track_focus(&h).key_context("Button")
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            let k = &ev.keystroke;
+            if k.modifiers.modified() { return }
+            let Some(step) = rove(k.key.as_str()) else { return };
+            let g = g2.borrow();
+            let on: Vec<bool> = g.now.iter().map(|m| !m.off).collect();
+            let at = g.now.iter().position(|m| m.handle.is_focused(window));
+            let Some(to) = super::menu::next_row(&on, at, step) else { return };
+            let m = &g.now[to];
+            window.focus(&m.handle, cx);
+            show(window);
+            if g.picks && let Some(p) = &m.pick {
+                let ev = ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Enter, bounds: Bounds::default() });
+                p(&ev, window, cx);
+            }
+            cx.stop_propagation();
+        });
+    if !shown { return e }
+    let positioned = e.style().position.is_some();
+    e.when(!positioned, |d| d.relative()).child(ring(r))
 }
 
 #[cfg(test)]

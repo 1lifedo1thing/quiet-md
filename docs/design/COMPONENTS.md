@@ -39,7 +39,7 @@
 | `control.rs` | `Checkbox`（含半选）、`Radio`、`Switch`（`.keyed(id)`：切换时滑过去）、`Segmented` + `Segment`（可带图标） | Checkbox、RadioGroupItem、Switch、Tabs |
 | `badge.rs` | `Badge`（`new` / `primary` / `outline` / `destructive`、`chip(i)`、`colored`、`closable`）、`Kbd`、`KbdGroup` | Badge、Kbd、KbdGroup |
 | `dialog.rs` | `Dialog`（`title`、`description`、`footer`、`closable`、`keys`；`Dialog::alert`）、`DialogFocus`（即 `focus::Scope`）、`scrim()` | Dialog、AlertDialog |
-| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`；见 [FOCUS.md](FOCUS.md) | Radix 的 FocusScope、`:focus-visible` |
+| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`、`focusable`（给只负责画的开关、复选框、单选接焦点）、`Roving`（一组一个停靠点、方向键在组内走）、`member`；见 [FOCUS.md](FOCUS.md) | Radix 的 FocusScope、RovingFocusGroup、`:focus-visible` |
 | `toolbar.rs` | `Toggle`（`ToggleSize`）、`ButtonGroup`、`ButtonGroupSeparator`、`Toolbar`、`block_handle()`；常量 `TOOLBAR_H`、`TOOLBAR_PAD`、`TOOLBAR_GAP`、`toolbar::w::*` 和 `toolbar_layout()` 给算下拉位置用 | Toggle、ToggleGroup、ButtonGroup（Toolbar 是这几样拼的） |
 
 ### 公开 API

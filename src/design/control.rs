@@ -102,15 +102,18 @@ fn track_h(nominal: f32, thumb: f32, s: f32) -> f32 {
 /// A segmented control's track (`TabsList`: `muted`, `rounded-lg`, p-[3px], h-9); its segments are
 /// `Segment`s.
 #[derive(IntoElement)]
-pub struct Segmented { base: Div }
+pub struct Segmented { base: Div, name: Option<ElementId> }
 impl Styled for Segmented { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl ParentElement for Segmented { fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.base.extend(elements) } }
 impl Default for Segmented { fn default() -> Self { Self::new() } }
 impl Segmented {
-    pub fn new() -> Self { Segmented { base: div() } }
+    pub fn new() -> Self { Segmented { base: div(), name: None } }
+    /// One tab stop for the track, the arrows moving the pick (Radix's `Tabs`, `focus::Roving`);
+    /// needs a name unique among its siblings.
+    pub fn named(mut self, id: impl Into<ElementId>) -> Self { self.name = Some(id.into()); self }
     /// A track of `opts` with `picked` raised, each segment `(id, i)`.
     pub fn of(id: &'static str, opts: &[&str], picked: usize) -> Self {
-        let mut t = Self::new();
+        let mut t = Self::new().named(id);
         for (i, o) in opts.iter().enumerate() { t = t.child(Segment::new((id, i), o.to_string()).selected(i == picked)); }
         t
     }
@@ -122,7 +125,7 @@ impl RenderOnce for Segmented {
         let caller = std::mem::take(d.style());
         let mut d = d.flex_none().h(px(g.seg_h)).p(px(g.seg_pad)).rounded(px(g.seg_r)).bg(color::muted()).flex().items_center();
         d.style().refine(&caller);
-        d
+        match self.name { Some(id) => super::focus::Roving::new(id, d).picks().into_any_element(), None => d.into_any_element() }
     }
 }
 
@@ -130,20 +133,30 @@ impl RenderOnce for Segmented {
 /// border; `foreground/60`, `muted-foreground` in the dark, `foreground` under the pointer). Picked:
 /// `background` with shadow-sm and `foreground`; in the dark `input/30` on an `input` border.
 #[derive(IntoElement)]
-pub struct Segment { base: Stateful<Div>, label: SharedString, icon: Option<SharedString>, selected: bool, disabled: bool }
+pub struct Segment { base: Stateful<Div>, label: SharedString, icon: Option<SharedString>, selected: bool, disabled: bool, pick: Option<super::focus::Pick> }
 element!(Segment);
 impl Segment {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self { Segment { base: div().id(id), label: label.into(), icon: None, selected: false, disabled: false } }
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self { Segment { base: div().id(id), label: label.into(), icon: None, selected: false, disabled: false, pick: None } }
+    /// Its click, which the arrow keys also run when they move onto it in a named track.
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        let f: super::focus::Pick = std::rc::Rc::new(f);
+        let g = f.clone();
+        self.base = self.base.on_click(move |ev, window, cx| g(ev, window, cx));
+        self.pick = Some(f);
+        self
+    }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
     /// A glyph before the label; with an empty label, an icon-only segment (a view switch).
     pub fn icon(mut self, name: impl Into<SharedString>) -> Self { self.icon = Some(name.into()); self }
     pub fn selected(mut self, on: bool) -> Self { self.selected = on; self }
 }
 impl RenderOnce for Segment {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (g, on, t, ic, off, dark) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark());
         let fg = if on { color::foreground() } else if dark { color::muted_foreground() } else { super::alpha(color::foreground(), 0.6) };
+        let pick = self.pick;
         under(self.base, |d| {
+            let d = super::focus::member(d, g.button_r, on, off, pick, window, cx);
             let d = d.flex_1().h(px(g.seg_h - 2. * g.seg_pad - 1.)).px(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(g.button_r)).border_1().border_color(gpui::transparent_black())
                 .whitespace_nowrap().text_size(px(g.text)).text_color(fg).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_pointer())
                 .when_some(ic, |d, n| d.child(icon(&n, 16., fg))).when(!t.is_empty(), |d| d.child(label(t)));

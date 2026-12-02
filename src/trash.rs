@@ -647,7 +647,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().children(no_ask.map(|on| {
-                        div()
+                        crate::design::focus::focusable(div()
                             .id("confirm-no-ask")
                             .flex()
                             .items_center()
@@ -660,7 +660,7 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .child(Checkbox::new(on))
-                            .child(ui_text(crate::settings::text("不再提示")))
+                            .child(ui_text(crate::settings::text("不再提示"))), 6.)
                     })))
                     .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.

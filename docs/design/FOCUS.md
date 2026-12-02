@@ -11,12 +11,20 @@
 ## Tab 顺序
 
 - 窗口根（`focus::root`）接住没人用的 Tab / ⇧Tab，按绘制顺序走：侧栏、顶栏、正文。编辑器自己用 Tab（缩进），表格用 Tab 在单元格之间走，带 `tab_events` 的输入框自己处理；这些地方的 Tab 不会被拿走。
-- 进 Tab 顺序的：`Button`（不含禁用的）、`TextField`、编辑器本身、键盘菜单里的行（只用方向键走，不在 Tab 顺序里）。
+- 进 Tab 顺序的：`Button`（不含禁用的）、`TextField`、编辑器本身、`focus::focusable` 包起来的可点区域（设置页的开关 `settings::switch`、确认框的「不再提示」、组件库的复选框和开关）、`Segment`。键盘菜单里的行只用方向键走，不在 Tab 顺序里。
+- 只负责画的控件（`Switch`、`Checkbox`、`Radio`）由调用方接点击的那一层拿焦点：用 `focus::focusable(div().id(…)…, 圆角)` 包起来，↩ / 空格就是点它，焦点环画在这一层外面。
+
+## 一组一个停靠点（`focus::Roving`）
+
+- Radix 的 roving focus（`RadioGroup`、`ToggleGroup`、`Tabs`）：整组只占一个 Tab 停靠点，Tab 进来落在选中的那个（没有选中的就第一个；组里有焦点时就是那个），← → ↑ ↓ 在组内移动（跳过禁用的，到头绕回），Home / End 到首尾。
+- `.picks()`：方向键落到哪个就选哪个（Tabs、RadioGroup 的自动激活）；不加时只移动焦点，↩ / 空格才选（ToggleGroup）。
+- 成员是组里的 `Segment` 和 `Focusable`（`.picked(选中)`、`.disabled(…)`、`.on_click(…)`：方向键选中时调用的就是这个点击）。
+- `Segmented::named(id)` 自动套一层 `Roving::picks`（`Segmented::of` 已带）；没命名的 Segmented 每段各是一个停靠点。已接入：设置页的分段选择、版本历史的「全部 / 已命名」、组件库。
 
 ## 对话框（focus trap）
 
 - `Dialog::keys(&DialogFocus, …)`：对话框打开时把焦点拿过来，画出来以后交给标了 `autofocus` 的控件，没有就给第一个控件（Radix Dialog）；关上时还给原来的地方（期间别处拿走了就不还）。Tab / ⇧Tab 只在框里循环（`focus::trap`，用 vendor 补丁 0093 的 `Window::tab_stops`）。
-- 确认框（`Confirm`）焦点先落在动作按钮上（`Button::autofocus`），↩ 和以前一样执行；Tab 到「取消」再按 ↩ 就是取消。规则是 `focus::on_button`：焦点在按钮上时 ↩ 归那个按钮，不归对话框的默认动作。
+- 确认框（`Confirm`）：危险操作（删除等）焦点先落在「取消」（Radix AlertDialog），其他落在动作按钮上（`Button::autofocus`）。规则是 `focus::on_button`：焦点在按钮上时 ↩ 归那个按钮，不归对话框的默认动作；焦点不在按钮上时 ↩ 照 design-lane 的规定，危险操作是取消。
 
 ## 菜单（`Popover::keyboard`）
 
