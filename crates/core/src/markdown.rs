@@ -45,6 +45,80 @@ pub struct Options<'a> {
     /// folder of that id (#471: written as the title alone they came back as
     /// plain text); None, or no answer, keeps the title alone.
     pub mentions: Option<&'a dyn Fn(&str) -> Option<String>>,
+    /// A library Markdown file in an Obsidian vault: the library's own pictures
+    /// and files it uses are copied where the vault keeps attachments and linked
+    /// the way the vault links (`Attach::of`). Written as `Export::files`.
+    pub attach: Option<&'a Attach>,
+}
+
+/// Where and how an Obsidian vault keeps new attachments (`.obsidian/app.json`):
+/// `attachmentFolderPath`, `useMarkdownLinks`, `newLinkFormat`, with Obsidian's defaults.
+pub struct Attach {
+    pub vault: PathBuf,
+    folder: String,
+    wiki: bool,
+    format: String,
+}
+
+impl Attach {
+    pub fn of(vault: &Path) -> Attach {
+        let set = |k: &str| obsidian_setting(vault, k);
+        Attach {
+            vault: vault.to_path_buf(),
+            folder: set("attachmentFolderPath").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+            wiki: !set("useMarkdownLinks").and_then(|v| v.as_bool()).unwrap_or(false),
+            format: set("newLinkFormat").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "shortest".into()),
+        }
+    }
+
+    /// The folder a file in `dir` puts a new attachment in: the vault's top
+    /// (`/` or nothing), beside the file (`./`), a folder under it (`./x`), or one in the vault.
+    pub fn folder(&self, dir: &Path) -> PathBuf {
+        let f = self.folder.trim().trim_end_matches('/');
+        match f.strip_prefix("./") {
+            Some(sub) => dir.join(sub),
+            None if f == "." => dir.to_path_buf(),
+            None => self.vault.join(f.trim_start_matches('/')),
+        }
+    }
+
+    /// A picture at `rel` (from `dir`) linked as the vault links: `![[…]]` or
+    /// `![](…)`, by the shortest unique path, from the file, or from the vault's top.
+    fn picture(&self, rel: &str, dir: &Path, width: Option<f32>) -> String {
+        let abs = crate::paths::resolve(rel, dir);
+        let in_vault = abs.strip_prefix(&self.vault).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+        let path = match (self.format.as_str(), in_vault) {
+            ("relative", _) | (_, None) => rel.to_string(),
+            ("absolute", Some(v)) => v,
+            (_, Some(v)) => {
+                let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let others = vault_names(&self.vault).get(&name.to_lowercase()).is_some_and(|all| all.iter().any(|p| p != &abs));
+                if others { v } else { name }
+            }
+        };
+        let size = width.map(|w| format!("|{}", w.round())).unwrap_or_default();
+        if self.wiki { format!("![[{path}{size}]]") } else { format!("![{size}]({})", path.replace(' ', "%20").replace('(', "%28").replace(')', "%29")) }
+    }
+}
+
+/// The name a library file had before it was copied in (`<8 hex>-<name>`);
+/// None for a pasted picture (`<uuid>`); an attachment's own stem otherwise.
+fn own_name(stem: &str, image: bool) -> Option<String> {
+    let hex = |s: &str| s.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    match stem.split_at_checked(9) {
+        Some((head, rest)) if head.ends_with('-') && hex(head) && !rest.is_empty() && !(stem.len() == 36 && hex(stem)) => Some(rest.to_string()),
+        _ if image => None,
+        _ => Some(stem.to_string()),
+    }
+}
+
+/// `Pasted image 20261202101500`, as Obsidian names a pasted picture, from when `src` was written.
+fn pasted_name(src: &Path) -> String {
+    let secs = crate::vfs::metadata(src).ok().and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(crate::time::now, |d| d.as_secs());
+    let (y, mo, d, h, mi) = crate::time::civil(secs);
+    let sec = (secs as i64 + crate::time::local_offset()).rem_euclid(60);
+    format!("Pasted image {y:04}{mo:02}{d:02}{h:02}{mi:02}{sec:02}")
 }
 
 pub struct Export {
@@ -238,6 +312,12 @@ impl Writer<'_> {
             BlockKind::Divider => "---".into(),
             // A width Markdown has no room for: an `<img>` line, as GitHub writes one (and as it is read).
             // In a file that writes Obsidian's `![alt|300](…)`, that.
+            // In an Obsidian vault, a picture without a caption is linked the way the vault links.
+            BlockKind::Image { src, caption, width, .. } if self.opts.in_place && self.opts.base.is_none() && caption.as_deref().is_none_or(str::is_empty)
+                && let (Some(a), Some(dir)) = (self.opts.attach, self.opts.dir)
+                && let rel = self.keep(src, true) && !rel.contains("://") && !Path::new(&rel).fs_is_absolute() && !rel.starts_with("data:") => {
+                a.picture(&rel, dir, *width)
+            }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place && self.opts.original.is_some_and(pipe_widths) => {
                 format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
             }
@@ -320,6 +400,11 @@ impl Writer<'_> {
         // Relative sources left after `parse_file` are the library's (`.assets/…`).
         let abs = if raw.fs_is_absolute() { raw.to_path_buf() } else { root.join(raw) };
         let Some(base) = self.opts.base.or(self.opts.dir) else { return abs.to_string_lossy().into_owned() };
+        // In an Obsidian vault, the library's own file: a copy where the vault keeps attachments.
+        if let Some(a) = self.opts.attach.filter(|_| self.opts.base.is_none())
+            && abs.starts_with(crate::store::Store::assets_in(&root)) && abs.fs_is_file() {
+            return self.attached(a, &abs, base, image);
+        }
         if let Ok(rel) = abs.strip_prefix(base) {
             return rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         }
@@ -342,12 +427,7 @@ impl Writer<'_> {
         let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         // A library image is `<uuid>` when pasted (no name), `<8 hex>-<name>` when it came from a file.
-        let hex = |s: &str| s.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-        let own = match stem.split_at_checked(9) {
-            Some((head, rest)) if head.ends_with('-') && hex(head) && !rest.is_empty() && !(stem.len() == 36 && hex(&stem)) => Some(rest.to_string()),
-            _ if image => None,
-            _ => Some(stem.clone()),
-        };
+        let own = own_name(&stem, image);
         let taken = |rel: &str, files: &[(PathBuf, String)]| base.join(rel).fs_exists() || files.iter().any(|(_, r)| r == rel);
         let mut n = 1;
         let rel = loop {
@@ -358,6 +438,28 @@ impl Writer<'_> {
             };
             let rel = format!("{dir}/{file}");
             if !taken(&rel, &self.files) { break rel; }
+            n += 1;
+        };
+        self.files.push((src.to_path_buf(), rel.clone()));
+        rel
+    }
+
+    /// Where a library file goes for a Markdown file in `dir` of an Obsidian
+    /// vault: the vault's attachment folder, named as it was before it came in,
+    /// a pasted picture `Pasted image <time>`, `name 1` on a clash, as Obsidian does.
+    fn attached(&mut self, a: &Attach, src: &Path, dir: &Path, image: bool) -> String {
+        if let Some(rel) = self.opts.copied.and_then(|c| c.get(src)).or_else(|| self.files.iter().find(|(p, _)| p == src).map(|(_, r)| r)) {
+            return rel.clone();
+        }
+        let folder = a.folder(dir);
+        let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let first = own_name(&stem, image).unwrap_or_else(|| pasted_name(src));
+        let mut n = 0;
+        let rel = loop {
+            let to = folder.join(if n == 0 { format!("{first}{ext}") } else { format!("{first} {n}{ext}") });
+            let rel = crate::paths::portable(&to, dir).unwrap_or_else(|| to.to_string_lossy().into_owned());
+            if !to.fs_exists() && !self.files.iter().any(|(_, r)| *r == rel) { break rel; }
             n += 1;
         };
         self.files.push((src.to_path_buf(), rel.clone()));
@@ -955,7 +1057,7 @@ pub fn write_file(doc: &Document, front: &str, base: Option<&Path>) -> String {
 /// `write_file` with the copies to make beside a 本机文件 (`Export::files`,
 /// relative to the file's folder).
 pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
-    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, ..Default::default() };
+    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, ..Default::default() };
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0 };
     let mut pieces = w.pieces(&doc.blocks);
     // Empty lines at the very end show nothing (the editor adds one for a click below the text).
@@ -2382,6 +2484,31 @@ mod tests {
 
     /// Where links are looked up: the vault, a mounted folder, an imported
     /// vault's top folder in the library, else the page's folder.
+    #[test]
+    fn attachments_follow_the_vaults_settings() {
+        let v = crate::vfs::temp_dir().join(format!("fdl-attach-{}", uuid::Uuid::new_v4()));
+        let dir = v.join("notes");
+        for d in [".obsidian", "notes", "a", "b"] { crate::vfs::create_dir_all(v.join(d)).unwrap(); }
+        let set = |json: &str| { crate::vfs::write(v.join(".obsidian/app.json"), json).unwrap(); Attach::of(&v) };
+        // Where: the top (unset, `/`), beside the file (`./`), under it (`./x`), a folder in the vault.
+        for (json, at) in [("{}", v.clone()), (r#"{"attachmentFolderPath":"/"}"#, v.clone()), (r#"{"attachmentFolderPath":"./"}"#, dir.clone()),
+            (r#"{"attachmentFolderPath":"./img"}"#, dir.join("img")), (r#"{"attachmentFolderPath":"files/pics/"}"#, v.join("files/pics"))] {
+            assert_eq!(set(json).folder(&dir), at, "{json}");
+        }
+        // How: the shortest unique path (the name, or from the top when another file has it), from the top, from the file.
+        crate::vfs::write(v.join("a/x.png"), "x").unwrap();
+        crate::vfs::write(v.join("a/y y.png"), "y").unwrap();
+        crate::vfs::write(v.join("b/y y.png"), "y").unwrap();
+        let a = set("{}");
+        assert_eq!(a.picture("../a/x.png", &dir, None), "![[x.png]]");
+        assert_eq!(a.picture("../a/y y.png", &dir, Some(300.)), "![[a/y y.png|300]]");
+        assert_eq!(set(r#"{"newLinkFormat":"absolute"}"#).picture("../a/x.png", &dir, None), "![[a/x.png]]");
+        let md = set(r#"{"newLinkFormat":"relative","useMarkdownLinks":true}"#);
+        assert_eq!(md.picture("../a/y y.png", &dir, None), "![](../a/y%20y.png)");
+        assert_eq!(md.picture("../a/x.png", &dir, Some(200.)), "![|200](../a/x.png)");
+        let _ = crate::vfs::remove_dir_all(&v);
+    }
+
     #[test]
     fn new_documents_are_markdown_where_markdown_lives() {
         let t = crate::vfs::temp_dir().join(format!("fdl-md-default-{}", uuid::Uuid::new_v4()));
