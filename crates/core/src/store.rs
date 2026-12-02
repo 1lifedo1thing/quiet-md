@@ -1575,6 +1575,9 @@ impl Store {
                     crate::vfs::create_dir_all(&internal)?;
                     let format = Self::newest();
                     write_atomic(&marker, &serde_json::to_vec_pretty(&FormatMarker { format, id: uuid::Uuid::new_v4().to_string() })?)?;
+                    // A vault already in git keeps Quiet's local files out of it; once, so the person's edits stay.
+                    let ignore = internal.join(".gitignore");
+                    if !ignore.fs_exists() { let _ = write_atomic(&ignore, crate::remote::engine::quiet_gitignore().as_bytes()); }
                 }
             }
         }
@@ -8119,6 +8122,22 @@ mod tests {
 
     /// `![[…]]` embeds of a page follow it as `[[…]]` links do; a vault set not to
     /// update links (Obsidian's `alwaysUpdateLinks`: false) keeps both as they are.
+    #[test]
+    fn a_new_library_keeps_its_local_files_out_of_git_once() {
+        let lib = Lib::new("quiet-gitignore");
+        let ignore = lib.0.join(INTERNAL).join(".gitignore");
+        drop(lib.open());
+        let g = crate::vfs::read_to_string(&ignore).unwrap();
+        assert!(g.lines().any(|l| l == "history/") && g.lines().any(|l| l == "index.json"), "{g}");
+        // The person's own rules stay: it is not written again, nor brought back.
+        crate::vfs::write(&ignore, "mine\n").unwrap();
+        drop(lib.open());
+        assert_eq!(crate::vfs::read_to_string(&ignore).unwrap(), "mine\n");
+        crate::vfs::remove_file(&ignore).unwrap();
+        drop(lib.open());
+        assert!(!ignore.fs_exists());
+    }
+
     #[test]
     fn moves_rewrite_wiki_embeds_unless_the_vault_says_not_to() {
         let lib = Lib::new("wiki-embeds");
