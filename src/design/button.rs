@@ -112,7 +112,8 @@ impl Button {
     /// The label centred by its look (`UiText::optical`): on the header row, level with the
     /// traffic lights and the crumbs.
     pub fn optical(mut self) -> Self { self.optical = true; self }
-    /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer.
+    /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer; its click and
+    /// tooltip don't fire (`disabled:pointer-events-none`).
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
 }
 
@@ -158,6 +159,9 @@ impl RenderOnce for Button {
             d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
                 .when_some(label_s, |d, s| d.child(if optical { label(s).optical() } else { label(s) }))
                 .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))
+                // `disabled:pointer-events-none`: a sheet over it takes the pointer, so its click, its
+                // tooltip and its hover never fire
+                .when(disabled, |d| d.when(!placed, |d| d.relative()).child(div().absolute().inset_0().occlude()))
         })
     }
 }
