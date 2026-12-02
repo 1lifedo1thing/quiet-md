@@ -1,6 +1,6 @@
 # Obsidian
 
-> 初稿（2026-12-02）。依据：总控的只读代码审计（基于 caf4d00e）+ 兼容线探针（parse → 改 → write，未经 Store）。两者结论一致的已合并；标「探针」的行还没有固定成测试，不能对外引用。
+> 2026-12-02。依据：总控的只读代码审计（基于 caf4d00e）、兼容线探针、合成库语料测试（`compat_obsidian`，见「语料测试」）。标「探针」的行还没有固定成测试，不能对外引用。
 
 ## 结论
 
@@ -39,12 +39,12 @@
 | `tags:` / `aliases:` | 缺失 | 不参与标签、不参与 `[[别名]]` 解析 | — | — | — |
 | CRLF、BOM | 往返 | — | 不变 | `preserve`、`serialize_with_copies` | `saving_keeps_untouched_lines`（CRLF） |
 | 整篇回退 | 部分修复 | — | 拼接结果读不回时，先换严格空行、再换完整转义；只有标准形式本身读得回才整篇重写，否则保留没动的行 | `markdown::write_file_with` | `markdown::tests::untouched_lines_outlive_what_the_writer_cannot_say` |
-| 末尾没有换行 | 等价改写 | — | 补一个 `\n` | `preserve` 末尾处理 | 探针 |
+| 末尾没有换行 | 往返 | — | 不变（改了最后一块也不补换行） | `preserve` | `compat_obsidian` |
 | 新建笔记的格式 | 缺失（默认 `.xml`，Obsidian 看不到；设置里可改默认为 Markdown） | — | — | `settings.rs:89-91` | — |
 | Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`history/` 最多 200 MiB、`trash/`、`local/`）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |
 | 内嵌 base64 图片 | 等价改写 | 抽到 `.assets/b64-*` | 下次保存时那一块改写为文件引用 | `data_images::absorb` | — |
 | `.obsidian/` | 不碰 | 扫描跳过 | — | `markdown::INTERNAL_FOLDERS`、扫描跳过点开头 | 待补（Store 级） |
-| `.canvas` / `.base` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接，`![[Tasks.base]]` 显示为原文 | 不变 | — | 探针 |
+| `.canvas` / `.base` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接，`![[Tasks.base]]` 显示为原文 | 不变 | — | `compat_obsidian` |
 
 ### 链接与嵌入
 
@@ -53,15 +53,15 @@
 | `[[Note]]` | 往返 | 链接，点击打开；解析规则同 Obsidian（最短路径、跨根） | 不变 | `markdown::wiki_parts`、`resolve_wiki` | `wiki_links_read_as_links_and_write_back`、`wiki_links_resolve_like_obsidian` |
 | `[[Note\|别名]]` | 往返 | 显示别名 | 不变 | 同上 | 同上、`wiki_parts_split_page_heading_and_alias` |
 | `[[Note#标题]]`、`[[#标题]]` | 往返 | 链接；跳到标题 | 不变 | `heading_anchors`、`find_heading` | `heading_anchors_and_links` |
-| `[[Note#^块ID]]` | 往返（不跳转） | 链接，显示原文 `Note#^abc`，点击只打开笔记 | 不变 | `wiki_parts` | 探针 |
+| `[[Note#^块ID]]` | 往返（不跳转） | 链接，显示原文 `Note#^abc`，点击只打开笔记 | 不变 | `wiki_parts` | `compat_obsidian` |
 | `[[别名]]`（front matter `aliases`） | 缺失 | 解析不到 | — | `resolve_wiki` | — |
 | 改名/移动后更新 `[[…]]` 和 `![[…]]` | 往返 | 改名时重写引用它的文件；Obsidian 库 `alwaysUpdateLinks: false` 时不重写（同 Obsidian） | — | `store.rs` 移动段、`markdown::retarget_wiki`、`retarget_embeds` | `store::tests::moves_rewrite_wiki_links`、`store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
-| 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | 探针 |
-| `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | 探针 |
+| 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | `compat_obsidian` |
+| `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | `compat_obsidian` |
 | `![[pic.png]]`、`![[pic.png\|300]]` | 往返 | 图片（含宽度）；按 `attachmentFolderPath` 和隐藏目录都能找到 | 不变；**在 Quiet 里改图片宽度**：等价改写为 `![](路径)` 或 `<img width>` | `markdown::wiki_images` | `wiki_embeds_become_pictures_when_the_file_is_there`、`wiki_embeds_round_trip_in_place`、`wiki_embeds_reach_pictures_in_a_hidden_attachment_folder`、`obsidian_picture_queries_and_widths`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written`、`transfer::tests::imported_vault_embeds_become_library_pictures` |
 | 粘贴/插入图片的位置 | 缺失 | 进根目录 `.assets/`，Obsidian 里看不到（#513） | — | FORMAT.md:84 | — |
 | `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | **显示为原文**，不展开（用户定：不做嵌入渲染） | 不变；改名时跟着更新 | `markdown::wiki_embeds` | `store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
-| `![[doc.pdf#page=3]]` | 保留 | 原文 | 不变 | — | 探针 |
+| `![[doc.pdf#page=3]]` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
 
 ### 块
 
@@ -74,23 +74,25 @@
 | 自定义任务状态 `[/]` `[-]` `[>]` `[?]` | 保留 | 普通列表项，文字带 `[/]` | 不变（和普通待办算同一个列表，不插空行） | `todo_prefix`、`least_escaped`、`Writer::pieces` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words`、`markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | 列表嵌套（Tab 缩进，Obsidian 默认）、`*` `+` 列表符号 | 往返 | — | 不变 | `as_written` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | `1)` 有序列表 | 往返 | — | 不变 | `as_written` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
-| 引用 `>`（多段） | 往返 | — | 不变 | — | 探针 |
-| 引用惰性续行 `> a⏎lazy` | 往返 | 两行在 Quiet 里都在引用内 | **⚠ 改义**：改后续行被移出引用 | `quote_line` | 探针 |
+| 空行隔开的两个列表（`1)` 后接 `1.`、`*` 后接 `+`） | 往返 | 第二个从 1 重新编号 | 不变（不合并、不续号） | `paste::md_blocks`、`preserve` | `compat_obsidian` |
+| 列表项下缩进的子段落 | 往返 | 子段落 | 不变 | `paste::md_blocks`（按最小缩进退回） | `compat_obsidian` |
+| 引用 `>`（多段、连续行） | 往返 | — | 不变（行间不插 `>` 空行） | `as_written` | `compat_obsidian` |
+| 引用惰性续行 `> a⏎lazy` | 往返 | 两行都在引用内（同 CommonMark） | 等价改写：续行补上 `> ` | `paste::md_blocks` | `compat_obsidian` |
 | 代码块（反引号、波浪线） | 往返 | 高亮 | 不变：`~~~` 和语言的原写法（`js`）保留 | `lang::from_token`、`as_written` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | **未知语言代码块**：`dataview`、`dataviewjs`、`query`、`tasks`、插件代码块 | 保留 | 纯文本代码块，标签原样 | 不变（文件里的围栏标签只认精确别名，认不出就原样留着） | `paste::md_blocks`（`lang::from_token`）、`Writer::block` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | mermaid | 往返 | 渲染图（pele-rs） | 不变 | `pre lang="mermaid"` | `mermaid_fences_round_trip` |
-| 数学块 `$$…$$` | 往返 | 居中公式 | 改公式：待测；在公式段落后接着打字会变成行内 `$…$`（等价性待评估） | `paste::display_math` | `display_math_round_trips`、`display_math_export_keeps_surrounding_text` |
-| 表格 | 往返 | 对齐保留，列宽存在 `.quiet` | 等价改写：分隔行对齐写法规范化 | `pipe_table`、`apply_table_widths` | `exports_tables`；探针 |
-| 分隔线 `***` / `---` | 往返 | — | 不变 | `divider` | 探针 |
-| Setext 标题 `Title⏎===` | 缺失 | **显示成段落 + `=====`** | 不变 | `md_blocks` | 探针 |
+| 数学块 `$$…$$` | 往返 | 居中公式 | 不变：单行公式也写回 `$$` 块 | `paste::display_math`、`Writer::block` | `display_math_round_trips`、`edited_blocks_keep_how_the_file_wrote_them`、`compat_obsidian` |
+| 表格 | 往返 | 对齐保留，列宽存在 `.quiet` | 不变（对齐行按原写法） | `pipe_table`、`as_written` | `exports_tables`、`compat_obsidian` |
+| 分隔线 `***` / `---` | 往返 | — | 不变 | `divider` | `compat_obsidian` |
+| Setext 标题 `Title⏎===` | 缺失 | **显示成段落 + `=====`** | 不变 | `md_blocks` | `compat_obsidian` |
 | `## 标题 ##` | 往返 | — | 等价改写：去掉尾部 `##` | — | 探针 |
 | `####### 七级` | 保留 | 普通段落（文件里标题最多六级） | 不变 | `paste::md_blocks` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
-| 缩进代码块（4 空格） | 缺失 | 显示成带前导空格的段落 | 不变 | — | 探针 |
+| 缩进代码块（4 空格） | 缺失 | 显示成带前导空格的段落 | 不变 | — | `compat_obsidian` |
 | 脚注 `[^1]` + `[^1]: …` | 往返 | 引用是上标，定义是普通段落 | 不变 | `paste::footnote_ref` / `footnote_def` | `footnotes_are_written_back_as_they_are` |
 | 行内脚注 `^[…]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 注释块 `%%⏎…⏎%%` | 保留 | **显示为可见文字** | 不变 | — | 探针 |
+| 注释块 `%%⏎…⏎%%` | 保留 | **显示为可见文字** | 不变 | — | `compat_obsidian` |
 | HTML 块 `<div>`、`<details>`、`<!-- -->` | 保留 | 每行显示成一个原文段落 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 块 ID 独占一行 `^list-id` | 保留 | 原文段落 | 不变 | — | 探针 |
+| 块 ID 独占一行 `^list-id` | 保留 | 原文段落 | 不变 | — | `compat_obsidian` |
 
 ### 行内
 
@@ -101,19 +103,29 @@
 | 行内公式 `$…$` | 往返 | 公式 | 不变 | `has_math` | `inline_equations_are_not_escaped` |
 | 单波浪线 `~x~` | 保留 | 原文（文件里不再读成下划线；粘贴飞书 Markdown 时仍是下划线） | 不变 | `paste::FileRules` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 需转义的字符 `my_var`、`2*3` | 往返 | — | 不变；只有读回会变的才转义（`2*3*4` → `2*3\*4`） | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 高亮 `==…==` | 保留 | **原文，不高亮** | 不变 | — | 探针 |
-| 标签 `#tag`、`#a/b` | 保留 | **原文，无标签功能** | 不变 | — | 探针 |
+| 高亮 `==…==` | 保留 | **原文，不高亮** | 不变 | — | `compat_obsidian` |
+| 标签 `#tag`、`#a/b` | 保留 | **原文，无标签功能** | 不变 | — | `compat_obsidian` |
 | 带下划线的标签 `#my_tag` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 块 ID `段落 ^abc123` | 保留 | 原文 | 不变 | — | 探针 |
-| 行内注释 `%%…%%` | 保留 | 显示为可见文字 | 不变 | — | 探针 |
-| Dataview 行内字段 `Key:: 值`、`` `= 表达式` `` | 保留 | 原文 / 行内代码 | 不变 | — | 探针 |
+| 块 ID `段落 ^abc123` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
+| 行内注释 `%%…%%` | 保留 | 显示为可见文字 | 不变 | — | `compat_obsidian` |
+| Dataview 行内字段 `Key:: 值`、`` `= 表达式` `` | 保留 | 原文 / 行内代码 | 不变 | — | `compat_obsidian` |
 | 行内 HTML `<mark>` `<sup>` `<sub>` `<span style>` | 保留 | 原文标签 | 不变；作者自己写的 `\<b>` 转义也保留 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 自动链接 `<https://…>` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 裸网址 `https://…`、`www.…` | 往返 | 链接 | 不变 | `paste::md_inline`、`markdown::inline` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 引用式链接 `[a][r]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 反斜杠转义 `\*`、行首 `1\.`、`\#` | 往返 | 显示去掉反斜杠 | 不变：行首像块标记的文字（`# ` `> ` `- ` `+ ` `1. ` `1) ` `---`）写出时转义，文件里原有的转义保留 | `markdown::hold_start`、`least_escaped` | `markdown::tests::words_that_open_like_a_block_stay_words` |
 | 硬换行：行尾两空格 / `\` | 部分 | 两行读成两段（与 Obsidian 默认显示一致） | 行尾 `\`：不变；行尾两空格：被去掉（Obsidian 默认显示相同） | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| `:smile:` | 保留 | 原文（Obsidian 本身也不渲染） | 不变 | — | 探针 |
+| `:smile:` | 保留 | 原文（Obsidian 本身也不渲染） | 不变 | — | `compat_obsidian` |
+
+## 语料测试
+
+`crates/core/tests/compat_obsidian.rs`，语料 `crates/core/tests/fixtures/compat/obsidian/vault/`（合成内容，含 `.obsidian/`、附件文件夹、CRLF 和 BOM 文件、`.canvas`、`.base`）。测试通过 `Store` 打开临时副本：
+- `opening_and_saving_unchanged_pages_changes_no_byte`：打开、不改就保存每一页，库里每个字节不变，只多出 `.quiet/`。
+- `an_edit_to_every_block_changes_only_what_the_matrix_lists`：在每一页的每一块末尾打字，结果和 `expected/` 逐字节一致。`expected/` 和原文除了打的字只差两处等价改写：惰性续行补 `> `，`[x](<My Note.md>)` 写成 `My%20Note.md`。`FDL_BLESS=1` 重新生成后要逐行审阅。
+
+表里写 `compat_obsidian` 的行由这两项覆盖。
+
+已知限制：删掉「列表」和「缩进 4 格的段落」之间的块后，两者挨在一起，缩进段落会被读成列表项的子段落。原有的行保持不变，随机测试 3000 个文件里出现 3 例。
 
 ## 「改这一块时」问题的根因
 
