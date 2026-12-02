@@ -278,7 +278,7 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
 
     <section class="card"><h2>Cloud space</h2>
       <div class="bar" role="img" aria-label="${bytes(u.current + u.history)} of ${bytes(u.quota)} used"><i class="cur" style="width:${pct(u.current)}"></i><i class="his" style="width:${pct(u.history)}"></i></div>
-      <div class="legend"><span><b class="cur" style="background:var(--accent-2)"></b>Current files ${bytes(u.current)}</span><span><b style="background:var(--accent-soft)"></b>Older versions ${bytes(u.history)}</span><span>${bytes(free)} free of ${bytes(u.quota)}</span></div>
+      <div class="legend"><span><b class="cur"></b>Current files ${bytes(u.current)}</span><span><b class="his"></b>Older versions ${bytes(u.history)}</span><span>${bytes(free)} free of ${bytes(u.quota)}</span></div>
     </section>
 
     <section class="card"><h2>Folders in the cloud</h2>${libList}${delList}</section>
@@ -311,7 +311,7 @@ async function statusPage(req: Request, env: Env): Promise<Response> {
     env.DB.prepare("SELECT 1 AS ok").first().then(() => true, () => false),
   ]);
   const up = !!st?.ok && st.value.ok && db;
-  const line = (name: string, ok: boolean) => `<li><div class="grow">${h(name)}</div><span class="badge${ok ? "" : " warn"}">${ok ? "Working" : "Having problems"}</span></li>`;
+  const line = (name: string, ok: boolean) => `<li><div class="grow">${h(name)}</div><span class="badge ${ok ? "ok" : "warn"}">${ok ? "Working" : "Having problems"}</span></li>`;
   const msg = st?.ok && st.value.message ? `<p class="note warn">${h(st.value.message)}</p>` : "";
   const s = await session(req, env).catch(() => null);
   return page({ title: "Status · Quiet", signedIn: !!s }, `
@@ -327,7 +327,7 @@ function desktopDone(url: URL): Response {
   const err = url.searchParams.get("error");
   if (err) {
     const known: Record<string, string> = { access_denied: "Signing in was cancelled.", cancelled: "Signing in was cancelled.", deleted: ERRORS.deleted, timeout: "Signing in took too long. Please try again from Quiet." };
-    return page({ title: "Sign-in didn't finish · Quiet", narrow: true }, `<div class="center"><div class="big-icon" style="color:var(--danger)">${ICON}<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg></div>
+    return page({ title: "Sign-in didn't finish · Quiet", narrow: true }, `<div class="center"><div class="big-icon err">${ICON}<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg></div>
       <h1>Sign-in didn't finish</h1><p class="lede">${h(known[err] ?? "Something went wrong. Go back to Quiet and try again.")}</p></div>`);
   }
   return page({ title: "Signed in · Quiet", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div>
