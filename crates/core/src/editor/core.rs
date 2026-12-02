@@ -3099,6 +3099,16 @@ impl Core {
             }
             return Some(BlockKind::Ordered { seq: (n != 1).then_some(n) });
         }
+        // "1.1. ", "1.1.1. " … on a heading switch auto-numbering on too and
+        // keep the heading's level; the depth comes from the levels the page
+        // uses, so missing outer headings fall back to its highest level.
+        if let BlockKind::Heading { level, .. } = cur
+            && let Some(num) = body.strip_suffix('.').or_else(|| body.strip_suffix('。'))
+            && num.contains('.')
+            && num.split('.').all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Some(BlockKind::Heading { level: *level, seq_auto: true });
+        }
         if let Some(lang) = body.strip_prefix("```") {
             return code(lang);
         }
@@ -4882,6 +4892,58 @@ mod tests {
         assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: false })));
         typed(&mut c, "1. ");
         assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: true })));
+    }
+
+    /// "1.1. ", "1.1.1. " … at a heading's start switch auto-numbering on at
+    /// any depth, keep the level and the text; elsewhere the prefix stays.
+    #[test]
+    fn multilevel_heading_shortcuts() {
+        for (level, prefix) in [(2u8, "1.1. "), (3, "1.1.1. "), (4, "1.1.1.1. "), (2, "1.1。 "), (2, "1．1． ")] {
+            let mut c = doc(&format!("<title>T</title><h{level}>内容</h{level}>"));
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: l, seq_auto: true }) if *l == level), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, "内容");
+            assert!(c.undo());
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { seq_auto: false, .. })));
+            assert_eq!(c.text_of(b).unwrap().text, format!("{prefix}内容"), "{prefix:?}");
+            assert!(c.undo());
+            assert_eq!(c.text_of(b).unwrap().text, "内容");
+        }
+        // Only headings trigger; a body paragraph keeps the prefix as typed.
+        for prefix in ["1.1. ", "1.1.1. ", "1..1. ", "1.1 ", "1.1.2 "] {
+            let mut c = doc("<title>T</title><p></p>");
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Text)), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, prefix);
+        }
+        // The single-level "1. " still turns a heading's numbering on.
+        let mut c = doc("<title>T</title><h2></h2>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "1. ");
+        assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: true })));
+    }
+
+    /// The numbers fall back to the highest heading level the page uses: one
+    /// auto-numbered h3 is "1.", while h2 + h4 are "1." and "1.1".
+    #[test]
+    fn multilevel_numbering_falls_back_to_the_used_levels() {
+        let mut c = doc("<title>T</title><h3></h3>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "1.1. ");
+        assert_eq!(heading_orders(&c.doc.blocks).get(&b).map(String::as_str), Some("1."));
+        let mut c = doc("<title>T</title><h2 seq=\"auto\"></h2><h4></h4>");
+        let ids: Vec<BlockId> = c.block_order(false).into_iter().filter(|id| matches!(c.kind_of(*id), Some(BlockKind::Heading { .. }))).collect();
+        c.sel = Selection::caret(Pos::new(ids[1], 0));
+        typed(&mut c, "1.1.1. ");
+        let orders = heading_orders(&c.doc.blocks);
+        assert_eq!(orders.get(&ids[0]).map(String::as_str), Some("1."));
+        assert_eq!(orders.get(&ids[1]).map(String::as_str), Some("1.1"), "{orders:?}");
     }
 
     #[test]
