@@ -687,7 +687,7 @@ pub fn editors(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
 fn text_toolbar(id: &'static str, pressed: [bool; 6], open: Option<usize>, live: Option<&Gallery>, cx: &mut Cx) -> crate::design::Toolbar {
     use crate::design::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
     const MARKS: [&str; 6] = ["bold", "strikethrough", "italic", "underline", "link", "code"];
-    let trigger = |k: usize, ic: &'static str| Button::ghost((id, k)).sized(ButtonSize::Sm).editor_icon(ic).icon_end("chevron-down").selected(open == Some(k));
+    let trigger = |k: usize, ic: &'static str| Button::ghost((id, k)).sized(ButtonSize::Sm).editor_icon(ic).icon_end("chevron-down").has_popup().selected(open == Some(k));
     let turn = if live.is_some() { trigger(0, "type").on_click(tap(cx, |g, _, _| g.flip(("tb-turn", 0)))) } else { trigger(0, "type") };
     let mut bar = Toolbar::new(id).child(turn).child(ButtonGroupSeparator::new()).child(trigger(1, "align-left")).child(ButtonGroupSeparator::new());
     for (i, ic) in MARKS.iter().enumerate() {
@@ -700,7 +700,7 @@ fn text_toolbar(id: &'static str, pressed: [bool; 6], open: Option<usize>, live:
     let a = div().size(px(20.)).rounded(px(2.)).bg(hl).flex().items_center().justify_center().text_size(px(16.)).text_color(crate::theme::on_mark(color::foreground())).child("A");
     bar.child(ButtonGroup::new().child(Button::ghost((id, 20usize)).sized(ButtonSize::Sm).child(a)).child(Button::ghost((id, 21usize)).sized(ButtonSize::Sm).icon("chevron-down").selected(open == Some(2))))
         .child(ButtonGroupSeparator::new())
-        .child(Button::ghost((id, 22usize)).sized(ButtonSize::Sm).editor_icon("layout-grid").selected(open == Some(3)))
+        .child(Button::ghost((id, 22usize)).sized(ButtonSize::Sm).editor_icon("layout-grid").has_popup().selected(open == Some(3)))
 }
 
 pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
@@ -731,7 +731,7 @@ pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Toggle outline · 关 / 开", div().flex().gap(px(8.)).child(t("to0").outline()).child(t("to1").outline().pressed(true))))
         .child(item("ButtonGroup · outline / ghost 分体按钮", div().flex().gap(px(16.))
             .child(ButtonGroup::new().child(Button::outline("bg0").sized(ButtonSize::Sm).label("合并")).child(Button::outline("bg1").sized(ButtonSize::Sm).icon("chevron-down")))
-            .child(ButtonGroup::new().child(Button::ghost("bg2").sized(ButtonSize::Sm).label("应用")).child(Button::ghost("bg3").sized(ButtonSize::Sm).icon("chevron-down").selected(true)))))
+            .child(ButtonGroup::new().child(Button::ghost("bg2").sized(ButtonSize::Sm).label("应用")).child(Button::ghost("bg3").sized(ButtonSize::Sm).icon("chevron-down").has_popup().selected(true)))))
         .child(item("工具条 · 粗体开着", text_toolbar("tbs0", [true, false, false, false, false, false], None, None, cx)))
         .child(item("工具条 · T▾ 展开", text_toolbar("tbs1", [false; 6], Some(0), None, cx)))
         .child(item("工具条 · A▾ 展开", text_toolbar("tbs2", [false; 6], Some(2), None, cx)))

@@ -867,7 +867,7 @@ impl Workspace {
             .sized(crate::design::ButtonSize::Xs)
             .relative()
             .icon("ellipsis")
-            .selected(open)
+            .has_popup().selected(open)
             .child(canvas(move |b, _, _| {
                 rec.borrow_mut().insert(key.clone(), b);
             }, |_, _, _, _| {}).absolute().inset_0())
