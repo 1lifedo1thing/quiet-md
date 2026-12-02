@@ -7,13 +7,21 @@
 //! service in memory, for tests and for building on before it is deployed.
 //!
 //! The runtime and the interface meet at [`status::CloudStatus`]; conflicts
-//! found here are kept as [`conflict`] records.
+//! found here are kept as [`conflict`] records. On the desktop, [`local`] is
+//! what the app's runtime and `quiet sync` share (the session, the links, one
+//! sync of a folder), [`signin`] the browser sign-in and [`live`] the feed.
 
 pub mod api;
 mod client;
 pub mod conflict;
 mod fake;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub mod live;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub mod local;
 pub mod object;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub mod signin;
 pub mod status;
 
 pub use client::{QuietCloud, Session, now};
