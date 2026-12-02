@@ -5,14 +5,14 @@
 ## 结论
 
 - **现在能如实说**：直接打开 Obsidian 库原地编辑；没改的文件不写，没改的块逐字节保留；wikilink、图片嵌入、标注、脚注、公式、front matter 保存后都还在；改名会更新 `[[…]]`。
-- **还不能说**「Obsidian compatible」：改过的块里，若干常用写法会被转义或改写（下表「⚠ 改义」）；合并校验失败时整篇按标准形式重写；Quiet 粘贴的图片在 Obsidian 里看不到；属性、标签、笔记嵌入、Canvas、Bases 都不支持。
+- **还不能说**「Obsidian compatible」：改过的块里，若干常用写法会被转义或改写（下表「⚠ 改义」）；合并校验失败时整篇按标准形式重写；属性、标签、笔记嵌入、Canvas、Bases 都不支持。
 
 ## 风险排序（修复顺序）
 
 1. **改过的块丢语法**（会改写用户内容）。修法原则：认不出的语法原样保留，不转义、不改写。2026-12-02 已修：改过的块只保留读回必需的转义（`least_escaped`，以 Quiet 自己的读法为准，作者原有的转义保留）、行首块标记转义、未知代码块标签原样、`~x~` 在文件里是原文、裸网址不变。同日又修：嵌套标注、`*`/`+`/`1)`/`[X]`/Tab 缩进/`~~~`/`js` 按文件原写法、待办与 `[/]` 同列表、`#######`。剩：惰性续行、列表项带缩进子段落的写法。
 2. **整篇回退**（`write_file_with`）：拼接结果读回不一致时整篇按标准形式重写。2026-12-02 已改：先试完整转义；标准形式本身也读不回时保留没动的行（随机 3000 个文件里，回退的 2 例都属于这种）。剩：标准形式能读回、拼接却读不回时仍整篇重写，随机测试里没出现，待改成逐块回退。
-3. **粘贴图片进隐藏的 `.assets/`**，不跟随 `attachmentFolderPath`，Obsidian 不索引点开头文件夹（#513，产品决定）。
-4. **新建默认 `.xml`**，Obsidian 看不到；`.quiet/`、`.assets/` 出现在 Git 和同步盘里（产品决定）。
+3. ~~粘贴图片进隐藏的 `.assets/`~~：2026-12-02 已修（#513）。库里的 Obsidian 库保存 Markdown 时，用到的库内图片和附件复制到 `attachmentFolderPath`，粘贴的图片命名为 `Pasted image <时间>`，链接按 `useMarkdownLinks`、`newLinkFormat` 写。剩：「导入 Markdown」新建的文件第一次写入时仍链到 `.assets/`，下次改到图片那一块才搬。
+4. ~~新建默认 `.xml`~~：2026-12-02 已修。Obsidian 库和 `.md` 占多数的文件夹里，⌘N 和快速笔记默认建 `.md`（设置里把快捷新建固定为「文档」时除外）。新库在 `.quiet/` 里写一份 `.gitignore`（只写一次），排除本机文件。`.quiet/` 本身仍然会出现在同步盘里。
 5. 笔记 / PDF 嵌入不渲染、块 ID 链接不跳转（用户定：不做新功能）；改名更新 `![[…]]` 已修。
 6. 没有属性界面，不认 `aliases` / `tags`，没有标签索引。
 7. `.canvas`、`.base` 被忽略；`==高亮==`、`%%注释%%` 显示成原文。
@@ -21,7 +21,7 @@
 
 | 方式 | 入口 | 说明 |
 |---|---|---|
-| 直接打开库 | 添加顶层文件夹（`top_folders.rs`） | 原地编辑 `.md`；库里新增 `.quiet/`，插图时新增 `.assets/`（#513 待定：是否改为跟随 `.obsidian/app.json` 的附件设置） |
+| 直接打开库 | 添加顶层文件夹（`top_folders.rs`） | 原地编辑 `.md`；库里新增 `.quiet/`（自带 `.gitignore`）。插图先放进 `.assets/`，保存时复制到 Obsidian 的附件文件夹，文件里链接的是那份副本 |
 | 复制导入 | 从其他应用导入 → Obsidian（`src/import_sources.rs`，`ImportKind::Folder`） | 复制进 Quiet 的库，原库不动 |
 
 库里能看到的文件：`.md` / `.markdown` / `.mdown`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas`、`.base` 不显示（缺失，见下）。
@@ -40,7 +40,7 @@
 | CRLF、BOM | 往返 | — | 不变 | `preserve`、`serialize_with_copies` | `saving_keeps_untouched_lines`（CRLF） |
 | 整篇回退 | 部分修复 | — | 拼接结果读不回时，先换严格空行、再换完整转义；只有标准形式本身读得回才整篇重写，否则保留没动的行 | `markdown::write_file_with` | `markdown::tests::untouched_lines_outlive_what_the_writer_cannot_say` |
 | 末尾没有换行 | 往返 | — | 不变（改了最后一块也不补换行） | `preserve` | `compat_obsidian` |
-| 新建笔记的格式 | 缺失（默认 `.xml`，Obsidian 看不到；设置里可改默认为 Markdown） | — | — | `settings.rs:89-91` | — |
+| 新建笔记的格式 | 有 | ⌘N、快速笔记在 Obsidian 库和 `.md` 占多数的文件夹里建 `.md`；快捷新建固定为「文档」时照设置；「新建」菜单不变 | — | `markdown::markdown_by_default`、`folders.rs` `quick_markdown`、`settings::quick_new_markdown_in` | `markdown::tests::new_documents_are_markdown_where_markdown_lives` |
 | Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`history/` 最多 200 MiB、`trash/`、`local/`）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |
 | 内嵌 base64 图片 | 等价改写 | 抽到 `.assets/b64-*` | 下次保存时那一块改写为文件引用 | `data_images::absorb` | — |
 | `.obsidian/` | 不碰 | 扫描跳过 | — | `markdown::INTERNAL_FOLDERS`、扫描跳过点开头 | 待补（Store 级） |
@@ -58,8 +58,8 @@
 | 改名/移动后更新 `[[…]]` 和 `![[…]]` | 往返 | 改名时重写引用它的文件；Obsidian 库 `alwaysUpdateLinks: false` 时不重写（同 Obsidian） | — | `store.rs` 移动段、`markdown::retarget_wiki`、`retarget_embeds` | `store::tests::moves_rewrite_wiki_links`、`store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | `compat_obsidian` |
 | `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | `compat_obsidian` |
-| `![[pic.png]]`、`![[pic.png\|300]]` | 往返 | 图片（含宽度）；按 `attachmentFolderPath` 和隐藏目录都能找到 | 不变；**在 Quiet 里改图片宽度**：等价改写为 `![](路径)` 或 `<img width>` | `markdown::wiki_images` | `wiki_embeds_become_pictures_when_the_file_is_there`、`wiki_embeds_round_trip_in_place`、`wiki_embeds_reach_pictures_in_a_hidden_attachment_folder`、`obsidian_picture_queries_and_widths`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written`、`transfer::tests::imported_vault_embeds_become_library_pictures` |
-| 粘贴/插入图片的位置 | 缺失 | 进根目录 `.assets/`，Obsidian 里看不到（#513） | — | FORMAT.md:84 | — |
+| `![[pic.png]]`、`![[pic.png\|300]]` | 往返 | 图片（含宽度）；按 `attachmentFolderPath` 和隐藏目录都能找到 | 不变；**在 Quiet 里改图片宽度**：库里的 Obsidian 库写成 `![[名字\|宽度]]`，库外的本机文件写成 `![](路径)` 或 `<img width>`（等价改写） | `markdown::wiki_images` | `wiki_embeds_become_pictures_when_the_file_is_there`、`wiki_embeds_round_trip_in_place`、`wiki_embeds_reach_pictures_in_a_hidden_attachment_folder`、`obsidian_picture_queries_and_widths`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written`、`transfer::tests::imported_vault_embeds_become_library_pictures` |
+| 粘贴/插入图片和附件的位置 | 往返 | 保存时复制到 `attachmentFolderPath`（`/` 或不设＝库根，`./`＝同目录，`./x`＝同目录下的 x，其他＝库内文件夹）。粘贴的图片命名为 `Pasted image YYYYMMDDHHMMSS`，带原名的保留原名，重名时加 ` 1`；`useMarkdownLinks` 为假时写 `![[…]]`，否则写 `![](…)`；路径按 `newLinkFormat`（默认 shortest） | 复制出的副本不再搬动，`.assets/` 里的原件由未用资源清理处理 | `markdown::Attach`、`Writer::attached`、`store.rs` `write_doc_against` | `markdown::tests::attachments_follow_the_vaults_settings`、`store::tests::pictures_in_an_obsidian_vault_go_where_the_vault_keeps_attachments`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written` |
 | `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | **显示为原文**，不展开（用户定：不做嵌入渲染） | 不变；改名时跟着更新 | `markdown::wiki_embeds` | `store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | `![[doc.pdf#page=3]]` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
 
