@@ -28,6 +28,7 @@ fn limits_match_the_shared_protocol() {
     assert_eq!(n("max_shas_per_request"), api::MAX_SHAS_PER_REQUEST as u64);
     assert_eq!(n("max_batch_bytes"), api::MAX_BATCH_BYTES);
     assert_eq!(n("max_upload_objects"), api::MAX_UPLOAD_OBJECTS as u64);
+    assert_eq!(n("max_inline_bytes"), api::MAX_INLINE_BYTES);
     assert_eq!(n("requests_per_minute"), api::REQUESTS_PER_MINUTE as u64);
     assert_eq!(n("upload_bytes_per_hour"), api::UPLOAD_BYTES_PER_HOUR);
     assert_eq!(n("commits_per_window"), api::COMMITS_PER_WINDOW as u64);
@@ -64,7 +65,11 @@ fn objects_match_the_shared_vectors() {
     let got: serde_json::Map<String, serde_json::Value> = vector_objects().into_iter().map(|(name, kind, bytes)| {
         (name.to_string(), serde_json::json!({ "kind": kind.name(), "text": String::from_utf8(bytes.clone()).unwrap(), "sha": object::object_sha(kind, &bytes) }))
     }).collect();
-    let got = serde_json::Value::Object(got);
+    let mut got = serde_json::Value::Object(got);
+    // `/commit`'s body (and `/changes`' answer): a line of JSON, then the batch framing.
+    let blob = "中文\n".as_bytes();
+    let framed = api::encode_framed(&api::Push { expect: None, commit: object::object_sha(Kind::Commit, &vector_objects()[2].2) }, &[(&blob_sha(blob), Kind::Blob, blob)]);
+    got["push"] = serde_json::json!({ "text": String::from_utf8(framed).unwrap() });
     if std::env::var_os("QUIET_WRITE_VECTORS").is_some() { std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap() }
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(v, got);
@@ -197,12 +202,106 @@ fn commits_go_up_and_come_back() {
     // From a stale parent: refused, the head unchanged.
     assert_eq!(a.commit("main", Some(&c1), &[change("z.md", Some("z"))], "stale"), Err(Error::Rejected));
     assert_eq!(a.head("main").unwrap().as_deref(), Some(c2.as_str()));
-    // Unchanged objects aren't uploaded again.
-    let ups = |c: &FakeCloud| c.requests().iter().filter(|(_, p)| p.ends_with("/objects/upload")).count();
-    let before = ups(&cloud);
+    // A small push is one request, without asking what the service has (resending a blob it has is harmless).
+    let n = cloud.requests().len();
     a.commit("main", Some(&c2), &[change("周报.xml", Some("<a/>")), change("t.md", Some("x"))], "same blobs").unwrap();
-    // One upload: the root tree and the commit (both blobs were there).
-    assert_eq!(ups(&cloud) - before, 1);
+    assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/commit")]);
+}
+
+fn paths(r: &[(String, String)]) -> Vec<String> { r.iter().map(|(_, p)| p.clone()).collect() }
+
+/// An edit goes up in one request and comes down in one: the head asked
+/// together with the changes, the small contents inline.
+#[test]
+fn an_edit_is_one_request_each_way() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    for i in 0..10 { a.write(&format!("d/{i}.md"), &format!("v0 {i}")); }
+    a.sync().unwrap();
+    b.sync().unwrap();
+    a.write("d/3.md", "v1");
+    let n = cloud.requests().len();
+    a.sync_assuming().unwrap();
+    assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/commit")]);
+    let n = cloud.requests().len();
+    assert_eq!(b.sync_since().unwrap().downloaded, ["d/3.md"]);
+    assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/changes")]);
+    assert_eq!(b.files(), a.files());
+    // Nothing new: still one request.
+    let n = cloud.requests().len();
+    b.sync_since().unwrap();
+    assert_eq!(cloud.requests().len() - n, 1);
+    // Assumed wrong (B moved the head meanwhile): refused with the head, which the retry uses; nothing lost.
+    b.write("d/4.md", "from b");
+    b.sync_since().unwrap();
+    a.write("d/5.md", "from a");
+    let n = cloud.requests().len();
+    a.sync_assuming().unwrap();
+    let got = paths(&cloud.requests()[n..]);
+    assert_eq!(got, [format!("/v1/libraries/{lib}/commit"), format!("/v1/libraries/{lib}/changes"), format!("/v1/libraries/{lib}/commit")]);
+    b.sync_since().unwrap();
+    assert_eq!(a.files(), b.files());
+    assert_eq!(a.files()["d/4.md"], "from b");
+}
+
+#[test]
+fn an_older_service_gets_the_separate_requests() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_legacy(true);
+    let token = cloud.sign_in("old@example.com");
+    // Its own address, so the other tests' service isn't taken for an old one.
+    let dev = |name: &str| {
+        let s = Session { base: "https://old.test".into(), token: token.clone(), device_id: format!("dev-{name}"), device_name: name.into(), app: "0.0.0/test".into() };
+        QuietCloud::new(cloud.clone(), s, &cloud.create_library(&token, name))
+    };
+    let a = dev("Mac");
+    let c1 = a.commit("main", None, &[change("x.md", Some("1"))], "m").unwrap();
+    let c2 = a.commit("main", Some(&c1), &[change("x.md", Some("2"))], "m").unwrap();
+    assert_eq!(a.head_since(Some(&c1)).unwrap().as_deref(), Some(c2.as_str()));
+    assert_eq!(a.changed(&c1, &c2).unwrap()[0].sha.as_deref(), Some(blob_sha(b"2").as_str()));
+    let r = paths(&cloud.requests());
+    // Asked once, then not again at that address.
+    assert_eq!(r.iter().filter(|p| p.ends_with("/commit") || p.ends_with("/changes")).count(), 1, "{r:#?}");
+    assert!(r.iter().any(|p| p.ends_with("/objects/upload")) && r.iter().any(|p| p.ends_with("/head")));
+    // `/changes` too, at another.
+    let s = Session { base: "https://old2.test".into(), token: token.clone(), device_id: "dev-PC".into(), device_name: "PC".into(), app: "0.0.0/test".into() };
+    let b = QuietCloud::new(cloud.clone(), s, a.library());
+    assert_eq!(b.changed(&c1, &c2).unwrap()[0].sha.as_deref(), Some(blob_sha(b"2").as_str()));
+    assert_eq!(b.head_since(Some(&c1)).unwrap().as_deref(), Some(c2.as_str()));
+    let r = paths(&cloud.requests());
+    assert_eq!(r.iter().filter(|p| p.ends_with("/changes")).count(), 1, "{r:#?}");
+}
+
+#[test]
+fn big_pushes_upload_whats_missing_and_move_the_head_with_the_last_part() {
+    let (cloud, token, lib) = setup();
+    let a = device(&cloud, &token, &lib, "Mac");
+    let files: Vec<_> = (0..60).map(|i| change(&format!("f{i}.md"), Some(&format!("{i}")))).collect();
+    let c = a.commit("main", None, &files, "many").unwrap();
+    let r = paths(&cloud.requests());
+    assert_eq!(r, ["/v1/objects/missing".to_string(), "/v1/objects/upload".into(), format!("/v1/libraries/{lib}/commit")]);
+    let b = device(&cloud, &token, &lib, "PC");
+    assert_eq!(b.snapshot(&c).unwrap().len(), 60);
+}
+
+#[test]
+fn changes_bring_chunked_files_and_leave_unknown_commits_to_the_device() {
+    let (cloud, token, lib) = setup();
+    let a = device(&cloud, &token, &lib, "Mac");
+    let c1 = a.commit("main", None, &[change("x.md", Some("x"))], "m").unwrap();
+    let big: Vec<u8> = (0..object::CHUNK_THRESHOLD as usize + 1).map(|i| (i % 249) as u8).collect();
+    let c2 = a.commit("main", Some(&c1), &[("视频.mov".into(), Some(big.clone())), change("y.md", Some("y"))], "big").unwrap();
+    let b = device(&cloud, &token, &lib, "PC");
+    let ch = b.changed(&c1, &c2).unwrap();
+    assert_eq!(ch.len(), 2);
+    let n = cloud.requests().len();
+    // The small one came along; the chunked one is fetched by its chunks, without walking the trees.
+    assert_eq!(b.blob(&blob_sha(b"y")).unwrap(), b"y");
+    assert_eq!(cloud.requests().len(), n);
+    assert_eq!(b.blob(&blob_sha(&big)).unwrap(), big);
+    assert!(cloud.requests()[n..].iter().all(|(_, p)| p.starts_with("/v1/objects/")));
+    // A commit the service doesn't have: compared here, which finds it gone.
+    assert!(matches!(b.changed(&blob_sha(b"no such commit"), &c2), Err(Error::NotFound(_))));
 }
 
 #[test]
@@ -274,6 +373,17 @@ impl Dev {
     fn files(&self) -> BTreeMap<String, String> {
         let f = Dir(self.root.clone());
         f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
+    }
+    /// A sync as the app makes it after an edit: the head taken to be where it was.
+    fn sync_assuming(&self) -> crate::remote::Result<engine::Outcome> {
+        self.remote.prime_head(State::load(&self.state).unwrap().commit);
+        self.sync()
+    }
+    /// A sync as the app makes it otherwise: the head asked with the changes since the last.
+    fn sync_since(&self) -> crate::remote::Result<engine::Outcome> {
+        let h = self.remote.head_since(State::load(&self.state).unwrap().commit.as_deref())?;
+        self.remote.prime_head(h);
+        self.sync()
     }
     fn sync(&self) -> crate::remote::Result<engine::Outcome> {
         if !self.state.join("github.json").exists() { State::new("", "main").save(&self.state).unwrap() }

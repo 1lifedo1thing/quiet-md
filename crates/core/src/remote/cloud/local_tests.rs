@@ -33,6 +33,7 @@ impl Pc {
     fn link(&self) -> Link { self.home.load().link("k").cloned().unwrap() }
     fn on(&self, join: Option<&str>) -> Link { turn_on(&self.home, &self.api(), "k", &self.root, "Notes", join).unwrap() }
     fn sync(&self) -> Result<(Done, Outcome)> { sync_folder(&self.run(), &self.link(), &|| false, &|_, _, _| {}) }
+    fn edit(&self) -> Result<(Done, Outcome)> { sync_edit(&self.run(), &self.link(), &|| false, &|_, _, _| {}) }
     fn state(&self) -> SyncState { folder_state(&SyncState::Off, &self.sync()) }
     fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
     fn files(&self) -> BTreeMap<String, String> {
@@ -196,4 +197,35 @@ fn names_and_addresses() {
     assert_eq!(web_base("https://api.quiet.md"), "https://app.quiet.md");
     assert_eq!(web_base("https://staging.api.quiet.md"), "https://staging.app.quiet.md");
     assert_eq!(query("周 a/b?c"), "%E5%91%A8%20a/b%3Fc");
+}
+
+/// After an edit the head is taken to be where it was: one request when it
+/// is, and nothing missed when it isn't (pushed or not).
+#[test]
+fn an_edit_assumes_the_head_and_is_corrected() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("x.md", "1");
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    b.sync().unwrap();
+    a.write("x.md", "2");
+    let n = cloud.requests().len();
+    a.edit().unwrap();
+    assert_eq!(cloud.requests()[n..].iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(), [format!("/v1/libraries/{lib}/commit")]);
+    // B moved meanwhile, A has nothing to push: A still takes B's edit.
+    b.sync().unwrap();
+    b.write("y.md", "from b");
+    b.edit().unwrap();
+    assert_eq!(a.edit().unwrap().1.downloaded, ["y.md"]);
+    // B moved, A pushes: refused, merged, pushed.
+    b.write("z.md", "from b");
+    b.edit().unwrap();
+    a.write("w.md", "from a");
+    let out = a.edit().unwrap().1;
+    assert_eq!((out.downloaded, out.uploaded), (vec!["z.md".to_string()], vec!["w.md".to_string()]));
+    b.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    assert_eq!(a.files().len(), 4);
 }

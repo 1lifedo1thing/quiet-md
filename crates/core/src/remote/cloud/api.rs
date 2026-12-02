@@ -23,6 +23,8 @@ pub const MAX_SHAS_PER_REQUEST: usize = 1000;
 pub const MAX_BATCH_BYTES: u64 = 16 * 1024 * 1024;
 /// Objects one `/objects/upload` carries at most (and at most [`MAX_REQUEST_BYTES`] in all).
 pub const MAX_UPLOAD_OBJECTS: usize = 40;
+/// Contents one `/changes` answer carries at most (and its default `budget`).
+pub const MAX_INLINE_BYTES: u64 = 8 * 1024 * 1024;
 pub const REQUESTS_PER_MINUTE: u32 = 600;
 pub const UPLOAD_BYTES_PER_HOUR: u64 = 2 * 1024 * 1024 * 1024;
 /// Commits to one library per [`COMMIT_WINDOW_SECONDS`].
@@ -68,10 +70,13 @@ pub struct ErrorInfo {
     /// `missing_objects`: which ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing: Option<Vec<Sha>>,
+    /// `head_moved`: where the head is now (older services leave it out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Head>,
 }
 
 impl ErrorBody {
-    pub fn new(code: &str, message: impl Into<String>) -> Self { ErrorBody { error: ErrorInfo { code: code.into(), message: message.into(), retry_after: None, missing: None } } }
+    pub fn new(code: &str, message: impl Into<String>) -> Self { ErrorBody { error: ErrorInfo { code: code.into(), message: message.into(), retry_after: None, missing: None, head: None } } }
     pub fn status(&self) -> u16 { ERRORS.iter().find(|(c, _)| *c == self.error.code).map_or(500, |(_, s)| *s) }
 }
 
@@ -172,6 +177,42 @@ pub struct Head { pub commit: Option<Sha>, pub seq: u64 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveHead { pub expect: Option<Sha>, pub commit: Sha }
 
+/// `POST /v1/libraries/:id/commit`: a push in one request. The body is this
+/// as one line of JSON, then the objects in the batch framing
+/// ([`encode_framed`]; at most [`MAX_UPLOAD_OBJECTS`] and
+/// [`MAX_REQUEST_BYTES`]); the answers are `POST .../head`'s.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Push { pub expect: Option<Sha>, pub commit: Sha }
+
+/// `POST /v1/libraries/:id/changes`: what changed from `from` (None: nothing)
+/// to `to` (left out: the head), with up to `budget` bytes of contents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangesFrom {
+    pub from: Option<Sha>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Sha>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
+}
+
+/// The first line of the answer to `/changes`; the contents of changed files
+/// follow in the batch framing, smallest first, as many as fit. `changes`
+/// None: the service won't work it out (`from` isn't stored, or the
+/// difference is too big): compare the trees here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes { pub head: Head, pub to: Option<Sha>, pub changes: Option<Vec<ChangedFile>> }
+
+/// A file that differs: its blob id before and after (None: not there), the new side's size and chunk list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub before: Option<Sha>,
+    pub sha: Option<Sha>,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<Sha>,
+}
+
 /// `GET /v1/libraries/:id/log?before=<seq>&limit=`, newest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Log { pub commits: Vec<LogEntry> }
@@ -249,6 +290,20 @@ pub fn encode_batch(objects: &[(&str, super::Kind, &[u8])]) -> Vec<u8> {
         out.extend_from_slice(bytes);
     }
     out
+}
+
+/// A line of JSON, then objects in the batch framing: `/commit`'s body and `/changes`' answer.
+pub fn encode_framed(head: &impl Serialize, objects: &[(&str, super::Kind, &[u8])]) -> Vec<u8> {
+    let mut out = serde_json::to_vec(head).expect("a request encodes");
+    out.push(b'\n');
+    out.extend(encode_batch(objects));
+    out
+}
+
+pub fn decode_framed<T: serde::de::DeserializeOwned>(b: &[u8]) -> Result<(T, Vec<(Sha, super::Kind, Vec<u8>)>), Error> {
+    let nl = b.iter().position(|&c| c == b'\n').ok_or_else(|| Error::Other("bad framing".into()))?;
+    let head = serde_json::from_slice(&b[..nl]).map_err(|e| Error::Other(format!("bad framing: {e}")))?;
+    Ok((head, decode_batch(&b[nl + 1..])?))
 }
 
 pub fn decode_batch(mut b: &[u8]) -> Result<Vec<(Sha, super::Kind, Vec<u8>)>, Error> {

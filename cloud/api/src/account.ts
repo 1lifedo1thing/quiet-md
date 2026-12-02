@@ -9,7 +9,7 @@
 // thinning, exports, removing libraries for good and deleting the account.
 
 import { DurableObject } from "cloudflare:workers";
-import { P } from "../../shared/api";
+import { P, type ChangedFile } from "../../shared/api";
 import { BadObject, OBJECT_VERSION, decodeCommit, decodeTree, diff, encodeCommit, introduced, objectSha, type Item, type Kind } from "../../shared/objects";
 import type { Env } from "./env";
 import { JOBS, jobTables, type JobName, type Step } from "./jobs";
@@ -22,6 +22,11 @@ export interface PathChange { path: string; sha: string | null; size: number }
 export type Verified =
   | { ok: true; time: number; device_name: string; message: string; parent: string | null; changes: PathChange[]; bytes: number; files: number }
   | { ok: false; code: "missing_objects" | "bad_object" | "upgrade_required"; message: string; missing?: string[] };
+
+/** `/changes` works out at most this many trees and files; past it the device compares the trees itself. */
+export const MAX_CHANGE_TREES = 400, MAX_CHANGES = 2000;
+/** The trees `/changes` sends along, at most (besides the contents' budget). */
+export const MAX_CHANGE_TREE_BYTES = 1024 * 1024;
 
 export const DAY = 86_400_000;
 /** Objects younger than this are never collected: they may be on their way into a commit. */
@@ -212,6 +217,54 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
+   * The files that differ between commits `from` and `to` (null: an empty
+   * library), for `/changes`, with `to`'s commit and the trees it has that
+   * `from` hasn't (up to MAX_CHANGE_TREE_BYTES), so the device can build on
+   * it without fetching them. `changes` null when one of the commits isn't
+   * stored here, or the difference is past MAX_CHANGE_TREES / MAX_CHANGES:
+   * the device then compares the trees itself, as it always could.
+   */
+  async changes(from: string | null, to: string | null): Promise<{ changes: ChangedFile[] | null; objects: Small[] }> {
+    const none = { changes: null, objects: [] };
+    const commitOf = (c: string | null): Uint8Array | null | undefined => c === null ? null : this.small(c, "commit") ?? undefined;
+    const read = new Map<string, Item[]>();
+    const bytes = new Map<string, Uint8Array>();
+    const fetch = async (t: string): Promise<Item[]> => {
+      let items = read.get(t);
+      if (items) return items;
+      if (read.size >= MAX_CHANGE_TREES) throw new TooBig();
+      const b = this.small(t, "tree");
+      if (!b) throw new Missing(t);
+      items = decodeTree(b);
+      read.set(t, items); bytes.set(t, b);
+      return items;
+    };
+    try {
+      const ca = commitOf(from), cb = commitOf(to);
+      if (ca === undefined || cb === undefined) return none;
+      const a = ca ? decodeCommit(ca).tree : null, b = cb ? decodeCommit(cb).tree : null;
+      const d = await diff(a, b, fetch);
+      if (d.length > MAX_CHANGES) return none;
+      const changes = d.map(([path, x, y]) => ({ path, before: x?.sha ?? null, sha: y?.sha ?? null, size: y?.size ?? 0, ...(y?.chunks ? { chunks: y.chunks } : {}) }));
+      const objects: Small[] = [];
+      if (cb && to) {
+        objects.push({ sha: to, kind: "commit", bytes: cb.slice().buffer as ArrayBuffer });
+        let size = cb.length;
+        for (const [sha, kind] of b ? await introduced(b, a, fetch) : []) {
+          const t = bytes.get(sha);
+          if (kind !== "tree" || !t || size + t.length > MAX_CHANGE_TREE_BYTES) continue;
+          size += t.length;
+          objects.push({ sha, kind, bytes: t.slice().buffer as ArrayBuffer });
+        }
+      }
+      return { changes, objects };
+    } catch (e) {
+      if (e instanceof TooBig || e instanceof Missing || e instanceof BadObject) return none;
+      throw e;
+    }
+  }
+
+  /**
    * The commit a restore writes: `target`'s tree on top of `parent`. `sha`
    * null when the head already has that tree. A few hundred bytes, stored
    * even on a full account so a restore always works.
@@ -359,3 +412,4 @@ export class Account extends DurableObject<Env> {
 }
 
 export class Missing extends Error { constructor(public sha: string) { super(sha); } }
+class TooBig extends Error {}

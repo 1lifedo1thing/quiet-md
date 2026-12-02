@@ -2,6 +2,7 @@
 // objects of shared/vectors.json (crates/core/src/remote/cloud/tests.rs).
 import { describe, expect, it } from "vitest";
 import vectors from "../shared/vectors.json";
+import { encodeFramed } from "../shared/api";
 import { compareNames, decodeTree, encodeChunks, encodeCommit, encodeTree, introduced, objectSha, type Item } from "../shared/objects";
 
 const enc = new TextEncoder();
@@ -24,6 +25,9 @@ describe("objects", () => {
     const got: Record<string, unknown> = {};
     for (const [name, kind, bytes] of [["blob", "blob", enc.encode("中文\n")], ["tree", "tree", tree], ["commit", "commit", commit], ["chunks", "chunks", chunks]] as const)
       got[name] = { kind, text: new TextDecoder().decode(bytes), sha: await objectSha(kind, bytes) };
+    // `/commit`'s body (and `/changes`' answer): a line of JSON, then the batch framing.
+    const b = enc.encode("中文\n");
+    got.push = { text: new TextDecoder().decode(encodeFramed({ expect: null, commit: await objectSha("commit", commit) }, [[await objectSha("blob", b), "blob", b]])) };
     expect(got).toEqual(vectors);
   });
 

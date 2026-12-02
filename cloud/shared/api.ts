@@ -9,7 +9,8 @@ export const P = protocol;
 export type ErrorCode = keyof typeof protocol.errors;
 export const H = protocol.headers;
 
-export interface ErrorBody { error: { code: ErrorCode; message: string; retry_after?: number; missing?: string[] } }
+/** `head`: on `head_moved`, where the head is now (so the device needn't ask). */
+export interface ErrorBody { error: { code: ErrorCode; message: string; retry_after?: number; missing?: string[]; head?: Head } }
 
 export interface GoogleSignIn { id_token: string; device_id: string; device_name: string; platform: string }
 export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
@@ -26,6 +27,27 @@ export interface RenameLibrary { name: string }
 export interface Libraries { libraries: Library[] }
 export interface Head { commit: string | null; seq: number }
 export interface MoveHead { expect: string | null; commit: string }
+/**
+ * `POST /v1/libraries/:id/commit`: a push in one request. The body is this
+ * as one line of JSON, `\n`, then the objects in the batch framing (at most
+ * `max_upload_objects`, `max_request_bytes` in all); they are stored, the
+ * commit checked and the head moved from `expect` as `POST .../head` does,
+ * with the same answers ([`Head`], or 409 `head_moved` / `missing_objects`).
+ */
+export interface Push { expect: string | null; commit: string }
+/** `POST /v1/libraries/:id/changes`: what changed from commit `from` (null: nothing) to `to` (absent: the head). `budget`: bytes of contents to send along, at most `max_inline_bytes`. */
+export interface ChangesFrom { from: string | null; to?: string | null; budget?: number }
+/** A file that differs: `before` and `sha` its blob ids on each side (null: not there); `size` and `chunks` the new side's. */
+export interface ChangedFile { path: string; before: string | null; sha: string | null; size: number; chunks?: string }
+/**
+ * The answer to `/changes`: one line of this JSON, `\n`, then in the batch
+ * framing `to`'s commit and the trees it adds (so the device can build on it
+ * without fetching them), and the contents of changed files, smallest
+ * first, as many as fit the budget (the rest are fetched as usual). `changes` null: the service won't
+ * work it out (`from` isn't stored, or the difference is too big); compare
+ * the trees on the device.
+ */
+export interface Changes { head: Head; to: string | null; changes: ChangedFile[] | null }
 export interface LogEntry { seq: number; commit: string; parent: string | null; time: number; device_name: string; message: string }
 export interface Log { commits: LogEntry[] }
 export interface FileVersion { commit: string; sha: string | null; size: number; time: number; device_name: string }
@@ -52,6 +74,22 @@ export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
 export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
 export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" };
+
+/** A line of JSON, then objects in the batch framing: `/commit`'s body and `/changes`' answer. */
+export function encodeFramed(head: unknown, objects: [string, Kind, Uint8Array][]): Uint8Array {
+  const h = new TextEncoder().encode(JSON.stringify(head) + "\n"), b = encodeBatch(objects);
+  const out = new Uint8Array(h.length + b.length);
+  out.set(h); out.set(b, h.length);
+  return out;
+}
+
+export function decodeFramed<T>(b: Uint8Array): [T, [string, Kind, Uint8Array][]] {
+  const nl = b.indexOf(10);
+  if (nl < 0) throw new Error("bad framing");
+  let head: T;
+  try { head = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(b.subarray(0, nl))); } catch { throw new Error("bad framing"); }
+  return [head, decodeBatch(b.subarray(nl + 1))];
+}
 
 /** `/objects/batch`: each object as `<sha> <kind> <length>\n` and its bytes. */
 export function encodeBatch(objects: [string, Kind, Uint8Array][]): Uint8Array {
