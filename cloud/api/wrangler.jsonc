@@ -1,0 +1,38 @@
+// Worker "api": api.quiet.md (staging: staging.api.quiet.md). Three
+// environments; dev runs only on this machine (`npm run dev`). The ids of
+// the staging and prod D1 databases are filled in when they are created
+// (with the maintainer's OK, docs/design/cloud-sync.md §15 Day 0).
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "quiet-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Account"] }],
+  "env": {
+    "dev": {
+      "name": "quiet-api-dev",
+      "vars": { "ENVIRONMENT": "dev", "DEV_AUTH": "1", "GOOGLE_CLIENT_IDS": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
+      "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-dev" }],
+      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
+    },
+    "staging": {
+      "name": "quiet-api-staging",
+      "routes": [{ "pattern": "staging.api.quiet.md", "custom_domain": true }],
+      "vars": { "ENVIRONMENT": "staging", "GOOGLE_CLIENT_IDS": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
+      "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-staging" }],
+      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
+    },
+    "prod": {
+      "name": "quiet-api",
+      "routes": [{ "pattern": "api.quiet.md", "custom_domain": true }],
+      "vars": { "ENVIRONMENT": "prod", "GOOGLE_CLIENT_IDS": "" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
+      "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects" }],
+      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
+    }
+  }
+}

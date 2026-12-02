@@ -1,0 +1,29 @@
+// Worker "web": app.quiet.md (staging: staging.app.quiet.md). Pages for
+// people (sign-in, account, privacy, terms, status), Google's redirect for
+// the web client and, later, the wasm web client's files (§12).
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "quiet-web",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "observability": { "enabled": true },
+  "env": {
+    "dev": {
+      "name": "quiet-web-dev",
+      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }]
+    },
+    "staging": {
+      "name": "quiet-web-staging",
+      "routes": [{ "pattern": "staging.app.quiet.md", "custom_domain": true }],
+      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }]
+    },
+    "prod": {
+      "name": "quiet-web",
+      "routes": [{ "pattern": "app.quiet.md", "custom_domain": true }],
+      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md" },
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }]
+    }
+  }
+}

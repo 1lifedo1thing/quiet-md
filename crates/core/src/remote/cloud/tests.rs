@@ -1,0 +1,391 @@
+use super::api::{self, Head};
+use super::object::{self, Chunks, Commit, Item, Kind, Node};
+use super::*;
+use crate::remote::engine::{self, Dir, Folder, KeepBoth, Options, State};
+use crate::remote::{Error, SyncRemote, blob_sha};
+use crate::vfs;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const SHARED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cloud/shared");
+
+// ------------------------------------------------------------ the contract with cloud/shared
+
+#[test]
+fn limits_match_the_shared_protocol() {
+    let p: serde_json::Value = serde_json::from_slice(&std::fs::read(format!("{SHARED}/protocol.json")).unwrap()).unwrap();
+    let n = |k: &str| p[k].as_u64().unwrap_or_else(|| panic!("{k}"));
+    assert_eq!(n("protocol"), api::PROTOCOL as u64);
+    assert_eq!(n("object_version"), object::OBJECT_VERSION as u64);
+    assert_eq!(n("format"), api::FORMAT as u64);
+    assert_eq!(n("chunk_threshold"), object::CHUNK_THRESHOLD);
+    assert_eq!(n("chunk_size"), object::CHUNK_SIZE);
+    assert_eq!(n("max_request_bytes"), api::MAX_REQUEST_BYTES);
+    assert_eq!(n("max_file_bytes"), api::MAX_FILE_BYTES);
+    assert_eq!(n("quota_bytes"), api::QUOTA_BYTES);
+    assert_eq!(n("max_files_per_library"), api::MAX_FILES_PER_LIBRARY);
+    assert_eq!(n("max_shas_per_request"), api::MAX_SHAS_PER_REQUEST as u64);
+    assert_eq!(n("max_batch_bytes"), api::MAX_BATCH_BYTES);
+    assert_eq!(n("requests_per_minute"), api::REQUESTS_PER_MINUTE as u64);
+    assert_eq!(n("upload_bytes_per_hour"), api::UPLOAD_BYTES_PER_HOUR);
+    assert_eq!(n("commits_per_window"), api::COMMITS_PER_WINDOW as u64);
+    assert_eq!(n("commit_window_seconds"), api::COMMIT_WINDOW_SECONDS as u64);
+    assert_eq!(n("auth_per_ip_per_minute"), api::AUTH_PER_IP_PER_MINUTE as u64);
+    let errors: BTreeMap<String, u16> = serde_json::from_value(p["errors"].clone()).unwrap();
+    assert_eq!(errors, api::ERRORS.iter().map(|(c, s)| (c.to_string(), *s)).collect());
+    let headers: BTreeMap<String, String> = serde_json::from_value(p["headers"].clone()).unwrap();
+    assert_eq!(headers["protocol"], api::H_PROTOCOL);
+    assert_eq!(headers["app"], api::H_APP);
+    assert_eq!(headers["object"], api::H_OBJECT);
+}
+
+/// The objects of `vectors.json`, which `cloud/shared` hashes and encodes too.
+fn vector_objects() -> Vec<(&'static str, Kind, Vec<u8>)> {
+    let tree = object::encode_tree(&[
+        Item::file("周报.xml", blob_sha("<doc/>".as_bytes()), 6, None),
+        Item::dir(".assets", object::object_sha(Kind::Tree, b"[]")),
+        Item::file("big.bin", blob_sha(b"x"), 40 << 20, Some(object::object_sha(Kind::Chunks, b"{}"))),
+        Item::file("a \"q\"\n.md", blob_sha(b""), 0, None),
+    ]);
+    let commit = Commit {
+        v: 1, tree: object::object_sha(Kind::Tree, &tree), parent: None, device: "d1".into(), device_name: "Mac \u{1f600}".into(),
+        time: 1764000000000, message: "周报 (Mac)".into(), enc: "none".into(), format: 6, app: "0.2.1/macos".into(),
+    };
+    let chunks = Chunks { size: 3, sha: blob_sha(b"abc"), chunks: vec![blob_sha(b"ab"), blob_sha(b"c")] };
+    vec![("blob", Kind::Blob, "中文\n".as_bytes().to_vec()), ("tree", Kind::Tree, tree), ("commit", Kind::Commit, commit.encode()), ("chunks", Kind::Chunks, chunks.encode())]
+}
+
+/// `QUIET_WRITE_VECTORS=1` writes the file anew (after a deliberate change to the format).
+#[test]
+fn objects_match_the_shared_vectors() {
+    let path = format!("{SHARED}/vectors.json");
+    let got: serde_json::Map<String, serde_json::Value> = vector_objects().into_iter().map(|(name, kind, bytes)| {
+        (name.to_string(), serde_json::json!({ "kind": kind.name(), "text": String::from_utf8(bytes.clone()).unwrap(), "sha": object::object_sha(kind, &bytes) }))
+    }).collect();
+    let got = serde_json::Value::Object(got);
+    if std::env::var_os("QUIET_WRITE_VECTORS").is_some() { std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap() }
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(v, got);
+}
+
+// ------------------------------------------------------------ objects
+
+#[test]
+fn ids_are_gits() {
+    assert_eq!(object::object_sha(Kind::Blob, b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+    assert_eq!(object::object_sha(Kind::Blob, b"x"), blob_sha(b"x"));
+    assert!(object::is_sha(&blob_sha(b"")) && !object::is_sha("ABC") && !object::is_sha(&"g".repeat(40)));
+}
+
+#[test]
+fn trees_are_sorted_and_checked() {
+    let a = object::encode_tree(&[Item::file("b", blob_sha(b"b"), 1, None), Item::file("a", blob_sha(b"a"), 1, None)]);
+    let b = object::encode_tree(&[Item::file("a", blob_sha(b"a"), 1, None), Item::file("b", blob_sha(b"b"), 1, None)]);
+    assert_eq!(a, b);
+    assert_eq!(object::decode_tree(&a).unwrap()[0].name, "a");
+    for bad in [
+        r#"[{"name":"b","kind":"file","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","size":0},{"name":"a","kind":"file","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","size":0}]"#,
+        r#"[{"name":"a/b","kind":"file","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","size":0}]"#,
+        r#"[{"name":"..","kind":"dir","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"}]"#,
+        r#"[{"name":"a","kind":"file","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"}]"#,
+        r#"[{"name":"a","kind":"dir","sha":"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391","size":1}]"#,
+        r#"[{"name":"a","kind":"file","sha":"nope","size":1}]"#,
+    ] { assert!(object::decode_tree(bad.as_bytes()).is_err(), "{bad}") }
+}
+
+#[test]
+fn big_files_are_chunked() {
+    let small = vec![7u8; object::CHUNK_THRESHOLD as usize];
+    let (it, objs) = object::file_objects("s", &small);
+    assert!(it.chunks.is_none() && objs.len() == 1 && objs[0].0 == blob_sha(&small));
+    let big: Vec<u8> = (0..object::CHUNK_THRESHOLD as usize + 5).map(|i| (i % 251) as u8).collect();
+    let (it, objs) = object::file_objects("b", &big);
+    assert_eq!(it.sha, blob_sha(&big));
+    assert_eq!(it.size, Some(big.len() as u64));
+    let list = Chunks::decode(&objs.last().unwrap().2).unwrap();
+    assert_eq!(it.chunks.as_deref(), Some(objs.last().unwrap().0.as_str()));
+    assert_eq!(list.chunks.len(), 5);
+    let joined: Vec<u8> = objs[..5].iter().flat_map(|(_, _, b)| b.iter().copied()).collect();
+    assert_eq!(joined, big);
+}
+
+/// Trees in memory, for the editing and comparing functions.
+#[derive(Default)]
+struct Trees(std::cell::RefCell<BTreeMap<String, Vec<u8>>>);
+impl Trees {
+    fn fetch(&self, s: &str) -> crate::remote::Result<Vec<Item>> { object::decode_tree(self.0.borrow().get(s).ok_or(Error::NotFound(s.into()))?) }
+    fn build(&self, base: Option<&str>, edits: &[(&str, Option<&str>)]) -> String {
+        let f = |s: &str| self.fetch(s);
+        let mut n = Node::open(base, &f).unwrap();
+        for (p, c) in edits { n.set(p, c.map(|c| Item::file("", blob_sha(c.as_bytes()), c.len() as u64, None)), &f).unwrap() }
+        let mut out = vec![];
+        let root = n.write(&mut out);
+        self.0.borrow_mut().extend(out);
+        root
+    }
+    fn files(&self, root: &str) -> Vec<String> {
+        let mut out = vec![];
+        object::walk(root, "", &|s| self.fetch(s), &mut out).unwrap();
+        out.into_iter().map(|(p, _)| p).collect()
+    }
+}
+
+#[test]
+fn trees_edit_along_changed_paths() {
+    let t = Trees::default();
+    let r1 = t.build(None, &[("a/b/c.xml", Some("1")), ("a/d.xml", Some("2")), ("e.md", Some("3"))]);
+    assert_eq!(t.files(&r1), ["a/b/c.xml", "a/d.xml", "e.md"]);
+    let before = t.0.borrow().len();
+    let r2 = t.build(Some(&r1), &[("a/d.xml", Some("2b"))]);
+    // The root and `a` are new; `a/b` is untouched.
+    assert_eq!(t.0.borrow().len(), before + 2);
+    let mut d = vec![];
+    object::diff(Some(&r1), Some(&r2), "", &|s| t.fetch(s), &mut d).unwrap();
+    assert_eq!(d.iter().map(|(p, x, y)| (p.as_str(), x.is_some(), y.is_some())).collect::<Vec<_>>(), [("a/d.xml", true, true)]);
+    // Removing the last file of a directory removes it; a file can take a directory's place.
+    let r3 = t.build(Some(&r2), &[("a/b/c.xml", None), ("x/y.md", Some("4")), ("e.md/f.md", Some("5")), ("nope/z", None)]);
+    assert_eq!(t.files(&r3), ["a/d.xml", "e.md/f.md", "x/y.md"]);
+    let mut d = vec![];
+    object::diff(Some(&r2), Some(&r3), "", &|s| t.fetch(s), &mut d).unwrap();
+    let mut got: Vec<_> = d.iter().map(|(p, x, y)| (p.as_str(), x.is_some(), y.is_some())).collect();
+    got.sort();
+    assert_eq!(got, [("a/b/c.xml", true, false), ("e.md", true, false), ("e.md/f.md", false, true), ("x/y.md", false, true)]);
+    // What r3 adds over r2: the new trees and the new files' blobs, not a/b.
+    let mut need = vec![];
+    object::introduced(&r3, Some(&r2), &|s| t.fetch(s), &mut need).unwrap();
+    let blobs: Vec<_> = need.iter().filter(|(_, k)| *k == Kind::Blob).map(|(s, _)| s.clone()).collect();
+    assert_eq!(blobs.len(), 2);
+    assert!(blobs.contains(&blob_sha(b"4")) && blobs.contains(&blob_sha(b"5")));
+    assert_eq!(need.iter().filter(|(_, k)| *k == Kind::Tree).count(), 4); // root, e.md, x, a
+}
+
+// ------------------------------------------------------------ the client against the fake service
+
+fn device(cloud: &Arc<FakeCloud>, token: &str, lib: &str, name: &str) -> QuietCloud {
+    let s = Session { base: "https://api.test".into(), token: token.into(), device_id: format!("dev-{name}"), device_name: name.into(), app: "0.0.0/test".into() };
+    QuietCloud::new(cloud.clone(), s, lib)
+}
+
+fn setup() -> (Arc<FakeCloud>, String, String) {
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("a@example.com");
+    let lib = cloud.create_library(&token, "Quiet.md");
+    (cloud, token, lib)
+}
+
+fn change(p: &str, c: Option<&str>) -> (String, Option<Vec<u8>>) { (p.into(), c.map(|c| c.as_bytes().to_vec())) }
+
+#[test]
+fn commits_go_up_and_come_back() {
+    let (cloud, token, lib) = setup();
+    let a = device(&cloud, &token, &lib, "Mac");
+    assert_eq!(a.head("main").unwrap(), None);
+    let c1 = a.commit("main", None, &[change("周报.xml", Some("<a/>")), change("d/x.md", Some("x"))], "m1").unwrap();
+    assert_eq!(a.head("main").unwrap().as_deref(), Some(c1.as_str()));
+    let b = device(&cloud, &token, &lib, "PC");
+    let snap = b.snapshot(&c1).unwrap();
+    assert_eq!(snap, [("d/x.md".into(), b"x".to_vec()), ("周报.xml".into(), b"<a/>".to_vec())]);
+    let c2 = b.commit("main", Some(&c1), &[change("d/x.md", None), change("新.md", Some("n"))], "m2").unwrap();
+    let ch = a.changed(&c1, &c2).unwrap();
+    let mut got: Vec<_> = ch.iter().map(|c| (c.path.as_str(), c.status)).collect();
+    got.sort_by_key(|g| g.0);
+    use crate::remote::Status;
+    assert_eq!(got, [("d/x.md", Status::Removed), ("新.md", Status::Added)]);
+    assert_eq!(a.blob(&blob_sha(b"n")).unwrap(), b"n");
+    // From a stale parent: refused, the head unchanged.
+    assert_eq!(a.commit("main", Some(&c1), &[change("z.md", Some("z"))], "stale"), Err(Error::Rejected));
+    assert_eq!(a.head("main").unwrap().as_deref(), Some(c2.as_str()));
+    // Unchanged objects aren't uploaded again.
+    let puts = |c: &FakeCloud| c.requests().iter().filter(|(m, _)| m == "PUT").count();
+    let before = puts(&cloud);
+    a.commit("main", Some(&c2), &[change("周报.xml", Some("<a/>")), change("t.md", Some("x"))], "same blobs").unwrap();
+    assert_eq!(puts(&cloud) - before, 2); // the root tree and the commit; both blobs were there
+}
+
+#[test]
+fn big_files_go_up_in_chunks() {
+    let (cloud, token, lib) = setup();
+    let a = device(&cloud, &token, &lib, "Mac");
+    let big: Vec<u8> = (0..object::CHUNK_THRESHOLD as usize + 1).map(|i| (i % 253) as u8).collect();
+    let c = a.commit("main", None, &[("视频.mov".into(), Some(big.clone()))], "big").unwrap();
+    let b = device(&cloud, &token, &lib, "PC");
+    assert_eq!(b.tree(&c).unwrap()[0].sha, blob_sha(&big));
+    assert_eq!(b.blob(&blob_sha(&big)).unwrap(), big);
+    assert_eq!(b.snapshot(&c).unwrap()[0].1, big);
+}
+
+#[test]
+fn the_service_holds_its_rules() {
+    let (cloud, token, lib) = setup();
+    let a = device(&cloud, &token, &lib, "Mac");
+    // Another account sees neither the library nor its objects.
+    let other = cloud.sign_in("b@example.com");
+    let c = a.commit("main", None, &[change("x.md", Some("secret"))], "m").unwrap();
+    let b = device(&cloud, &other, &lib, "Eve");
+    assert!(matches!(b.head("main"), Err(Error::NotFound(_))));
+    assert!(matches!(b.blob(&blob_sha(b"secret")), Err(Error::NotFound(_))));
+    // A bad token, a full account, an old protocol, a rate limit, no network.
+    assert!(matches!(device(&cloud, "nope", &lib, "x").head("main"), Err(Error::Auth(_))));
+    cloud.set_quota(cloud.used(&token) + 10);
+    assert!(matches!(a.commit("main", Some(&c), &[change("y.md", Some(&"y".repeat(100)))], "m"), Err(Error::Quota(_))));
+    assert_eq!(a.head("main").unwrap().as_deref(), Some(c.as_str()));
+    cloud.set_quota(api::QUOTA_BYTES);
+    cloud.fail_next("upgrade_required");
+    assert_eq!(a.head("main"), Err(Error::Upgrade));
+    cloud.fail_next("rate_limited");
+    assert!(matches!(a.head("main"), Err(Error::RateLimited { reset: Some(_) })));
+    cloud.set_offline(true);
+    assert!(matches!(a.head("main"), Err(Error::Offline(_))));
+    cloud.set_offline(false);
+    // A head can't move to a commit whose objects aren't there.
+    let fake_commit = Commit { v: 1, tree: blob_sha(b"no such tree"), parent: Some(c.clone()), device: "d".into(), device_name: "d".into(), time: 0, message: String::new(), enc: "none".into(), format: 6, app: String::new() };
+    let bytes = fake_commit.encode();
+    let sha = object::object_sha(Kind::Commit, &bytes);
+    let send = |method: &str, path: &str, body: Vec<u8>, kind: Option<&str>| {
+        let mut headers = vec![("Authorization".into(), format!("Bearer {token}")), ("Quiet-Protocol".into(), "1".into())];
+        if let Some(k) = kind { headers.push(("Quiet-Object".into(), k.into())) }
+        crate::remote::Http::send(&*cloud, crate::remote::Request { method: method.into(), url: format!("https://api.test{path}"), headers, body: Some(body) }).unwrap()
+    };
+    assert_eq!(send("PUT", &format!("/v1/objects/{sha}"), bytes.clone(), Some("commit")).status, 200);
+    assert_eq!(send("PUT", &format!("/v1/objects/{}", blob_sha(b"x")), b"not x".to_vec(), Some("blob")).status, 400);
+    let r = send("POST", &format!("/v1/libraries/{lib}/head"), serde_json::to_vec(&api::MoveHead { expect: Some(c.clone()), commit: sha }).unwrap(), None);
+    assert_eq!(r.status, 409);
+    assert!(String::from_utf8_lossy(&r.body).contains("missing_objects"));
+    let h: Head = a.head_seq().unwrap();
+    assert_eq!((h.commit.as_deref(), h.seq), (Some(c.as_str()), 1));
+}
+
+// ------------------------------------------------------------ two devices through the engine
+
+struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
+
+fn temp(what: &str) -> PathBuf {
+    let p = vfs::temp_dir().join(format!("quiet-cloud-{what}-{}", uuid::Uuid::new_v4()));
+    vfs::create_dir_all(&p).unwrap();
+    p
+}
+
+impl Dev {
+    fn new(cloud: &Arc<FakeCloud>, token: &str, lib: &str, name: &str) -> Dev { Dev { root: temp(name), state: temp(&format!("{name}-state")), remote: device(cloud, token, lib, name) } }
+    fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
+    fn files(&self) -> BTreeMap<String, String> {
+        let f = Dir(self.root.clone());
+        f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
+    }
+    fn sync(&self) -> crate::remote::Result<engine::Outcome> {
+        if !self.state.join("github.json").exists() { State::new("", "main").save(&self.state).unwrap() }
+        let copy = |p: &str| format!("{p}.conflict");
+        let msg = |paths: &[String]| engine::titles(paths).join(", ");
+        let mut o = Options::new(&copy, &msg);
+        o.merger = &KeepBoth;
+        o.first = engine::First::Merge;
+        engine::sync(&Dir(self.root.clone()), &self.remote, &self.state, &o)
+    }
+}
+
+#[test]
+fn two_devices_sync_through_the_cloud() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    a.write("周报.md", "a1");
+    a.write("项目/计划.md", "p1");
+    assert_eq!(a.sync().unwrap().uploaded, ["周报.md", "项目/计划.md"]);
+    assert_eq!(b.sync().unwrap().downloaded, ["周报.md", "项目/计划.md"]);
+    assert_eq!(a.files(), b.files());
+    // Both edit different files; one removes.
+    a.write("周报.md", "a2");
+    b.write("新.md", "n");
+    vfs::remove_file(b.root.join("项目/计划.md")).unwrap();
+    a.sync().unwrap();
+    let out = b.sync().unwrap();
+    assert_eq!(out.downloaded, ["周报.md"]);
+    assert_eq!(out.uploaded, ["新.md", "项目/计划.md"]);
+    a.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    assert_eq!(a.files().keys().collect::<Vec<_>>(), ["周报.md", "新.md"]);
+    // The same file on both: theirs kept as a copy (KeepBoth), nothing lost.
+    a.write("周报.md", "mine");
+    b.write("周报.md", "yours");
+    a.sync().unwrap();
+    let out = b.sync().unwrap();
+    assert_eq!(out.conflicts.len(), 1);
+    a.sync().unwrap();
+    let f = a.files();
+    assert_eq!(f["周报.md"], "yours");
+    assert_eq!(f.get("周报.md.conflict"), None); // the copy stays on the device that found it
+    assert_eq!(b.files()["周报.md.conflict"], "mine");
+}
+
+#[test]
+fn another_device_moving_first_is_merged_and_retried() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    a.write("x.md", "x");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    b.write("from-b.md", "b");
+    a.write("from-a.md", "a");
+    // B's sync lands while A is about to move the head.
+    let (c2, t2, l2) = (cloud.clone(), token.clone(), lib.clone());
+    let b_root = b.root.clone();
+    let b_state = b.state.clone();
+    cloud.before_next_move(move || {
+        let b = Dev { root: b_root, state: b_state, remote: device(&c2, &t2, &l2, "PC") };
+        b.sync().unwrap();
+    });
+    let out = a.sync().unwrap();
+    assert_eq!(out.downloaded, ["from-b.md"]);
+    b.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    assert_eq!(a.files().len(), 3);
+    let log: api::Log = serde_json::from_slice(&crate::remote::Http::send(&*cloud, crate::remote::Request {
+        method: "GET".into(), url: format!("https://api.test/v1/libraries/{lib}/log"),
+        headers: vec![("Authorization".into(), format!("Bearer {token}")), ("Quiet-Protocol".into(), "1".into())], body: None,
+    }).unwrap().body).unwrap();
+    assert_eq!(log.commits.len(), 3);
+    assert_eq!(log.commits[0].device_name, "Mac");
+}
+
+#[test]
+fn offline_edits_go_up_later() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    a.write("x.md", "x");
+    a.sync().unwrap();
+    cloud.set_offline(true);
+    a.write("x.md", "offline edit");
+    assert!(matches!(a.sync(), Err(Error::Offline(_))));
+    cloud.set_offline(false);
+    a.sync().unwrap();
+    b.sync().unwrap();
+    assert_eq!(b.files()["x.md"], "offline edit");
+}
+
+// ------------------------------------------------------------ status and conflict records
+
+#[test]
+fn status_and_records_round_trip() {
+    use status::*;
+    let s = CloudStatus {
+        account: AccountState::SignedIn { email: "a@example.com".into(), name: "A".into(), picture: None },
+        usage: Some(api::Usage { current: 1, history: 2, quota: 3 }),
+        folders: vec![
+            FolderSync { key: "k1".into(), name: "Quiet.md".into(), library: Some("lib1".into()), state: SyncState::Syncing { phase: Phase::FirstUpload, done: 3, total: 9, bytes: None }, conflicts: 0 },
+            FolderSync { key: "k2".into(), name: "工作".into(), library: Some("lib2".into()), state: SyncState::Attention(Reason::TooLarge { files: vec![("a.mov".into(), 2 << 30)] }), conflicts: 1 },
+            FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
+        ],
+        elsewhere: vec![],
+    };
+    let j = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
+    assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
+
+    let data = temp("appdata");
+    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), regions: vec![conflict::Region { ours: vec!["b1".into()], theirs: vec!["b9".into()], after: None }], time: 5 };
+    let f = conflict::save(&data, "k2", "doc1", &c).unwrap();
+    assert_eq!(conflict::count(&data, "k2"), 1);
+    assert_eq!(conflict::load(&data, "k2", "doc1"), [(f.clone(), c)]);
+    conflict::resolve(&f).unwrap();
+    assert_eq!(conflict::count(&data, "k2"), 0);
+}

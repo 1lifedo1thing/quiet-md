@@ -8,7 +8,11 @@
 //! - [`SyncRemote`]: what sync needs of a remote. [`GitHub`] is the real one,
 //!   [`FakeRemote`] an in-memory one for tests and UI work.
 //! - [`engine`]: one [`sync`](engine::sync) of a folder against a remote.
+//! - [`cloud`]: Quiet's own hosted sync (docs/design/cloud-sync.md): the
+//!   object format, the API's types, [`cloud::QuietCloud`] and an in-memory
+//!   server, [`cloud::FakeCloud`].
 
+pub mod cloud;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod curl;
 pub mod engine;
@@ -38,6 +42,11 @@ pub enum Error {
     Rejected,
     /// Too many requests; `reset` is when it lifts (Unix seconds), when known.
     RateLimited { reset: Option<u64> },
+    /// The account's space or a size limit is used up (cloud sync): the
+    /// message says which, for the interface to put in plain words.
+    Quota(String),
+    /// The service no longer speaks this app's protocol: update Quiet.
+    Upgrade,
     /// The folder on this device could not be read or written.
     Local(String),
     Other(String),
@@ -52,6 +61,8 @@ impl std::fmt::Display for Error {
             Error::Rejected => write!(f, "the branch moved: pull first"),
             Error::RateLimited { reset: Some(t) } => write!(f, "rate limited until {t}"),
             Error::RateLimited { reset: None } => write!(f, "rate limited"),
+            Error::Quota(m) => write!(f, "out of space: {m}"),
+            Error::Upgrade => write!(f, "update Quiet to keep syncing"),
             Error::Local(m) => write!(f, "this device: {m}"),
             Error::Other(m) => write!(f, "{m}"),
         }

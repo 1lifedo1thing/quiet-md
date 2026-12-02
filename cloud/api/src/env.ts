@@ -1,0 +1,18 @@
+import type { Account } from "./account";
+import type { Library } from "./library";
+
+export interface Env {
+  DB: D1Database;
+  /** Blobs (file contents and chunks), keyed `u/<user id>/o/<sha>`. */
+  OBJECTS: R2Bucket;
+  LIBRARY: DurableObjectNamespace<Library>;
+  ACCOUNT: DurableObjectNamespace<Account>;
+  /** `dev` | `staging` | `prod`. */
+  ENVIRONMENT: string;
+  /** Google OAuth client ids accepted as `aud`, comma-separated (desktop, web). */
+  GOOGLE_CLIENT_IDS: string;
+  /** `1` only in dev: `id_token` `dev:<email>` signs in without Google. Never set in staging or prod. */
+  DEV_AUTH?: string;
+  /** Apps older than this are asked to update. */
+  MIN_APP?: string;
+}

@@ -1,0 +1,81 @@
+// Signing in (docs/design/cloud-sync.md §4): the app sends Google's
+// id_token, we check it against Google's keys and our client ids, find or
+// make the account, and hand back a session token of our own. Only the
+// token's SHA-256 is stored.
+
+import { createRemoteJWKSet, jwtVerify } from "jose";
+import { P, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
+import type { Env } from "./env";
+import { ApiError, body, fail, newId, now, sha256hex } from "./http";
+
+const GOOGLE_KEYS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+const DAY = 86_400_000;
+/** How long a session lasts since last used, by kind (§4.2). */
+const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
+
+export interface Who { user: string; session: string; device: string }
+
+interface Identity { subject: string; email: string; name: string; picture: string | null }
+
+async function google(env: Env, token: string): Promise<Identity> {
+  if (env.DEV_AUTH === "1" && env.ENVIRONMENT === "dev" && token.startsWith("dev:")) {
+    const email = token.slice(4);
+    return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
+  }
+  const audience = env.GOOGLE_CLIENT_IDS.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!audience.length) fail("unavailable", "sign-in isn't set up");
+  try {
+    const { payload: p } = await jwtVerify(token, GOOGLE_KEYS, { issuer: ["https://accounts.google.com", "accounts.google.com"], audience });
+    if (p.email_verified !== true || typeof p.email !== "string" || typeof p.sub !== "string") fail("unauthorized", "the Google account's email isn't verified");
+    return { subject: p.sub!, email: p.email as string, name: typeof p.name === "string" ? p.name : "", picture: typeof p.picture === "string" ? p.picture : null };
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    return fail("unauthorized", "the Google sign-in couldn't be verified");
+  }
+}
+
+export async function signIn(env: Env, req: Request): Promise<SignedIn> {
+  const b = await body<GoogleSignIn>(req);
+  if (typeof b.id_token !== "string") fail("bad_request", "id_token");
+  const id = await google(env, b.id_token);
+  const t = now();
+  let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(id.subject).first<any>();
+  if (row?.deleted_at) fail("forbidden", "this account was deleted");
+  if (!row) {
+    const uid = newId("u_");
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO users (id, email, name, picture, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(uid, id.email, id.name, id.picture, P.quota_bytes, t),
+      env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES ('google', ?, ?, ?, ?)").bind(id.subject, uid, id.email, t),
+    ]);
+    row = { id: uid, email: id.email, name: id.name, picture: id.picture, plan: "beta" };
+  } else if (row.email !== id.email || row.name !== id.name || row.picture !== id.picture) {
+    await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(id.email, id.name, id.picture, row.id).run();
+  }
+  const kind = b.platform === "cli" ? "cli" : b.platform === "web" ? "web" : "app";
+  const token = `qs_${newId("")}${newId("")}`;
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO sessions (token_hash, user_id, kind, device_id, device_name, platform, app_version, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? ""), String(b.platform ?? ""), req.headers.get(P.headers.app) ?? "", t, t, t + LIFETIME[kind]),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sign_in', ?, ?)").bind(row.id, kind, t),
+  ]);
+  const user: User = { id: row.id, email: id.email, name: id.name, picture: id.picture, plan: row.plan ?? "beta" };
+  return { token, user };
+}
+
+/** The session behind `Authorization: Bearer`, its expiry slid forward (at most once an hour). */
+export async function authenticate(env: Env, req: Request, ctx: ExecutionContext): Promise<Who> {
+  const token = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1];
+  if (!token) return fail("unauthorized", "sign in");
+  const hash = await sha256hex(token);
+  const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
+  const t = now();
+  if (!s || s.revoked_at || s.deleted_at || s.expires_at < t) return fail("unauthorized", "the sign-in ran out; sign in again");
+  if (t - s.last_seen > 3_600_000) {
+    ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
+  }
+  return { user: s.user_id, session: hash, device: s.device_id };
+}
+
+export async function signOut(env: Env, who: Who) {
+  await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?").bind(now(), who.session).run();
+}

@@ -1,0 +1,44 @@
+// The service's HTTP API (docs/design/cloud-sync.md §3): limits, bodies and
+// errors, the same as crates/core/src/remote/cloud/api.rs (both checked
+// against protocol.json).
+
+import protocol from "./protocol.json";
+import type { Kind } from "./objects";
+
+export const P = protocol;
+export type ErrorCode = keyof typeof protocol.errors;
+export const H = protocol.headers;
+
+export interface ErrorBody { error: { code: ErrorCode; message: string; retry_after?: number; missing?: string[] } }
+
+export interface GoogleSignIn { id_token: string; device_id: string; device_name: string; platform: string }
+export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
+export interface SignedIn { token: string; user: User }
+export interface Usage { current: number; history: number; quota: number }
+export interface Limits { max_file_bytes: number; max_files_per_library: number; upload_bytes_per_hour: number }
+export interface Me { user: User; usage: Usage; limits: Limits }
+export interface Library { id: string; name: string; format: number; head: string | null; created: number; updated: number; bytes: number; files: number }
+export interface NewLibrary { name: string; format: number }
+export interface RenameLibrary { name: string }
+export interface Libraries { libraries: Library[] }
+export interface Head { commit: string | null; seq: number }
+export interface MoveHead { expect: string | null; commit: string }
+export interface LogEntry { seq: number; commit: string; parent: string | null; time: number; device_name: string; message: string }
+export interface Log { commits: LogEntry[] }
+export interface FileVersion { commit: string; sha: string | null; size: number; time: number; device_name: string }
+export interface History { versions: FileVersion[] }
+export interface Restore { commit: string }
+export interface Shas { shas: string[] }
+export interface Missing { missing: string[] }
+export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
+export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" };
+
+/** `/objects/batch`: each object as `<sha> <kind> <length>\n` and its bytes. */
+export function encodeBatch(objects: [string, Kind, Uint8Array][]): Uint8Array {
+  const enc = new TextEncoder();
+  const parts = objects.flatMap(([sha, kind, b]) => [enc.encode(`${sha} ${kind} ${b.length}\n`), b]);
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}

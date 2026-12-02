@@ -1,0 +1,239 @@
+//! [`QuietCloud`]: one library in Quiet's cloud as a [`SyncRemote`], so
+//! [`engine::sync`](super::super::engine::sync) runs on it unchanged. All the
+//! work of trees and commits happens here; the service only stores objects
+//! and guards the head.
+
+use super::api::{self, Head, Missing, MoveHead, Shas};
+use super::object::{self, Chunks, Commit, Item, Kind, Node};
+use super::super::{Change, Entry, Error, Http, Request, Response, Result, Sha, Status, SyncRemote, blob_sha};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// Who is syncing: the account's session and this device.
+#[derive(Clone, Debug)]
+pub struct Session {
+    /// `https://api.quiet.md` (no trailing slash).
+    pub base: String,
+    pub token: String,
+    /// FORMAT 6's device id and the name the person knows it by.
+    pub device_id: String,
+    pub device_name: String,
+    /// `<version>/<platform>` (`Quiet-App`).
+    pub app: String,
+}
+
+pub struct QuietCloud {
+    http: Arc<dyn Http + Send + Sync>,
+    session: Session,
+    library: String,
+    /// Trees, commits and chunk lists by id (never blobs: those are on disk).
+    cache: Mutex<HashMap<Sha, Arc<Vec<u8>>>>,
+    /// The same on disk, `<app data>/cloud/<user>/objects/`, when given.
+    disk: Option<PathBuf>,
+    /// Chunked files seen in trees: whole blob id → chunk list id.
+    chunked: Mutex<HashMap<Sha, Sha>>,
+}
+
+impl QuietCloud {
+    pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default() }
+    }
+
+    /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
+    pub fn with_cache(mut self, dir: PathBuf) -> Self { self.disk = Some(dir); self }
+
+    pub fn library(&self) -> &str { &self.library }
+
+    // ------------------------------------------------------------ requests
+
+    fn send(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>) -> Result<Response> {
+        let s = &self.session;
+        let mut headers = vec![
+            ("Authorization".into(), format!("Bearer {}", s.token)),
+            (api::H_PROTOCOL.into(), api::PROTOCOL.to_string()),
+            (api::H_APP.into(), s.app.clone()),
+        ];
+        match kind {
+            Some(k) => {
+                headers.push((api::H_OBJECT.into(), k.name().into()));
+                if body.is_some() { headers.push(("Content-Type".into(), "application/octet-stream".into())) }
+            }
+            None if body.is_some() => headers.push(("Content-Type".into(), "application/json".into())),
+            None => {}
+        }
+        let r = self.http.send(Request { method: method.into(), url: format!("{}{path}", s.base), headers, body })?;
+        if (200..300).contains(&r.status) { Ok(r) } else { Err(api::error_from(r.status, &r.body, now() / 1000)) }
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<&impl serde::Serialize>) -> Result<T> {
+        let body = body.map(|b| serde_json::to_vec(b).expect("a request encodes"));
+        let r = self.send(method, path, body, None)?;
+        serde_json::from_slice(&r.body).map_err(|e| Error::Other(format!("{path}: {e}")))
+    }
+
+    fn lib(&self, rest: &str) -> String { format!("/v1/libraries/{}{rest}", self.library) }
+
+    /// The library's head and its sequence number.
+    pub fn head_seq(&self) -> Result<Head> { self.json("GET", &self.lib("/head"), None::<&()>) }
+
+    /// An object by id, checked against it.
+    fn get(&self, sha: &str, kind: Kind) -> Result<Vec<u8>> {
+        // The kind tells the service where to look (blobs are in R2, the rest in the account).
+        let r = self.send("GET", &format!("/v1/objects/{sha}"), None, Some(kind))?;
+        if object::object_sha(kind, &r.body) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+        Ok(r.body)
+    }
+
+    /// A tree, commit or chunk list: from memory, disk, or the service.
+    fn meta(&self, sha: &str, kind: Kind) -> Result<Arc<Vec<u8>>> {
+        if let Some(b) = self.cache.lock().unwrap().get(sha) { return Ok(b.clone()) }
+        let file = self.disk.as_ref().map(|d| d.join(&sha[..2]).join(sha));
+        let bytes = match file.as_ref().and_then(|f| crate::vfs::read(f).ok()).filter(|b| object::object_sha(kind, b) == sha) {
+            Some(b) => b,
+            None => {
+                let b = self.get(sha, kind)?;
+                if let Some(f) = &file && let Some(d) = f.parent() && crate::vfs::create_dir_all(d).is_ok() { let _ = crate::store::write_atomic(f, &b); }
+                b
+            }
+        };
+        let b = Arc::new(bytes);
+        self.cache.lock().unwrap().insert(sha.into(), b.clone());
+        Ok(b)
+    }
+
+    fn commit_obj(&self, sha: &str) -> Result<Commit> { Commit::decode(&self.meta(sha, Kind::Commit)?) }
+
+    fn tree_items(&self, sha: &str) -> Result<Vec<Item>> {
+        let items = object::decode_tree(&self.meta(sha, Kind::Tree)?)?;
+        let mut ch = self.chunked.lock().unwrap();
+        for it in &items { if let Some(c) = &it.chunks { ch.insert(it.sha.clone(), c.clone()); } }
+        Ok(items)
+    }
+
+    /// A commit's whole tree as (path, item).
+    pub fn files(&self, commit: &str) -> Result<Vec<(String, Item)>> {
+        let c = self.commit_obj(commit)?;
+        let mut out = vec![];
+        object::walk(&c.tree, "", &|s| self.tree_items(s), &mut out)?;
+        Ok(out)
+    }
+
+    /// Which of `shas` the service lacks.
+    fn missing(&self, shas: &[Sha]) -> Result<Vec<Sha>> {
+        let mut out = vec![];
+        for part in shas.chunks(api::MAX_SHAS_PER_REQUEST) {
+            let m: Missing = self.json("POST", "/v1/objects/missing", Some(&Shas { shas: part.to_vec() }))?;
+            out.extend(m.missing);
+        }
+        Ok(out)
+    }
+
+    /// Small blobs, many per request; what didn't come is fetched one by one.
+    fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+        let mut got = HashMap::new();
+        for part in shas.chunks(api::MAX_SHAS_PER_REQUEST) {
+            let mut want: Vec<Sha> = part.to_vec();
+            while !want.is_empty() {
+                let r = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None)?;
+                let objs = api::decode_batch(&r.body)?;
+                if objs.is_empty() { break }
+                for (sha, kind, bytes) in objs {
+                    if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+                    got.insert(sha, bytes);
+                }
+                want.retain(|s| !got.contains_key(s));
+            }
+            for s in want { let b = self.blob(&s)?; got.insert(s, b); }
+        }
+        Ok(got)
+    }
+}
+
+impl SyncRemote for QuietCloud {
+    fn head(&self, _branch: &str) -> Result<Option<Sha>> { Ok(self.head_seq()?.commit) }
+
+    fn changed(&self, from: &str, to: &str) -> Result<Vec<Change>> {
+        let (a, b) = (self.commit_obj(from)?, self.commit_obj(to)?);
+        let mut d = vec![];
+        object::diff(Some(&a.tree), Some(&b.tree), "", &|s| self.tree_items(s), &mut d)?;
+        Ok(d.into_iter().map(|(path, x, y)| {
+            let status = match (&x, &y) { (None, _) => Status::Added, (_, None) => Status::Removed, _ => Status::Modified };
+            Change { path, status, sha: y.map(|i| i.sha), previous: None }
+        }).collect())
+    }
+
+    fn tree(&self, commit: &str) -> Result<Vec<Entry>> {
+        Ok(self.files(commit)?.into_iter().map(|(path, it)| Entry { path, sha: it.sha, size: it.size.unwrap_or(0) }).collect())
+    }
+
+    fn blob(&self, sha: &str) -> Result<Vec<u8>> {
+        let list = self.chunked.lock().unwrap().get(sha).cloned();
+        let Some(list) = list else { return self.get(sha, Kind::Blob) };
+        let c = Chunks::decode(&self.meta(&list, Kind::Chunks)?)?;
+        let mut out = Vec::with_capacity(c.size as usize);
+        for s in &c.chunks { out.extend(self.get(s, Kind::Blob)?) }
+        if blob_sha(&out) != sha { return Err(Error::Other(format!("file {sha} came back different"))) }
+        Ok(out)
+    }
+
+    fn snapshot(&self, commit: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let files = self.files(commit)?;
+        let small: Vec<Sha> = files.iter().filter(|(_, i)| i.chunks.is_none()).map(|(_, i)| i.sha.clone()).collect();
+        let mut got = self.blobs(&small)?;
+        let mut out = vec![];
+        for (path, it) in files {
+            let bytes = match got.get(&it.sha) { Some(b) if it.chunks.is_none() => b.clone(), _ => { let b = self.blob(&it.sha)?; got.insert(it.sha.clone(), b.clone()); b } };
+            out.push((path, bytes));
+        }
+        Ok(out)
+    }
+
+    fn commit(&self, _branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha> {
+        let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
+        let fetch = |s: &str| self.tree_items(s);
+        let mut root = Node::open(base_tree.as_deref(), &fetch)?;
+        // Contents to upload, in order: blobs and chunks, chunk lists, trees, the commit.
+        let mut objs: Vec<(Sha, Kind, std::borrow::Cow<[u8]>)> = vec![];
+        for (path, bytes) in changes {
+            if !super::super::safe_path(path) { return Err(Error::Local(format!("can't sync a file named {path:?}"))) }
+            match bytes {
+                Some(b) => {
+                    if b.len() as u64 > api::MAX_FILE_BYTES { return Err(Error::Quota(format!("{path} is larger than 1 GB"))) }
+                    let (item, o) = object::file_objects("", b);
+                    objs.extend(o);
+                    root.set(path, Some(item), &fetch)?;
+                }
+                None => root.set(path, None, &fetch)?,
+            }
+        }
+        let mut trees = vec![];
+        let tree = root.write(&mut trees);
+        objs.extend(trees.into_iter().map(|(s, b)| (s, Kind::Tree, b.into())));
+        let c = Commit {
+            v: object::OBJECT_VERSION, tree, parent: parent.map(Into::into),
+            device: self.session.device_id.clone(), device_name: self.session.device_name.clone(),
+            time: now(), message: message.into(), enc: "none".into(), format: api::FORMAT, app: self.session.app.clone(),
+        };
+        let cb = c.encode();
+        let commit = object::object_sha(Kind::Commit, &cb);
+        objs.push((commit.clone(), Kind::Commit, cb.into()));
+
+        let mut seen = std::collections::HashSet::new();
+        objs.retain(|(s, _, _)| seen.insert(s.clone()));
+        let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
+        let missing: std::collections::HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
+        for (sha, kind, bytes) in &objs {
+            if !missing.contains(sha) { continue }
+            self.send("PUT", &format!("/v1/objects/{sha}"), Some(bytes.to_vec()), Some(*kind))?;
+        }
+        for (sha, kind, bytes) in objs {
+            if kind != Kind::Blob { self.cache.lock().unwrap().insert(sha, Arc::new(bytes.into_owned())); }
+        }
+        let _: Head = self.json("POST", &self.lib("/head"), Some(&MoveHead { expect: parent.map(Into::into), commit: commit.clone() }))?;
+        Ok(commit)
+    }
+}
+
+/// Milliseconds since 1970.
+pub fn now() -> u64 { web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
