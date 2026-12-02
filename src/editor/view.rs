@@ -2039,13 +2039,32 @@ impl Editor {
         self.changed(window, cx);
     }
 
+    /// 全文首行缩进 (文档 menu): every plain paragraph in one undo step.
+    pub fn indent_all_paragraphs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let n = self.core.indent_all_paragraphs();
+        if n > 0 {
+            self.changed(window, cx);
+            let msg = crate::localized_count!(n, "已为 {} 段正文添加首行缩进", "Indented {} paragraph", "Indented {} paragraphs", n);
+            self.toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
+        } else if self.core.para_indent_count() > 0 {
+            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("所有正文段落已有首行缩进", "All paragraphs are already indented"), cx);
+        } else {
+            self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("文档中没有可缩进的正文段落", "No paragraphs to indent in this document"), cx);
+        }
+    }
+
     fn on_tab(&mut self, _: &k::Tab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
-        if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {
+        if self.core.in_block_mode() {
+            self.core.indent();
+        } else if self.core.is_code(self.core.sel.head.block) {
             self.core.insert_text("    ");
-        } else if self.core.in_block_mode() || !self.core.cell_step(true) {
+        } else if !self.core.indent_paragraph_start() && !self.core.cell_step(true) {
             self.core.indent();
         }
         self.changed(window, cx);
@@ -2055,7 +2074,9 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
-        if !self.core.in_block_mode() && self.core.is_code(self.core.sel.head.block) {
+        if self.core.in_block_mode() {
+            self.core.outdent();
+        } else if self.core.is_code(self.core.sel.head.block) {
             // Remove up to 4 leading spaces of the current line.
             let h = self.core.sel.head;
             let text = self.core.text_of(h.block).map(|t| t.text.clone()).unwrap_or_default();
@@ -2066,7 +2087,7 @@ impl Editor {
                 self.core.text_mut(h.block).unwrap().replace(ls..ls + n, &RichText::default());
                 self.core.sel = Selection::caret(Pos::new(h.block, h.offset.saturating_sub(n).max(ls)));
             }
-        } else if self.core.in_block_mode() || !self.core.cell_step(false) {
+        } else if !self.core.outdent_paragraph_start() && !self.core.cell_step(false) {
             self.core.outdent();
         }
         self.changed(window, cx);

@@ -2130,6 +2130,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "[] 空格" => "[] Space",
         "增加缩进" => "Increase indent",
         "减少缩进" => "Decrease indent",
+        "全文首行缩进" => "Indent all paragraphs",
         "> 空格" => "> Space",
         "代码" => "Code",
         "`代码`" => "`code`",
