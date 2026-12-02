@@ -1428,7 +1428,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("Vim 编辑模式已打开", "Mode Vim activé"),
     ("Vim 编辑模式已关闭", "Mode Vim désactivé"),
     ("段落聚焦", "Focus sur le paragraphe"),
-    ("正在写的一段保持清晰，其余变淡", "Le paragraphe en cours reste net, le reste s’estompe"),
     ("段落聚焦已打开", "Focus sur le paragraphe activé"),
     ("段落聚焦已关闭", "Focus sur le paragraphe désactivé"),
     ("基本", "Général"),

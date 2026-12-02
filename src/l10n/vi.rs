@@ -1351,7 +1351,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("打字机模式", "Chế độ máy đánh chữ"),
     ("正在写的一行停在窗口中间", "Giữ dòng đang viết ở giữa cửa sổ"),
     ("段落聚焦", "Tập trung đoạn văn"),
-    ("正在写的一段保持清晰，其余变淡", "Đoạn đang viết giữ rõ nét, phần còn lại mờ đi"),
     ("窗口保持在最前", "Giữ cửa sổ luôn ở trên cùng"),
     ("窗口会一直显示在其他应用的窗口之上", "Luôn hiển thị phía trên cửa sổ của các ứng dụng khác"),
     ("专注模式", "Chế độ tập trung"),
