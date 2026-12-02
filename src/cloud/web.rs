@@ -267,7 +267,7 @@ fn rebuild(cx: &mut App) {
             FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: if open { conflict::count(&data, key) } else { 0 } }
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
-        CloudStatus { account, usage: p.usage, folders, elsewhere }
+        CloudStatus { account, usage: p.usage, folders, elsewhere, ..Default::default() }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
