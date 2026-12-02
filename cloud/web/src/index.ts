@@ -13,7 +13,7 @@
 
 import type { InternalApi } from "../../api/src/ops";
 import type { DeletedLibrary, Export, Library, Me } from "../../shared/api";
-import { GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
+import { APP_SECURITY, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
 import { PRIVACY, TERMS } from "./legal";
 
 type Remote<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => R : never };
@@ -24,6 +24,10 @@ export interface Env {
   API: string;
   DB: D1Database;
   INTERNAL: Remote<InternalApi>;
+  /** The api Worker itself: the web client's `/v1/*` requests go there unchanged, cookie and all. */
+  API_WORKER: Fetcher;
+  /** The web client's files (public/app/). */
+  ASSETS: Fetcher;
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_WEB_CLIENT_SECRET?: string;
 }
@@ -50,6 +54,9 @@ export default {
 async function route(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const p = url.pathname, m = req.method;
+  // The web client's calls: the api Worker checks the session (this site's cookie) and the Origin itself.
+  if (p.startsWith("/v1/")) return env.API_WORKER.fetch(req);
+  if (p === "/app" || p.startsWith("/app/")) return app(req, url, env);
   if (m === "POST" && !sameOrigin(req, url)) return page({ title: "Not allowed", narrow: true, status: 403 }, `<h1>Not allowed</h1><p class="lede">That request didn't come from this site.</p>`);
   if (m !== "GET" && m !== "HEAD" && m !== "POST") return new Response("Method not allowed", { status: 405, headers: SECURITY });
 
@@ -200,6 +207,30 @@ async function signOut(req: Request, env: Env): Promise<Response> {
   return redirect("/?msg=signed_out", { "Set-Cookie": clear(SESSION) });
 }
 
+// ---- The web client ----
+
+/**
+ * /app/: the web client's files (public/app/, Workers static assets), for a
+ * signed-in browser; signed out, the start page (and back here after).
+ * The page and its scripts are revalidated every time (their names don't
+ * change between builds).
+ */
+async function app(req: Request, url: URL, env: Env): Promise<Response> {
+  if (url.pathname === "/app") return redirect(`/app/${url.search}`);
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: SECURITY });
+  const index = url.pathname === "/app/" || url.pathname === "/app/index.html";
+  if (index && !(await session(req, env))) return redirect("/?next=%2Fapp%2F");
+  // The wasm is kept gzipped (web/build-cloud.sh: the editor's is near the 25 MiB limit for one asset) and goes out as it is.
+  const wasm = url.pathname.endsWith(".wasm");
+  const r = await env.ASSETS.fetch(new Request(new URL(index ? "/app/index.html" : wasm ? `${url.pathname}.gz` : url.pathname, url.origin), req));
+  if (!r.ok) return index ? page({ title: "Not available", narrow: true, status: 503, signedIn: true }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now.</p>`) : r;
+  const out = wasm ? new Response(r.body, { status: 200, headers: { "Content-Type": "application/wasm", "Content-Encoding": "gzip", ...(r.headers.get("ETag") ? { ETag: r.headers.get("ETag")! } : {}) }, encodeBody: "manual" }) : new Response(r.body, r);
+  for (const [k, v] of Object.entries(APP_SECURITY)) out.headers.set(k, v);
+  out.headers.set("Cache-Control", index ? "no-store" : "no-cache");
+  if (index) out.headers.set("Content-Type", "text/html; charset=utf-8");
+  return out;
+}
+
 // ---- Pages ----
 
 const ERRORS: Record<string, string> = {
@@ -257,6 +288,7 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
 
   const libList = libraries.length ? `<ul class="list">${libraries.map((l) => `
       <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">${bytes(l.bytes)} · ${l.files.toLocaleString("en")} file${l.files === 1 ? "" : "s"} · ${l.head ? `synced ${ago(l.updated, t)}` : "not synced yet"}</div></div>
+      <a class="btn" href="/app/?library=${encodeURIComponent(l.id)}">Open</a>
       <form method="post" action="/account/libraries/${h(l.id)}/delete"><button class="btn danger">Delete from cloud</button></form></li>`).join("")}</ul>`
     : `<p class="muted">No folders in the cloud yet. Turn on sync for a folder in the Quiet app.</p>`;
   const delList = deleted.length ? `<h2 style="margin-top:20px">Recently deleted</h2><ul class="list">${deleted.map((l) => `
@@ -274,7 +306,7 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
   return page({ title: "Your account · Quiet", signedIn: true, refresh: running ? 5 : undefined, noindex: true }, `
     <h1>Your account</h1>
     ${note(url.searchParams.get("msg"))}
-    <section class="card"><div class="row">${avatar}<div class="grow"><div class="name">${h(s.name || s.email)} <span class="badge">Beta</span></div><div class="muted">${h(s.email)} · signed in with Google</div></div></div></section>
+    <section class="card"><div class="row">${avatar}<div class="grow"><div class="name">${h(s.name || s.email)} <span class="badge">Beta</span></div><div class="muted">${h(s.email)} · signed in with Google</div></div>${libraries.length ? `<a class="btn primary" href="/app/">Open Quiet</a>` : ""}</div></section>
 
     <section class="card"><h2>Cloud space</h2>
       <div class="bar" role="img" aria-label="${bytes(u.current + u.history)} of ${bytes(u.quota)} used"><i class="cur" style="width:${pct(u.current)}"></i><i class="his" style="width:${pct(u.history)}"></i></div>

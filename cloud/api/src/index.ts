@@ -57,7 +57,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("GET", "v1", "status")) return json(ops.status(env));
   // Opened by a browser: no protocol header, no session.
   if (is("GET", "v1", "exports", "*", "*")) return ops.downloadExport(env, ctx, parts[2], parts[3]);
-  const protocol = Number(req.headers.get(P.headers.protocol));
+  // A browser's WebSocket can't set headers: the web client says it in the query.
+  const protocol = Number(req.headers.get(P.headers.protocol) ?? url.searchParams.get("protocol"));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));

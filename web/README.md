@@ -24,6 +24,19 @@ FAST=1 web/build.sh <directory>        # Debugging: release profile, skip wasm-o
 
 The generated `site/public/demo/` directory stays outside version control and deploys with the site (`cd site && npx wrangler@4 deploy`). Compressed transfers are about 7 MB of Wasm (Brotli) and 2 MB of fonts. Startup waits only for the five fonts the first screen needs (regular and monospace, preloaded in `web/index.html` alongside the Wasm and the bundle); italics and the rest load once the window is up. The site's home page prefetches the Wasm when idle.
 
+## Web client (app.quiet.md/app/)
+
+The same build opens the account's cloud folders when its page sets `QUIET_CLOUD` (`web/cloud.html` and `boot.js`; design in docs/design/cloud-sync.md §12). The editor is unchanged. `src/cloud/web.rs` stands in for the desktop's sync runtime and starts `sync-worker.js`, a module worker that runs the `quiet_web_sync` crate (`crates/web-sync`, built as `quiet_sync.js`). The worker keeps each folder's copy in the origin private file system, syncs over synchronous XHR to the page's own `/v1` with the session cookie, and listens on a WebSocket per folder. Folders open at `/Cloud/<name>`, listed in `folders.json`, and the page and worker mirror each other's file changes through the vfs journal.
+
+```sh
+web/build-cloud.sh                      # into cloud/web/public/app/ (gitignored), then deploy the web Worker
+FAST=1 web/build-cloud.sh <directory>   # debugging; too big for Workers' 25 MiB asset limit
+```
+
+The wasm files are kept gzipped (`*.wasm.gz`; the editor's is close to Workers' 25 MiB limit for one asset) and the web Worker serves them as they are, with `Content-Encoding: gzip`.
+
+Locally: `npm run dev` and `npm run dev:web` in `cloud/` (api on 8787, web on 8788, which is the api's `PUBLIC_WEB` in dev). Sign in with `POST /auth/test` (`id_token=dev:<email>`, `next=/app/`), then open `http://localhost:8788/app/`.
+
 ## Example libraries
 
 Persona materials live in the private `marketing/mock-users/<name>/` directory. For each library:

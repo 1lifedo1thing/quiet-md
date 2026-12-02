@@ -199,6 +199,8 @@ impl Workspace {
             }
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
+            // The web client opens it in the browser: nowhere to pick.
+            Act::Download(lib, _) if crate::cloud::web_client() => Cloud::download(&lib, PathBuf::new(), cx),
             Act::Download(lib, name) => {
                 let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
                 let docs = dirs::document_dir().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))).unwrap_or_default();

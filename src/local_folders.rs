@@ -330,7 +330,7 @@ impl Workspace {
 /// within a couple of seconds, as if added or removed here. The list is read off the main
 /// thread; a test run's fixed list (`QUIET_MD_HOME`) follows nothing.
 pub(crate) fn follow_folder_list(cx: &mut App) {
-    if cfg!(target_family = "wasm") { return }
+    if cfg!(target_family = "wasm") && !fdl_core::top_folders::web_listed() { return }
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
         let Some(now) = cx.background_executor().spawn(async { fdl_core::top_folders::TopFolders::listed_now() }).await else { continue };

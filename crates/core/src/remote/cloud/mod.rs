@@ -9,7 +9,9 @@
 //! The runtime and the interface meet at [`status::CloudStatus`]; conflicts
 //! found here are kept as [`conflict`] records. On the desktop, [`local`] is
 //! what the app's runtime and `quiet sync` share (the session, the links, one
-//! sync of a folder), [`signin`] the browser sign-in and [`live`] the feed.
+//! sync of a folder), [`signin`] the browser sign-in and [`live`] the feed;
+//! the web client's sync worker (`crates/web-sync`) runs the same [`local`]
+//! sync on a folder kept in memory, with the browser's HTTP and WebSocket.
 
 pub mod api;
 mod client;
@@ -17,7 +19,7 @@ pub mod conflict;
 mod fake;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub mod live;
-#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub mod local;
 pub mod object;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]

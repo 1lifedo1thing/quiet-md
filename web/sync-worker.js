@@ -1,0 +1,261 @@
+// The web client's sync worker (docs/design/cloud-sync.md §12), beside the
+// editor (src/cloud/web.rs). The engine is the `quiet_web_sync` crate
+// (quiet_sync.js), which blocks on synchronous requests here as it blocks on
+// HTTP on the desktop; this script gives it what a browser has instead of a
+// desktop's: the origin private file system for the copies (each file the
+// engine changes is written there, and everything is read back at start),
+// timers for when to sync, and a WebSocket per library for other devices.
+//
+// When a library syncs, as on the desktop (src/cloud/runtime.rs): 1.5 s after
+// the page's edits stop (at most 30 s after the first); when the live feed says
+// another device moved the head (polling every 60 s while it's down); when the
+// tab comes forward; hourly; and after a failure, when the engine says.
+
+import init, { QuietSync, seed, seed_dir } from "./quiet_sync.js";
+
+const QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
+/** The copies' folder in OPFS. */
+const ROOT = "quiet";
+
+let w = null;            // QuietSync
+let opfs = null;         // the OPFS folder, or null where there is none (private windows of some browsers)
+let ready = false;       // the page has its files: changes go to it from now on
+let account = null;      // {user, usage, libraries}
+const libs = new Map();  // id → { first, last, timer, retry, busy, again, ws, backoff, polled }
+let chain = Promise.resolve();
+
+/** One thing at a time: wasm calls block, OPFS writes wait their turn. */
+const later = (f) => (chain = chain.then(f).catch((e) => { console.error(e); }));
+
+onmessage = (e) => later(() => handle(e.data));
+
+function post(m, transfer = []) { postMessage(m, transfer); }
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
+// ---- OPFS: a file per file, at the same path.
+
+async function folderOf(path, create) {
+  let d = opfs;
+  const parts = path.split("/").filter(Boolean);
+  const name = parts.pop();
+  for (const p of parts) d = await d.getDirectoryHandle(p, { create });
+  return [d, name];
+}
+
+async function loadAll(dir = opfs, prefix = "") {
+  let n = 0;
+  for await (const [name, h] of dir.entries()) {
+    const path = `${prefix}/${name}`;
+    if (h.kind === "directory") { seed_dir(path); n += await loadAll(h, path); }
+    else { seed(path, new Uint8Array(await (await h.getFile()).arrayBuffer())); n++; }
+  }
+  return n;
+}
+
+async function writeFile(path, bytes) {
+  const [d, name] = await folderOf(path, true);
+  const f = await d.getFileHandle(name, { create: true });
+  // A worker's synchronous handle: in every browser that has OPFS (createWritable came later to Safari).
+  const h = await f.createSyncAccessHandle();
+  try { h.truncate(0); h.write(bytes, { at: 0 }); h.flush(); } finally { h.close(); }
+}
+
+async function removePath(path) {
+  try { const [d, name] = await folderOf(path, false); await d.removeEntry(name, { recursive: true }); }
+  catch (e) { if (e.name !== "NotFoundError" && e.name !== "TypeMismatchError") throw e; }
+}
+
+/** What the engine changed: into OPFS, and to the page what it should have. */
+async function flush() {
+  const t = w.take();
+  if (opfs) for (const f of t.persist) {
+    try {
+      if (f.dir) await folderOf(f.path + "/x", true);
+      else if (f.bytes) await writeFile(f.path, f.bytes);
+      else await removePath(f.path);
+    } catch (e) { console.warn("opfs", f.path, e); }
+  }
+  if (ready && t.page.length) sendFiles(t.page);
+}
+
+function sendFiles(files) {
+  // In batches, so a big download doesn't hold everything twice at once.
+  for (let i = 0; i < files.length; i += 200) {
+    const batch = files.slice(i, i + 200);
+    post({ t: "files", files: batch }, batch.filter((f) => f.bytes).map((f) => f.bytes.buffer));
+  }
+}
+
+function status(extra = {}) {
+  post({ t: "status", states: w.states(), opened: w.opened(), ...(account ? { usage: JSON.stringify(account.usage), libraries: JSON.stringify(account.libraries) } : {}), ...extra });
+}
+
+// ---- Messages from the page.
+
+async function handle(m) {
+  switch (m.t) {
+    case "hello": return start(m.library);
+    case "edits": {
+      w.apply(m.files);
+      await flush();
+      const touched = new Set();
+      for (const f of m.files) for (const o of JSON.parse(w.opened())) if (f.path.startsWith(o.path + "/")) touched.add(o.id);
+      for (const id of touched) edited(id);
+      return;
+    }
+    case "ack": return w.ack(m.gen);
+    case "now": for (const id of ids(m.id)) await sync(id, false); return;
+    case "focus": for (const id of ids()) await sync(id, false); return refreshAccount();
+    case "open": return openLibrary(m.library);
+    case "close": {
+      const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
+      w.close(m.id); await flush(); return status();
+    }
+    case "sign_out": {
+      for (const s of libs.values()) stopLive(s);
+      libs.clear();
+      w.forget_all();
+      w.take();
+      if (opfs) { try { const root = await navigator.storage.getDirectory(); await root.removeEntry(ROOT, { recursive: true }); } catch {} }
+      return post({ t: "forgotten" });
+    }
+    case "req": return request(m);
+  }
+}
+
+const ids = (id) => (id ? [id] : [...libs.keys()]);
+
+async function request(m) {
+  const reply = (ok, value, error) => post({ t: "res", id: m.id, ok, value, error }, value instanceof Uint8Array ? [value.buffer] : []);
+  try {
+    const [a, b, c] = m.args;
+    let value;
+    if (m.op === "history") { value = w.history(a, b); const v = JSON.parse(value); if (v.error) throw new Error(v.error.message); }
+    else if (m.op === "version") value = w.version(a, b);
+    else if (m.op === "version_at") value = w.version_at(a, b, c);
+    else if (m.op === "remove") {
+      const r = JSON.parse(w.remove(a)); if (r.error) throw new Error(r.error.message);
+      const s = libs.get(a); if (s) { stopLive(s); libs.delete(a); }
+      await flush(); await refreshAccount(); status(); value = true;
+    } else throw new Error(`no such request ${m.op}`);
+    reply(true, value);
+  } catch (e) { reply(false, undefined, String(e.message ?? e)); }
+}
+
+// ---- Start: the copies from OPFS, who is signed in, the libraries to open.
+
+async function start(requested) {
+  await init();
+  try {
+    const root = await navigator.storage.getDirectory();
+    opfs = await root.getDirectoryHandle(ROOT, { create: true });
+    // Ask to keep the copies when the browser is short of space.
+    navigator.storage.persist?.().catch(() => {});
+    const n = await loadAll();
+    if (n) post({ t: "progress", text: "Opening your folders…" });
+  } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
+  w = new QuietSync(location.origin, deviceName());
+  const b = JSON.parse(w.boot());
+  const opened = JSON.parse(w.opened());
+  if (b.error) {
+    if (b.error.kind === "auth") return post({ t: "signed_out" });
+    // Offline with copies here: open them and catch up later.
+    if (!(b.error.kind === "offline" && opened.length)) return post({ t: "fatal", message: b.error.kind === "offline" ? "You're offline, and no folders are kept in this browser yet." : `Your folders couldn't be loaded: ${b.error.message}` });
+  } else account = { user: b.user, usage: b.usage, libraries: b.libraries };
+  // What to open: the library asked for; with nothing open yet, every library.
+  const want = account ? (requested ? account.libraries.filter((l) => l.id === requested) : opened.length ? [] : account.libraries) : [];
+  const fresh = [];
+  for (const l of want) {
+    if (opened.some((o) => o.id === l.id)) continue;
+    const r = JSON.parse(w.open(JSON.stringify(l)));
+    if (r.opened) fresh.push(r.opened);
+  }
+  // A library with nothing here yet comes down before the window opens; the rest sync after.
+  for (const o of fresh) { post({ t: "progress", text: `Downloading ${o.name}…` }); await sync(o.id, false, true); }
+  await flush();
+  // The files first: the window opens on folders that are all there.
+  sendFiles(w.all());
+  post({ t: "ready", user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
+  ready = true;
+  for (const o of JSON.parse(w.opened())) {
+    const s = lib(o.id);
+    if (!fresh.some((f) => f.id === o.id)) await sync(o.id, false);
+    live(o.id, s);
+  }
+  setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
+}
+
+async function openLibrary(id) {
+  const l = account?.libraries.find((x) => x.id === id);
+  if (!l) return;
+  const r = JSON.parse(w.open(JSON.stringify(l)));
+  if (!r.opened) return;
+  status();
+  await sync(l.id, false);
+  live(l.id, lib(l.id));
+}
+
+async function refreshAccount() {
+  const a = JSON.parse(w.account());
+  if (a.error) { if (a.error.kind === "auth") post({ t: "signed_out" }); return; }
+  account = { ...(account ?? {}), usage: a.usage, libraries: a.libraries };
+  status();
+}
+
+// ---- When to sync.
+
+function lib(id) {
+  let s = libs.get(id);
+  if (!s) libs.set(id, (s = { first: 0, last: 0, timer: 0, retry: 0, ws: null, backoff: 1000, polled: 0, closing: false }));
+  return s;
+}
+
+function edited(id) {
+  const s = lib(id), now = Date.now();
+  if (!s.first) s.first = now;
+  s.last = now;
+  clearTimeout(s.timer);
+  s.timer = setTimeout(() => later(() => sync(id, true)), Math.max(0, Math.min(s.last + QUIET, s.first + MOST) - now));
+}
+
+/** One sync of `id`; `edit`: only edits here since the last (the head is taken to be where it was). */
+async function sync(id, edit, quiet = false) {
+  const s = lib(id);
+  clearTimeout(s.timer); clearTimeout(s.retry);
+  s.first = s.last = 0;
+  const r = JSON.parse(w.sync(id, edit));
+  await flush();
+  if (r.signed_out) return post({ t: "signed_out" });
+  if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
+  if (!quiet || ready) status();
+}
+
+// ---- Other devices: the live feed (same origin, so the cookie goes along).
+
+function live(id, s) {
+  if (s.ws || !libs.has(id)) return;
+  const url = `${location.origin.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(w.device_id)}`;
+  const ws = new WebSocket(url);
+  s.ws = ws;
+  let ping = 0;
+  ws.onopen = () => { s.backoff = 1000; ping = setInterval(() => { try { ws.send(JSON.stringify({ type: "ping" })); } catch {} }, PING); };
+  ws.onmessage = (e) => { try { if (JSON.parse(e.data).type === "head") later(() => sync(id, false)); } catch {} };
+  ws.onclose = () => {
+    clearInterval(ping);
+    if (s.ws !== ws) return;
+    s.ws = null;
+    if (!libs.has(id) || s.closing) return;
+    // Down: poll the head meanwhile, and come back later.
+    const poll = setInterval(() => later(() => sync(id, false)), POLL);
+    setTimeout(() => { clearInterval(poll); live(id, s); }, s.backoff);
+    s.backoff = Math.min(s.backoff * 2, MAX_BACKOFF);
+  };
+}
+
+function stopLive(s) { s.closing = true; if (s.ws) { const ws = s.ws; s.ws = null; ws.close(); } }

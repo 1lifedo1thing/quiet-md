@@ -4657,6 +4657,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "quiet_web_sync"
+version = "0.2.1"
+dependencies = [
+ "fdl_core",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

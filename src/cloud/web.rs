@@ -1,0 +1,370 @@
+//! [`super::Cloud`] in the browser (app.quiet.md, cloud-sync.md §12): the
+//! page's side of the web client. Sync runs in a Web Worker
+//! (`web/sync-worker.js`, the `quiet_web_sync` crate): it keeps the cloud
+//! libraries open in this browser (in memory and in OPFS), syncs them and
+//! listens for other devices. The page holds the same folders in its own
+//! memory (`fdl_core::vfs`), one top-level folder per library (its key the
+//! library's id, listed in `folders.json`), and the two trade files:
+//!
+//! - what the editor writes is noted by the vfs journal and goes to the worker
+//!   every 150 ms, with the generation of the file it was made on;
+//! - what the worker wrote (another device's edit, a merge, a conflict record)
+//!   comes back with its generation and is put in unnoted; the app's own look
+//!   every two seconds takes it in as it takes in any outside change.
+//!
+//! Signing in is app.quiet.md's (its cookie goes with the worker's requests),
+//! so there's no sign-in here, only signing out.
+
+use super::{Cloud, Keep};
+use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
+use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
+use fdl_core::remote::cloud::status::*;
+use fdl_core::remote::engine::{Dir, Folder};
+use fdl_core::vfs::{self, PathExt};
+use futures::channel::{mpsc, oneshot};
+use gpui::{App, BorrowAppContext as _, Task};
+use js_sys::{Array, Object, Reflect, Uint8Array};
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+/// A library open in this browser, as the worker says.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Opened { pub id: String, pub name: String, pub path: PathBuf }
+
+#[derive(Default)]
+struct Page {
+    user: Option<User>,
+    usage: Option<Usage>,
+    libraries: Vec<Library>,
+    opened: Vec<Opened>,
+    states: HashMap<String, SyncState>,
+    /// The generation of each file as the worker last sent it.
+    vers: HashMap<PathBuf, u64>,
+    /// Top-level folders the app has shown: one that leaves it was closed here.
+    shown: HashSet<String>,
+    next_req: u64,
+    waiting: HashMap<u64, oneshot::Sender<Result<JsValue, String>>>,
+    /// Files came since the last frame.
+    arrived: bool,
+    status_changed: bool,
+}
+
+struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
+
+thread_local! {
+    static BRIDGE: RefCell<Option<Bridge>> = const { RefCell::new(None) };
+    static PAGE: RefCell<Page> = RefCell::new(Page::default());
+}
+
+/// Where the worker opens libraries (crates/web-sync: `/Cloud/<name>`).
+const CLOUD_ROOT: &str = "/Cloud";
+
+/// The page is the web client (web/cloud.html sets `QUIET_CLOUD`), not the site's demo.
+pub fn active() -> bool {
+    web_sys::window().and_then(|w| Reflect::get(&w, &"QUIET_CLOUD".into()).ok()).is_some_and(|v| v.is_truthy())
+}
+
+fn get(o: &JsValue, k: &str) -> JsValue { Reflect::get(o, &k.into()).unwrap_or(JsValue::UNDEFINED) }
+fn set(o: &Object, k: &str, v: &JsValue) { let _ = Reflect::set(o, &k.into(), v); }
+fn json<T: serde::de::DeserializeOwned>(v: &JsValue) -> Option<T> { v.as_string().and_then(|s| serde_json::from_str(&s).ok()) }
+
+fn post(t: &str, f: impl FnOnce(&Object)) {
+    let o = Object::new();
+    set(&o, "t", &t.into());
+    f(&o);
+    BRIDGE.with(|b| if let Some(b) = b.borrow().as_ref() { let _ = b.worker.post_message(&o); });
+}
+
+fn post_transfer(t: &str, f: impl FnOnce(&Object), transfer: &Array) {
+    let o = Object::new();
+    set(&o, "t", &t.into());
+    f(&o);
+    BRIDGE.with(|b| if let Some(b) = b.borrow().as_ref() { let _ = b.worker.post_message_with_transfer(&o, transfer); });
+}
+
+fn status_text(text: &str) {
+    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
+}
+
+fn go(url: &str) { if let Some(w) = web_sys::window() { let _ = w.location().set_href(url); } }
+
+/// What the page starts with, once the worker has the libraries ready.
+pub struct Booted { pub folders: usize }
+
+/// Starts the worker and waits until the libraries are here (from OPFS, or downloaded):
+/// their files are in memory and listed in `folders.json`.
+pub async fn boot() -> Result<Booted, String> {
+    use futures::StreamExt as _;
+    // Before the app first reads its folders (src/web.rs starts it after this).
+    fdl_core::top_folders::set_web_listed();
+    let opts = web_sys::WorkerOptions::new();
+    opts.set_type(web_sys::WorkerType::Module);
+    let worker = web_sys::Worker::new_with_options("sync-worker.js", &opts).map_err(|e| format!("{e:?}"))?;
+    let (tx, rx) = mpsc::unbounded();
+    let on = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
+        // When files last came, for tests and debugging (`quietFilesAt`): messages arrive in a background tab too.
+        if get(&e.data(), "t").as_string().as_deref() == Some("files") && let Some(w) = web_sys::window() { let _ = Reflect::set(&w, &"quietFilesAt".into(), &js_sys::Date::now().into()); }
+        let _ = tx.unbounded_send(e.data());
+    });
+    worker.set_onmessage(Some(on.as_ref().unchecked_ref()));
+    BRIDGE.with(|b| *b.borrow_mut() = Some(Bridge { worker, _on: on, inbox: RefCell::new(rx) }));
+    let library = web_sys::window().and_then(|w| w.location().search().ok()).and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get("library"));
+    post("hello", |o| set(o, "library", &library.map(JsValue::from).unwrap_or(JsValue::NULL)));
+    loop {
+        let next = futures::future::poll_fn(|cx| BRIDGE.with(|b| match b.borrow().as_ref() {
+            Some(b) => b.inbox.borrow_mut().poll_next_unpin(cx),
+            None => std::task::Poll::Ready(None),
+        })).await;
+        let Some(msg) = next else { return Err("the sync worker stopped".into()) };
+        let t = get(&msg, "t").as_string().unwrap_or_default();
+        match t.as_str() {
+            "ready" => {
+                handle(&msg);
+                let n = PAGE.with(|p| p.borrow().opened.len());
+                return Ok(Booted { folders: n });
+            }
+            "progress" => status_text(&get(&msg, "text").as_string().unwrap_or_default()),
+            "fatal" => return Err(get(&msg, "message").as_string().unwrap_or_default()),
+            _ => handle(&msg),
+        }
+    }
+}
+
+/// One message from the worker.
+fn handle(msg: &JsValue) {
+    let t = get(msg, "t").as_string().unwrap_or_default();
+    match t.as_str() {
+        "files" => {
+            let files: Array = get(msg, "files").unchecked_into();
+            let mut top = 0u64;
+            vfs::unjournaled(|| for f in files.iter() {
+                let Some(path) = get(&f, "path").as_string().map(PathBuf::from) else { continue };
+                let ver = get(&f, "gen").as_f64().unwrap_or(0.0) as u64;
+                top = top.max(ver);
+                let bytes = get(&f, "bytes");
+                if get(&f, "dir").is_truthy() { let _ = vfs::create_dir_all(&path); }
+                else if bytes.is_null() || bytes.is_undefined() {
+                    if path.fs_is_dir() { let _ = vfs::remove_dir_all(&path); } else { let _ = vfs::remove_file(&path); }
+                } else { vfs::seed(&path, Uint8Array::new(&bytes).to_vec()) }
+                PAGE.with(|p| { p.borrow_mut().vers.insert(path, ver); });
+            });
+            PAGE.with(|p| { let mut p = p.borrow_mut(); p.arrived = true; p.status_changed = true; });
+            if top > 0 { post("ack", |o| set(o, "gen", &(top as f64).into())) }
+        }
+        "ready" | "status" => {
+            PAGE.with(|p| {
+                let mut p = p.borrow_mut();
+                if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }
+                if let Some(u) = json(&get(msg, "usage")) { p.usage = Some(u) }
+                if let Some(l) = json(&get(msg, "libraries")) { p.libraries = l }
+                if let Some(s) = json(&get(msg, "states")) { p.states = s }
+                if let Some(o) = json::<Vec<Opened>>(&get(msg, "opened")) && o != p.opened {
+                    p.opened = o;
+                    list_folders(&p.opened);
+                }
+                p.status_changed = true;
+            });
+        }
+        "res" => {
+            let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
+            let r = if get(msg, "ok").is_truthy() { Ok(get(msg, "value")) } else { Err(get(msg, "error").as_string().unwrap_or_default()) };
+            if let Some(tx) = PAGE.with(|p| p.borrow_mut().waiting.remove(&id)) { let _ = tx.send(r); }
+        }
+        "signed_out" => go("/?next=%2Fapp%2F"),
+        // The copies here are gone: end the session and go.
+        "forgotten" => sign_out_now(),
+        "progress" => {}
+        _ => log::warn!("cloud: unknown message {t}"),
+    }
+}
+
+/// `folders.json` from the libraries open here (the app follows it).
+fn list_folders(opened: &[Opened]) {
+    let list = serde_json::json!({ "v": 1, "folders": opened.iter().map(|o| serde_json::json!({ "key": o.id, "path": o.path, "added": 0 })).collect::<Vec<_>>() });
+    let f = fdl_core::top_folders::TopFolders::list_file();
+    if let Some(d) = f.parent() { let _ = vfs::create_dir_all(d); }
+    let _ = vfs::write(&f, serde_json::to_vec_pretty(&list).expect("encodes"));
+}
+
+pub fn init(cx: &mut App) {
+    rebuild(cx);
+    // A tab put in the background runs its timers about once a minute, and a closed one not at
+    // all: what the editor holds goes to the worker (which isn't held back) as the tab goes.
+    let app = cx.to_async();
+    let away = Closure::<dyn FnMut()>::new(move || {
+        let _ = app.update(|cx| { flush_windows(cx); send_edits(); });
+    });
+    if let Some(w) = web_sys::window() {
+        if let Some(d) = w.document() { let _ = d.add_event_listener_with_callback("visibilitychange", away.as_ref().unchecked_ref()); }
+        let _ = w.add_event_listener_with_callback("pagehide", away.as_ref().unchecked_ref());
+    }
+    away.forget();
+}
+
+/// Every frame or so (src/web.rs): the worker's messages in, the editor's writes out.
+pub fn pump(cx: &mut App) {
+    loop {
+        let m = BRIDGE.with(|b| b.borrow().as_ref().and_then(|b| b.inbox.borrow_mut().try_recv().ok()));
+        let Some(m) = m else { break };
+        handle(&m);
+    }
+    send_edits();
+    notice_closed(cx);
+    let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
+    if changed { rebuild(cx) }
+    if arrived { cx.refresh_windows() }
+}
+
+/// What the editor wrote since the last look, to the worker.
+fn send_edits() {
+    // The folders and their conflict records; the page's own files (settings, locks) stay here.
+    let roots = fdl_core::store::local_data_dir().join("roots");
+    let journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(&roots)).collect();
+    if journal.is_empty() { return }
+    let edits = Array::new();
+    let transfer = Array::new();
+    PAGE.with(|p| {
+        let p = p.borrow();
+        for path in journal {
+            let o = Object::new();
+            set(&o, "path", &path.to_string_lossy().as_ref().into());
+            set(&o, "gen", &(p.vers.get(&path).copied().unwrap_or(0) as f64).into());
+            if path.fs_is_dir() { set(&o, "dir", &true.into()); set(&o, "bytes", &Uint8Array::new_with_length(0)); }
+            else if let Ok(b) = vfs::read(&path) { let a = Uint8Array::from(&b[..]); transfer.push(&a.buffer()); set(&o, "bytes", &a); }
+            else { set(&o, "bytes", &JsValue::NULL); }
+            edits.push(&o);
+        }
+    });
+    post_transfer("edits", |o| set(o, "files", &edits), &transfer);
+}
+
+/// A top-level folder removed in the app (移除文件夹) is a library closed in this browser.
+fn notice_closed(cx: &mut App) {
+    let shown: HashSet<String> = cx.global::<crate::shared_store::SharedStore>().top_keys_dirs().into_iter().map(|(k, _)| k).collect();
+    let closed: Vec<String> = PAGE.with(|p| {
+        let mut p = p.borrow_mut();
+        let gone = p.shown.iter().filter(|k| !shown.contains(*k) && p.opened.iter().any(|o| &o.id == *k)).cloned().collect();
+        p.shown = shown;
+        gone
+    });
+    for id in closed { post("close", |o| set(o, "id", &id.as_str().into())) }
+}
+
+/// The status from what the worker said and the sidebar's folders.
+fn rebuild(cx: &mut App) {
+    let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
+    let data = fdl_core::store::local_data_dir();
+    let status = PAGE.with(|p| {
+        let p = p.borrow();
+        let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: None }, None => AccountState::SignedOut };
+        let folders = tops.iter().map(|(key, name, _, _)| {
+            let open = p.opened.iter().any(|o| &o.id == key);
+            let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
+            FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: if open { conflict::count(&data, key) } else { 0 } }
+        }).collect();
+        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
+        CloudStatus { account, usage: p.usage, folders, elsewhere }
+    });
+    if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
+}
+
+// ------------------------------------------------------------ Cloud's actions
+
+/// Signing in happens on app.quiet.md's own page.
+pub fn sign_in(_: &mut App) { go("/auth/google?next=%2Fapp%2F") }
+pub fn sign_in_error(_: &App) -> Option<String> { None }
+pub fn cancel_sign_in(_: &mut App) {}
+
+/// The copies in this browser go first (a shared computer), then the session.
+pub fn sign_out(_: &mut App) { post("sign_out", |_| {}) }
+
+fn sign_out_now() {
+    let Some(w) = web_sys::window() else { return };
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    let p = w.fetch_with_str_and_init("/auth/sign-out", &init);
+    wasm_bindgen_futures::spawn_local(async move { let _ = wasm_bindgen_futures::JsFuture::from(p).await; go("/?msg=signed_out") });
+}
+
+/// Off: the library closes in this browser (it stays in the cloud and on other computers).
+pub fn set_folder(key: &str, on: bool, _join: Option<String>, _: &mut App) { if !on { post("close", |o| set(o, "id", &key.into())) } }
+pub fn sync_now(key: Option<&str>, _: &mut App) { post("now", |o| set(o, "id", &key.map(JsValue::from).unwrap_or(JsValue::NULL))) }
+pub fn pause(_: &str, _: bool, _: &mut App) {}
+/// A library from the cloud opens in this browser (no place to pick: it lives here).
+pub fn download(library: &str, _into: PathBuf, _: &mut App) { post("open", |o| set(o, "library", &library.into())) }
+pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; }).detach(); }
+pub fn merge_first(_: &str, _: &mut App) {}
+pub fn focused(_: &mut App) { post("focus", |_| {}) }
+
+pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }
+
+/// The pick applies to the page's file; both the file and the record's removal go to the worker as edits.
+pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
+    let key = record.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
+    let root = cx.global::<crate::shared_store::SharedStore>().top_path(&key).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
+    let c: Conflict = serde_json::from_slice(&vfs::read(record)?)?;
+    let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
+    flush_windows(cx);
+    let folder = Dir(root);
+    let current = folder.read(&c.path).unwrap_or_default();
+    if let Some(bytes) = conflict::apply(&current, &c, pick) { folder.write(&c.path, &bytes)?; }
+    conflict::resolve(record)?;
+    send_edits();
+    sync_now(Some(&key), cx);
+    PAGE.with(|p| p.borrow_mut().status_changed = true);
+    rebuild(cx);
+    Ok(())
+}
+
+/// Every window saves what it holds (the pick applies to what is written).
+fn flush_windows(cx: &mut App) {
+    for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush(cx); });
+    }
+}
+
+/// Asks the worker; the answer is its `value`.
+fn request(op: &str, args: &[&str]) -> oneshot::Receiver<Result<JsValue, String>> {
+    let (tx, rx) = oneshot::channel();
+    let id = PAGE.with(|p| { let mut p = p.borrow_mut(); p.next_req += 1; let id = p.next_req; p.waiting.insert(id, tx); id });
+    let a = Array::new();
+    for s in args { a.push(&(*s).into()); }
+    post("req", |o| { set(o, "id", &(id as f64).into()); set(o, "op", &op.into()); set(o, "args", &a); });
+    rx
+}
+
+fn answer(r: Result<Result<JsValue, String>, oneshot::Canceled>) -> anyhow::Result<JsValue> {
+    r.map_err(|_| anyhow::anyhow!("the sync worker stopped"))?.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn library_of(key: &str) -> anyhow::Result<String> {
+    PAGE.with(|p| p.borrow().opened.iter().find(|o| o.id == key).map(|o| o.id.clone())).ok_or_else(|| anyhow::anyhow!("this folder doesn't sync"))
+}
+
+pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileVersion>>> {
+    let rx = library_of(key).map(|lib| request("history", &[&lib, path]));
+    cx.spawn(async move |_| {
+        let v = answer(rx?.await)?;
+        #[derive(Deserialize)] struct H { versions: Vec<FileVersion> }
+        Ok(json::<H>(&v).ok_or_else(|| anyhow::anyhow!("bad answer"))?.versions)
+    })
+}
+
+pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
+    let rx = library_of(key).map(|lib| request("version", &[&lib, sha]));
+    cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
+}
+
+pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
+    let rx = library_of(key).map(|lib| request("version_at", &[&lib, commit, path]));
+    cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
+}
+
+pub fn account_url() -> String {
+    web_sys::window().and_then(|w| w.location().origin().ok()).map(|o| format!("{o}/account")).unwrap_or_else(|| "https://app.quiet.md/account".into())
+}

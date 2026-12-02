@@ -22,6 +22,12 @@ mod auth;
 mod desktop;
 #[cfg(not(target_family = "wasm"))]
 mod runtime;
+#[cfg(target_family = "wasm")]
+pub mod web;
+#[cfg(not(target_family = "wasm"))]
+use desktop as backend;
+#[cfg(target_family = "wasm")]
+use web as backend;
 
 pub mod ui;
 
@@ -43,6 +49,8 @@ pub struct Cloud {
     /// Conflict records per folder, counted when a sync settles (reading them each time would be slow).
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     conflicts: HashMap<String, usize>,
+    /// The site's demo (wasm, not the web client): nothing behind the interface.
+    off: bool,
 }
 
 impl Global for Cloud {}
@@ -50,22 +58,29 @@ impl Global for Cloud {}
 pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new() });
-    #[cfg(not(target_family = "wasm"))]
-    if fake.is_none() { desktop::init(cx) }
+    let off = cfg!(target_family = "wasm") && !web_client();
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off });
+    if fake.is_none() && !off { backend::init(cx) }
 }
 
-/// Runs the desktop's action unless the status is made up (or this is the web build).
+/// The page is app.quiet.md's web client (always false on the desktop).
+pub fn web_client() -> bool {
+    #[cfg(target_family = "wasm")]
+    return web::active();
+    #[cfg(not(target_family = "wasm"))]
+    false
+}
+
+/// Runs the backend's action (the desktop's runtime, or the web client's worker) unless the
+/// status is made up or nothing is behind it (the site's demo).
 macro_rules! real {
     ($cx:expr, $body:expr) => {{
-        #[cfg(not(target_family = "wasm"))]
-        if !$cx.global::<Cloud>().fake { $body; }
+        if !$cx.global::<Cloud>().fake && !$cx.global::<Cloud>().off { $body; }
     }};
 }
 
 // The interface (src/cloud/ui, its own line of work) is what calls most of these.
 #[allow(dead_code)]
-#[cfg_attr(target_family = "wasm", allow(unused_variables))]
 impl Cloud {
     pub fn status(cx: &App) -> &CloudStatus { &cx.global::<Cloud>().status }
 
@@ -78,23 +93,18 @@ impl Cloud {
     /// (or back to SignedOut with [`Cloud::sign_in_error`] saying why).
     pub fn sign_in(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| *s = fake_status("synced")); return }
-        real!(cx, desktop::sign_in(cx));
+        real!(cx, backend::sign_in(cx));
     }
     /// Why the last sign-in didn't work (sign-in not set up in this build, cancelled in the browser, offline …).
-    pub fn sign_in_error(cx: &App) -> Option<String> {
-        #[cfg(not(target_family = "wasm"))]
-        return desktop::sign_in_error(cx);
-        #[cfg(target_family = "wasm")]
-        { let _ = cx; None }
-    }
+    pub fn sign_in_error(cx: &App) -> Option<String> { if cx.global::<Cloud>().off { None } else { backend::sign_in_error(cx) } }
     pub fn cancel_sign_in(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.account = AccountState::SignedOut); return }
-        real!(cx, desktop::cancel_sign_in(cx));
+        real!(cx, backend::cancel_sign_in(cx));
     }
     /// Forgets the session here; folders stay as they are on disk.
     pub fn sign_out(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| { *s = CloudStatus { folders: s.folders.iter().cloned().map(|mut f| { f.library = None; f.state = SyncState::Off; f }).collect(), ..Default::default() } }); return }
-        real!(cx, desktop::sign_out(cx));
+        real!(cx, backend::sign_out(cx));
     }
 
     /// Turns sync on (a first upload into a new library named like the folder) or off (files stay).
@@ -107,71 +117,57 @@ impl Cloud {
             });
             return
         }
-        real!(cx, desktop::set_folder(key, on, None, cx));
+        real!(cx, backend::set_folder(key, on, None, cx));
     }
     /// Turns sync on by joining `library`, one already in the cloud (the person chose it, e.g. one of the same name).
     pub fn join(key: &str, library: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
-        real!(cx, desktop::set_folder(key, true, Some(library.to_string()), cx));
+        real!(cx, backend::set_folder(key, true, Some(library.to_string()), cx));
     }
     /// Syncs now (one folder, or all).
-    pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, desktop::sync_now(key, cx)); }
+    pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
     /// Pauses or resumes a first upload or download.
-    pub fn pause(key: &str, paused: bool, cx: &mut App) { real!(cx, desktop::pause(key, paused, cx)); }
+    pub fn pause(key: &str, paused: bool, cx: &mut App) { real!(cx, backend::pause(key, paused, cx)); }
     /// A library from the cloud into a new folder at `into`, added as a top-level folder.
-    pub fn download(library: &str, into: PathBuf, cx: &mut App) { real!(cx, desktop::download(library, into, cx)); }
+    pub fn download(library: &str, into: PathBuf, cx: &mut App) { real!(cx, backend::download(library, into, cx)); }
     /// Removes the folder's library from the cloud (restorable for 30 days from the account page); the folder stays here.
     pub fn remove_from_cloud(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, false, cx) }
-        real!(cx, desktop::remove_from_cloud(key, cx));
+        real!(cx, backend::remove_from_cloud(key, cx));
     }
     /// For a folder in `Attention(FirstChoice)`: put the two together.
-    pub fn merge_first(key: &str, cx: &mut App) { real!(cx, desktop::merge_first(key, cx)); }
+    pub fn merge_first(key: &str, cx: &mut App) { real!(cx, backend::merge_first(key, cx)); }
     /// A window came forward: every synced library checks its head.
-    pub fn focused(cx: &mut App) { real!(cx, desktop::focused(cx)); }
+    pub fn focused(cx: &mut App) { real!(cx, backend::focused(cx)); }
 
     /// A file's conflict records (by its path in top-level folder `key`), oldest first.
-    pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> {
-        #[cfg(not(target_family = "wasm"))]
-        return desktop::conflicts(key, path);
-        #[cfg(target_family = "wasm")]
-        { let _ = (key, path); vec![] }
-    }
+    pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { backend::conflicts(key, path) }
     /// The person picked on a conflict bar: the file gets the pick, the record goes, and the folder syncs.
     pub fn resolve(record: &Path, keep: Keep, cx: &mut App) {
-        let _ = (record, keep);
-        real!(cx, if let Err(e) = desktop::resolve(record, keep, cx) { crate::logging::write(&format!("cloud: resolving a conflict: {e:#}")) });
+        real!(cx, if let Err(e) = backend::resolve(record, keep, cx) { crate::logging::write(&format!("cloud: resolving a conflict: {e:#}")) });
     }
 
     /// A file's versions in the cloud, newest first.
     pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<FileVersion>>> {
-        #[cfg(not(target_family = "wasm"))]
-        if !cx.global::<Cloud>().fake { return desktop::history(key, path, cx) }
+        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::history(key, path, cx) }
         let _ = (key, path);
         cx.background_spawn(async { Ok(vec![]) })
     }
     /// A version's contents, for previewing.
     pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-        #[cfg(not(target_family = "wasm"))]
-        if !cx.global::<Cloud>().fake { return desktop::version(key, sha, cx) }
+        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version(key, sha, cx) }
         let _ = (key, sha);
         cx.background_spawn(async { Ok(vec![]) })
     }
     /// A version by its commit and path ([`FileVersion::commit`]): large files too.
     pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
-        #[cfg(not(target_family = "wasm"))]
-        if !cx.global::<Cloud>().fake { return desktop::version_at(key, commit, path, cx) }
+        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version_at(key, commit, path, cx) }
         let _ = (key, commit, path);
         cx.background_spawn(async { Ok(vec![]) })
     }
 
     /// `https://app.quiet.md/account` (staging when the runtime points there).
-    pub fn account_url() -> String {
-        #[cfg(not(target_family = "wasm"))]
-        return desktop::account_url();
-        #[cfg(target_family = "wasm")]
-        "https://app.quiet.md/account".into()
-    }
+    pub fn account_url() -> String { backend::account_url() }
 
     /// One of `QUIET_CLOUD_FAKE`'s made-up states, for the 组件库 panel.
     pub fn sample(state: &str) -> CloudStatus { fake_status(state) }

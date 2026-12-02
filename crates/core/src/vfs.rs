@@ -149,7 +149,7 @@ pub fn lazy(path: &Path) -> bool {
 }
 
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, set_fetcher};
+pub use mem::{add_lazy, set_fetcher, journal, take_journal, unjournaled};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -245,6 +245,27 @@ mod mem {
     pub(super) fn lazy(p: &Path) -> bool { LAZY.lock().unwrap().contains_key(&norm(p)) }
     fn arrived(p: &Path) { LAZY.lock().unwrap().remove(p); }
 
+    // What changed, for a copy kept elsewhere (the web client: the sync worker's copy and its
+    // OPFS files): every path written, made, removed or renamed while the journal is on. Only
+    // paths are kept; what each is now is read when the journal is taken.
+    static JOURNAL: Mutex<Option<std::collections::BTreeSet<PathBuf>>> = Mutex::new(None);
+    thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    fn note(p: &Path) {
+        if QUIET.with(|q| q.get()) { return }
+        if let Some(j) = JOURNAL.lock().unwrap().as_mut() { j.insert(p.to_path_buf()); }
+    }
+    /// Starts (or stops and forgets) noting changes.
+    pub fn journal(on: bool) { *JOURNAL.lock().unwrap() = on.then(Default::default); }
+    /// The paths changed since the last take, sorted (a folder before what is in it).
+    pub fn take_journal() -> Vec<PathBuf> { JOURNAL.lock().unwrap().as_mut().map(|j| std::mem::take(j).into_iter().collect()).unwrap_or_default() }
+    /// `f` without noting what it changes: files that came from the copy elsewhere.
+    pub fn unjournaled<R>(f: impl FnOnce() -> R) -> R {
+        let was = QUIET.with(|q| q.replace(true));
+        let r = f();
+        QUIET.with(|q| q.set(was));
+        r
+    }
+
     pub fn metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> {
         let p = norm(p.as_ref());
         with(|m| match m.get(&p) {
@@ -278,6 +299,7 @@ mod mem {
             if matches!(m.get(&p), Some(Node::Dir(_))) { return Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")) }
             m.insert(p.clone(), Node::File(Arc::new(Mutex::new(contents.as_ref().to_vec())), SystemTime::now()));
             arrived(&p);
+            note(&p);
             Ok(())
         })
     }
@@ -286,6 +308,7 @@ mod mem {
         with(|m| {
             if m.contains_key(&p) { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "exists")) }
             if !parent_is_dir(m, &p) { return Err(not_found(&p)) }
+            note(&p);
             m.insert(p, Node::Dir(SystemTime::now()));
             Ok(())
         })
@@ -297,7 +320,7 @@ mod mem {
                 match m.get(a) {
                     Some(Node::Dir(_)) => {}
                     Some(Node::File(..)) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
-                    None => { m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); }
+                    None => { note(a); m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); }
                 }
             }
             Ok(())
@@ -306,7 +329,7 @@ mod mem {
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
         with(|m| match m.get(&p) {
-            Some(Node::File(..)) => { m.remove(&p); Ok(()) }
+            Some(Node::File(..)) => { m.remove(&p); note(&p); Ok(()) }
             Some(Node::Dir(_)) => Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")),
             None => Err(not_found(&p)),
         })
@@ -317,6 +340,7 @@ mod mem {
             if !matches!(m.get(&p), Some(Node::Dir(_))) { return Err(not_found(&p)) }
             if children(m, &p).next().is_some() { return Err(io::Error::new(io::ErrorKind::DirectoryNotEmpty, "not empty")) }
             m.remove(&p);
+            note(&p);
             Ok(())
         })
     }
@@ -327,6 +351,7 @@ mod mem {
             let gone: Vec<PathBuf> = children(m, &p).cloned().collect();
             for k in gone { m.remove(&k); }
             m.remove(&p);
+            note(&p);
             Ok(())
         })
     }
@@ -348,6 +373,8 @@ mod mem {
                 for k in gone { m.remove(&k); }
             }
             for (k, n) in moved { m.insert(k, n); }
+            note(&from);
+            note(&to);
             Ok(())
         })
     }
@@ -413,11 +440,15 @@ mod mem {
                 }
             })?;
             let pos = if self.append { data.lock().unwrap().len() as u64 } else { 0 };
-            Ok(File { data, pos, append: self.append })
+            let writes = self.write || self.append || self.truncate || self.create || self.create_new;
+            if writes { note(&p) }
+            Ok(File { data, pos, append: self.append, path: writes.then_some(p) })
         }
     }
 
-    pub struct File { data: Arc<Mutex<Vec<u8>>>, pos: u64, append: bool }
+    /// `path`: set when opened to write, noted again when dropped (what was written by then).
+    pub struct File { data: Arc<Mutex<Vec<u8>>>, pos: u64, append: bool, path: Option<PathBuf> }
+    impl Drop for File { fn drop(&mut self) { if let Some(p) = &self.path { note(p) } } }
     impl File {
         pub fn open<P: AsRef<Path>>(p: P) -> io::Result<File> { OpenOptions::new().read(true).open(p) }
         pub fn create<P: AsRef<Path>>(p: P) -> io::Result<File> { OpenOptions::new().write(true).create(true).truncate(true).open(p) }

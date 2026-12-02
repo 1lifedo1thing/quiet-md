@@ -1,5 +1,6 @@
 // The web Worker's pages and sign-in, with its service binding to the api
 // Worker standing in as the same functions over this test's bindings.
+import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { internalApi } from "../api/src/ops";
 import web, { type Env as WebEnv } from "../web/src/index";
@@ -8,7 +9,17 @@ import { E, call, commit, move, newLibrary, signIn, userOf } from "./helpers";
 const SITE = "https://app.test";
 
 function webEnv(over: Partial<WebEnv> = {}): WebEnv {
-  return { ENVIRONMENT: "dev", API: "http://localhost:8787", DB: E.DB, INTERNAL: internalApi(E), GOOGLE_WEB_CLIENT_ID: "", ...over } as WebEnv;
+  return { ENVIRONMENT: "dev", API: "http://localhost:8787", DB: E.DB, INTERNAL: internalApi(E), GOOGLE_WEB_CLIENT_ID: "", API_WORKER: { fetch: (r: Request) => SELF.fetch(r) }, ASSETS: assets(), ...over } as WebEnv;
+}
+
+/** public/app/ as Workers static assets would serve it. */
+function assets(files: Record<string, string> = { "/app/index.html": "<!doctype html><title>Quiet</title>", "/app/quiet_md.js": "export default 1", "/app/quiet_md_bg.wasm.gz": "gz" }) {
+  return { fetch: async (r: Request) => {
+    const f = files[new URL(r.url).pathname];
+    if (f === undefined) return new Response("not found", { status: 404 });
+    const etag = `"${f.length}"`;
+    return r.headers.get("If-None-Match") === etag ? new Response(null, { status: 304, headers: { ETag: etag } }) : new Response(f, { headers: { "Content-Type": "text/plain", ETag: etag } });
+  } };
 }
 
 async function get(path: string, cookie?: string, env = webEnv()) {
@@ -166,4 +177,89 @@ describe("web", () => {
     const app = await signIn("webout@example.com");
     expect((await get("/account", `__Host-quiet_session=${app}`)).status).toBe(303);
   });
+
+  it("serves the web client to a signed-in browser, under its own policy", async () => {
+    expect((await get("/app?library=x")).headers.get("Location")).toBe("/app/?library=x");
+    expect((await get("/app/")).headers.get("Location")).toBe("/?next=%2Fapp%2F");
+    // Signed in by the test route with that `next`, back to the client.
+    expect((await post("/auth/test", { id_token: "dev:webnext@example.com", next: "/app/" })).headers.get("Location")).toBe("/app/");
+    const cookie = await webSignIn("webapp@example.com");
+    const r = await get("/app/", cookie);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain("<title>Quiet</title>");
+    expect(r.headers.get("Content-Type")).toContain("text/html");
+    expect(r.headers.get("Cache-Control")).toBe("no-store");
+    const csp = r.headers.get("Content-Security-Policy")!;
+    expect(csp).toContain("'wasm-unsafe-eval'");
+    expect(csp).toContain("worker-src 'self'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).not.toContain("unsafe-inline' 'unsafe-eval");
+    // The scripts go to anyone (they hold nothing), revalidated each time.
+    const js = await get("/app/quiet_md.js");
+    expect(js.status).toBe(200);
+    expect(js.headers.get("Cache-Control")).toBe("no-cache");
+    expect((await get("/app/nothing.js")).status).toBe(404);
+    // The wasm, from its gzipped copy, as it is.
+    const wasm = await get("/app/quiet_md_bg.wasm");
+    expect(wasm.status).toBe(200);
+    expect(wasm.headers.get("Content-Type")).toBe("application/wasm");
+    expect(wasm.headers.get("Content-Encoding")).toBe("gzip");
+    // Revalidated, not downloaded again.
+    const etag = wasm.headers.get("ETag")!;
+    expect(etag).toBeTruthy();
+    const again = await web.fetch(new Request(`${SITE}/app/quiet_md_bg.wasm`, { headers: { "If-None-Match": etag } }), webEnv());
+    expect(again.status).toBe(304);
+    expect((await post("/app/", {}, cookie)).status).toBe(405);
+    // Not built into this deployment: says so instead of a blank page.
+    const none = await get("/app/", cookie, webEnv({ ASSETS: assets({}) as any }));
+    expect(none.status).toBe(503);
+  });
+
+  it("links each library to the web client", async () => {
+    const email = "webopen@example.com";
+    const cookie = await webSignIn(email);
+    let html = await (await get("/account", cookie)).text();
+    expect(html).not.toContain("Open Quiet");
+    const lib = await newLibrary(await signIn(email), "Work");
+    html = await (await get("/account", cookie)).text();
+    expect(html).toContain(`href="/app/?library=${lib}"`);
+    expect(html).toContain(`href="/app/">Open Quiet`);
+  });
 });
+
+/** The api as the web client reaches it: app.quiet.md's /v1, passed on unchanged, the cookie with it. */
+describe("web client session", () => {
+  const WEB = "http://localhost:8788"; // PUBLIC_WEB in dev
+  const v1 = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}, base = WEB) => SELF.fetch(`${base}${path}`, init);
+
+  it("takes the cookie only on the site's own address, from its own pages, for a web session", async () => {
+    const email = "webclient@example.com";
+    const cookie = await webSignIn(email);
+    const t = await signIn(email);
+    const lib = await newLibrary(t, "Shared");
+    const P1 = { "Quiet-Protocol": "1" };
+    // A read from the site: the account's libraries.
+    let r = await v1("/v1/libraries", { headers: { ...P1, Cookie: cookie } });
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(await r.json())).toContain(lib);
+    // Through the web Worker's /v1, unchanged.
+    r = await web.fetch(new Request(`${WEB}/v1/libraries`, { headers: { ...P1, Cookie: cookie } }), webEnv());
+    expect(r.status).toBe(200);
+    // Not on the api's own address.
+    expect((await v1("/v1/libraries", { headers: { ...P1, Cookie: cookie } }, "https://api.test")).status).toBe(401);
+    // A change needs the site as its Origin (or a same-origin fetch).
+    const body = JSON.stringify({ name: "From the web", format: 1 });
+    expect((await v1("/v1/libraries", { method: "POST", body, headers: { ...P1, Cookie: cookie, "Content-Type": "application/json" } })).status).toBe(401);
+    expect((await v1("/v1/libraries", { method: "POST", body, headers: { ...P1, Cookie: cookie, "Content-Type": "application/json", Origin: "https://evil.test" } })).status).toBe(401);
+    expect((await v1("/v1/libraries", { method: "GET", headers: { ...P1, Cookie: cookie, Origin: "https://evil.test" } })).status).toBe(401);
+    r = await v1("/v1/libraries", { method: "POST", body, headers: { ...P1, Cookie: cookie, "Content-Type": "application/json", Origin: WEB } });
+    expect(r.status).toBe(201);
+    // An app session's token in the cookie isn't a web session.
+    expect((await v1("/v1/libraries", { headers: { ...P1, Cookie: `__Host-quiet_session=${t}` } })).status).toBe(401);
+    // Each browser is a device of its own; the protocol may come in the query (a WebSocket can't set headers).
+    r = await v1("/v1/me?protocol=1", { headers: { Cookie: cookie, "Quiet-Device": "browser-abcdef12" } });
+    expect(r.status).toBe(200);
+    expect((await v1("/v1/me", { headers: { Cookie: cookie } })).status).toBe(426);
+  });
+});
+

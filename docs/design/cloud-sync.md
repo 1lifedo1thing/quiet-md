@@ -480,18 +480,82 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 ---
 
-## 12. 网页客户端（app.quiet.md）
+## 12. 网页客户端（app.quiet.md/app/）
 
-评估结论：**可以做**，作为公测之后的一条线。
+已实现（`feat/cloud-web-client`）。在 app.quiet.md 登录后点「打开」，浏览器里就是桌面版的界面，打开和编辑云端的文件夹；只编辑云端的库，不碰本机文件。
 
-- **有利**：wasm 版已经能跑完整的编辑器；引擎在 `fdl_core` 里，不依赖 GPUI，能编进 wasm；`web.rs` 已经有 `fetch`。
-- **要做**：
-  1. 给网页实现基于 `fetch` 的 `Http`。浏览器里只能异步，引擎放进 Web Worker 跑，用消息和界面线程通信，不改引擎的同步写法。
-  2. 本地持久化从内存换成 OPFS（按库存一份工作副本和对象缓存），刷新不用重新下载。
-  3. 登录走 app.quiet.md 的 cookie；`api` 对同源请求接受 cookie 会话。
-  4. 字体：中文用 canvas 回退，长文档的排版性能要单独测，必要时按需加载思源黑体的子集。
-  5. 文件监听不需要；推送用浏览器原生的 WebSocket。
-- 网页客户端只编辑云端的库，不碰本机文件。
+### 12.1 结构
+
+```text
+页面（主线程）                                   Worker（web/sync-worker.js）
+  编辑器：wasm 版 quiet_md，原样                     quiet_web_sync（crates/web-sync）：
+  src/cloud/web.rs：代替桌面的 runtime                 local::sync_in + 引擎，阻塞写法不变
+    vfs 日志 → 改动（带代号）──── postMessage ────▶    合并/冲突记录 → 写 OPFS → 同步
+    收文件、写 folders.json  ◀─── postMessage ────     改过的文件（带代号）
+                                                     同步 XHR → 同源 /v1（带 cookie）
+                                                     WebSocket /v1/libraries/:id/live
+```
+
+- **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 同步、侧栏图标、冲突提示条、版本历史都是桌面的代码。没有文件夹时显示提示。
+- **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`；`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
+- **Worker**：`crates/web-sync` 单独一个 crate（cdylib），绑定 `QuietSync`。`core.rs` 的 `Worker` 是不依赖浏览器的逻辑，有原生测试（假服务端 + 桌面同库互改）。
+
+### 12.2 和原计划的出入
+
+- **HTTP 是 Worker 里的同步 XMLHttpRequest，不是 `fetch`。** `fetch` 只能异步；要在 Worker 里阻塞等它，得用 SharedArrayBuffer + Atomics.wait，而这要求整站跨源隔离（COOP/COEP），会挡掉 Google 头像等外部资源。同步 XHR 在 Worker 里不受「主线程弃用」的限制，所有浏览器都支持，引擎的同步写法一行不用改。超时 120 秒；状态 0 当离线。
+- **页面和 Worker 各有一份内存 vfs**，靠 vfs 日志（`vfs::journal` / `take_journal` / `unjournaled`）互相镜像。页面的编辑 1.5 秒后同步（最多 30 秒），和桌面的节奏一样。
+
+### 12.3 页面和 Worker 之间的一致性
+
+两边同时改同一个文件会交错（页面在保存，Worker 刚下载了别的设备的版本），用「代号」解决：
+
+- Worker 每改一个文件就给它一个新代号，连同内容发给页面；页面记下每个文件收到的代号，收到后回 `ack`。
+- 页面的改动带上它当时的代号。代号是最新的，Worker 直接收下；落后了（中间 Worker 换过内容），Worker 用当时发出去的那份做底，三方合并（`merge_file`，和同步合并同一套），合并结果再发回页面；同一段两边都改了，页面的版本留下，另一边的写成冲突记录，冲突提示条照常出现。
+- 删除也一样：页面删了一个 Worker 刚换过的文件，保留新内容。
+
+### 12.4 持久化（OPFS）
+
+- Worker 把日志里的每个改动写进 OPFS 的 `quiet/`，同样的路径（`createSyncAccessHandle`，Safari 也支持）；启动时整份读回内存，再同步。刷新不重新下载，离线也能打开上次的副本，联网后补传。
+- 同步状态、设备 id（每个浏览器一个设备）、打开了哪些库（`web/opened.json`）也在里面。请求 `navigator.storage.persist()`。
+- 没有 OPFS（个别浏览器的无痕窗口）时只在内存里，刷新要重新下载。
+- 退出登录：清掉 OPFS 里的全部副本，云端不受影响。
+
+### 12.5 登录
+
+- app.quiet.md 的 Worker 把 `/v1/*` 原样转给 api（service binding `API_WORKER`），请求保留 app.quiet.md 的地址和 HttpOnly 的 `__Host-quiet_session` cookie。
+- api 只在请求地址的 origin 等于 `PUBLIC_WEB`（staging.app.quiet.md / app.quiet.md）时认这个 cookie：写操作和 WebSocket 的 `Origin` 必须是它（或 `Sec-Fetch-Site: same-origin`），带了别的 `Origin` 一律拒绝；会话必须是网页登录的（`kind = web`），桌面的 token 放进 cookie 不认。设备取 `Quiet-Device` 头或 `device` 参数；协议版本可以放在 `protocol` 参数（WebSocket 设不了头）。
+- `/app/` 只给已登录的浏览器（否则回首页，登录后回来），静态文件来自 Workers Static Assets（`cloud/web/public/app/`，由 `web/build-cloud.sh` 生成，不进仓库），CSP 是 `APP_SECURITY`：`script-src 'self' 'wasm-unsafe-eval'`、`connect-src 'self'`，没有内联脚本。
+- 账号页每个库有「打开」（`/app/?library=<id>`，只开这个），顶部有「打开 Quiet」（第一次打开全部库，之后打开上次开着的）。
+- 会话过期时页面回到登录页。
+
+### 12.6 推送和同步时机
+
+不监听文件。每个打开的库一条 WebSocket（`/v1/libraries/:id/live?protocol=1&device=…`，45 秒 ping）：别的设备移动了 head 就同步；断开时每 60 秒轮询，退避重连（最长 5 分钟）。另外：页面回到前台时、每小时、失败后按引擎给的 `retry_in`。
+
+### 12.7 字体和性能
+
+中文用浏览器的 canvas 字体回退（`CanvasFontFallback::EmojiAndCjk`），不额外下载字体。长文档实测见下，暂不需要按需加载思源黑体子集。
+
+2026-12-02 在 staging 上实测（M5 Pro，内置浏览器）：2000 段、25.5 万字的中文文档，打开时最长一次主线程任务 133 ms，跳到文末 99 ms，在文末连续输入时最长 53 ms（保存那一下），滚动 10 格 102 ms。
+
+同一个库、桌面实例和浏览器同时开着：
+
+| 方向 | 用时 |
+|---|---|
+| 桌面推送完成 → 浏览器收到 | 0.5 s（WebSocket） |
+| 桌面应用里改文件 → 浏览器收到 | 4.0 s（含桌面的 1.5 s 静默期） |
+| 浏览器里打字 → 桌面应用的文件写盘 | 3.5 s（含网页的 1.5 s 静默期） |
+| 刷新页面 → 文件到齐 | 2.0 s（从 OPFS，wasm 走 304） |
+| 首次打开（无缓存）→ 窗口出现 | 约 15 s（11 MB wasm 下载约 5–7 s，再下载库） |
+
+两边同时改同一段，浏览器里出现冲突提示条；选「用另一台的」后两边一致。
+
+### 12.8 限制和后续
+
+- 两个线程各在内存里放一份全部文件，很大的库（几百 MB）受浏览器内存限制。后续：大文件和图片只放 OPFS，按需读（`vfs::add_lazy`）。
+- 编辑器 wasm 24.3 MiB（gzip 后 11 MB），离 Workers 单个静态文件 25 MiB 的上限很近：`build-cloud.sh` 把 wasm 压成 `.wasm.gz` 存放，`/app/` 原样带 `Content-Encoding: gzip` 发出（`encodeBody: "manual"`），带 ETag，刷新时 304。
+- 后台标签页的定时器会被浏览器压到约每分钟一次：页面里的改动在标签页切走或关闭时（`visibilitychange` / `pagehide`）立即保存并交给 Worker（Worker 的定时器不受影响）；后台时收到的改动等回到前台再显示。关标签页的那一刻，正在写 OPFS 或等静默期的改动可能来不及传上去，下次打开时从 OPFS 补传（已写进去的不会丢）。
+- 网页版没有的桌面功能照旧（全局快捷键、打印、在访达中显示等）；数据表不可用（网页版没有 SQLite）。
 
 ---
 
@@ -513,6 +577,9 @@ src/cloud/                 桌面端
   runtime.rs               调度、文件监听、WebSocket、状态模型
   ui/                      设置 › 同步、侧栏图标、冲突提示条、版本历史、进度、提示
 crates/cli/src/sync.rs     CLI 命令
+crates/web-sync/            网页客户端的同步 Worker（quiet_web_sync，wasm）
+src/cloud/web.rs           网页客户端的页面一侧（代替 runtime）
+web/cloud.html, boot.js, sync-worker.js, build-cloud.sh   网页客户端的页面、Worker 脚本和构建
 tools/cloud-harness/       两设备模拟、混沌测试、大文件库生成、压测
 ```
 
@@ -533,7 +600,7 @@ tools/cloud-harness/       两设备模拟、混沌测试、大文件库生成�
 | **L5 桌面界面** | `src/cloud/ui/`；组件库面板；翻译 | 界面 | L4 的状态模型（先对着假状态开发） |
 | **L6 基础设施和安全** | wrangler 环境、CI 部署、日志、指标、告警、备份、状态检查、安全评审报告 | 三套环境、看板、告警 | L1 |
 | **L7 测试和质检** | `tools/cloud-harness/`：Rust 里的内存假服务端、两设备模拟、冲突全表测试、断网和中途杀进程、10 万文件库、压测；桌面 harness 脚本 | 假服务端（L3、L4 开发用）；回归测试 | 对象格式、API |
-| **L8 网页客户端** | wasm 版接入：fetch 版 `Http`、Web Worker、OPFS、cookie 会话 | app.quiet.md 上的编辑器 | L3、L2；公测后开始 |
+| **L8 网页客户端** | `crates/web-sync`、`src/cloud/web.rs`、`web/`：Worker 里的同步 XHR 版 `Http`、OPFS、cookie 会话（第 12 节） | app.quiet.md 上的编辑器 | L3、L2；公测后开始 |
 
 L1–L7 在批准后同时开工，L8 在公测前后开始。
 
