@@ -360,6 +360,10 @@ impl Snapshot {
 /// The object replacement character standing for an equation.
 pub const EQUATION: &str = "\u{fffc}";
 
+/// A plain paragraph's first-line indent: two full-width spaces kept as body
+/// text, so Markdown, reading mode and export all show the same thing.
+pub const PARA_INDENT: &str = "\u{3000}\u{3000}";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     Typing,
@@ -1882,6 +1886,112 @@ impl Core {
             self.insert_all_after(id, following);
         }
         true
+    }
+
+    /// Whether Tab/Shift+Tab use the two-full-width-space first-line indent:
+    /// a plain paragraph outside table cells, quotes, callouts and list items.
+    pub fn para_indent_scope(&self, id: BlockId) -> bool {
+        if id == TITLE || !matches!(self.kind_of(id), Some(BlockKind::Text)) || self.is_in_table(id) {
+            return false;
+        }
+        let Some(p) = self.path(id) else { return false };
+        (1..p.len()).all(|n| {
+            block_at(&self.doc.blocks, &p[..n]).is_some_and(|b| {
+                !matches!(b.kind, BlockKind::Quote | BlockKind::Callout { .. }) && !b.kind.is_list()
+            })
+        })
+    }
+
+    /// Tab at the start of a plain paragraph: add the first-line indent once.
+    /// True means the key was consumed, including an already indented line.
+    pub fn indent_paragraph_start(&mut self) -> bool {
+        let h = self.sel.head;
+        if !self.sel.is_collapsed() || !self.para_indent_scope(h.block) {
+            return false;
+        }
+        let Some(text) = self.text_of(h.block) else { return false };
+        let indented = text.text.starts_with(PARA_INDENT);
+        if h.offset != 0 && !(indented && h.offset == PARA_INDENT.len()) {
+            return false;
+        }
+        if indented {
+            return true;
+        }
+        let marks = text.marks_at(0);
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        if let Some(text) = self.text_mut(h.block) {
+            text.insert_plain(0, PARA_INDENT, marks);
+        }
+        self.sel = Selection::caret(Pos::new(h.block, PARA_INDENT.len()));
+        true
+    }
+
+    /// Shift+Tab at the start of an indented plain paragraph: remove the
+    /// indent. False leaves the usual structural outdent to the caller.
+    pub fn outdent_paragraph_start(&mut self) -> bool {
+        let h = self.sel.head;
+        if !self.sel.is_collapsed() || !self.para_indent_scope(h.block) {
+            return false;
+        }
+        let Some(text) = self.text_of(h.block) else { return false };
+        if !text.text.starts_with(PARA_INDENT) || (h.offset != 0 && h.offset != PARA_INDENT.len()) {
+            return false;
+        }
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        if let Some(text) = self.text_mut(h.block) {
+            text.replace(0..PARA_INDENT.len(), &RichText::default());
+        }
+        self.sel = Selection::caret(Pos::new(h.block, 0));
+        true
+    }
+
+    /// How many plain paragraphs the 全文首行缩进 action applies to.
+    pub fn para_indent_count(&self) -> usize {
+        let mut n = 0;
+        self.doc.for_each_block(|b| {
+            if matches!(b.kind, BlockKind::Text) && !b.text.text.is_empty() && self.para_indent_scope(b.id) {
+                n += 1;
+            }
+        });
+        n
+    }
+
+    /// 全文首行缩进: every plain paragraph outside table cells, quotes,
+    /// callouts and lists gets the first-line indent once, as one undo step;
+    /// returns how many changed. An empty paragraph has no first line to
+    /// indent and keeps its place.
+    pub fn indent_all_paragraphs(&mut self) -> usize {
+        let mut ids = vec![];
+        self.doc.for_each_block(|b| {
+            if matches!(b.kind, BlockKind::Text) && !b.text.text.is_empty() && self.para_indent_scope(b.id) {
+                ids.push(b.id);
+            }
+        });
+        let todo: Vec<BlockId> = ids
+            .into_iter()
+            .filter(|id| self.text_of(*id).is_some_and(|t| !t.text.starts_with(PARA_INDENT)))
+            .collect();
+        if todo.is_empty() {
+            return 0;
+        }
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        for id in &todo {
+            let Some(marks) = self.text_of(*id).map(|t| t.marks_at(0)) else { continue };
+            if let Some(text) = self.text_mut(*id) {
+                text.insert_plain(0, PARA_INDENT, marks);
+            }
+        }
+        // The indent moves the characters after it right; keep the selection on
+        // its own characters (the fuzz test caught it going off the text).
+        for p in [&mut self.sel.anchor, &mut self.sel.head] {
+            if todo.contains(&p.block) && p.offset > 0 {
+                p.offset += PARA_INDENT.len();
+            }
+        }
+        todo.len()
     }
 
     /// Numbering is scoped to siblings, including lists inside cells and containers.
@@ -3832,6 +3942,137 @@ mod tests {
 
     fn id(c: &Core, n: usize) -> BlockId {
         c.units()[n].id
+    }
+
+    #[test]
+    fn paragraph_tab_indents_once_and_shift_tab_removes_it() {
+        let mut c = doc("<title>T</title><p>正文</p>");
+        let p = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(p, 0));
+        assert!(c.indent_paragraph_start());
+        assert_eq!(c.text_of(p).unwrap().text, format!("{PARA_INDENT}正文"));
+        assert_eq!(c.sel.head, Pos::new(p, PARA_INDENT.len()));
+        // A second Tab keeps the single indent without another undo step.
+        assert!(c.indent_paragraph_start());
+        assert_eq!(c.text_of(p).unwrap().text, format!("{PARA_INDENT}正文"));
+        assert!(c.outdent_paragraph_start());
+        assert_eq!(c.text_of(p).unwrap().text, "正文");
+        assert_eq!(c.sel.head, Pos::new(p, 0));
+        assert!(c.undo());
+        assert_eq!(c.text_of(p).unwrap().text, format!("{PARA_INDENT}正文"));
+        assert_eq!(c.sel.head, Pos::new(p, PARA_INDENT.len()));
+        assert!(c.undo());
+        assert_eq!(c.text_of(p).unwrap().text, "正文");
+        assert!(c.redo());
+        assert_eq!(c.text_of(p).unwrap().text, format!("{PARA_INDENT}正文"));
+        // Shift+Tab right after Tab (caret at the text start) also removes it.
+        c.sel = Selection::caret(Pos::new(p, PARA_INDENT.len()));
+        assert!(c.outdent_paragraph_start());
+        assert_eq!(c.text_of(p).unwrap().text, "正文");
+        // Line-start Backspace deletes the indent one character at a time.
+        c.sel = Selection::caret(Pos::new(p, 0));
+        assert!(c.indent_paragraph_start());
+        c.backspace();
+        assert_eq!(c.text_of(p).unwrap().text, "\u{3000}正文");
+        c.backspace();
+        assert_eq!(c.text_of(p).unwrap().text, "正文");
+        // Tab away from the paragraph start keeps its structural meaning.
+        c.sel = Selection::caret(Pos::new(p, 0));
+        assert!(c.indent_paragraph_start());
+        c.sel = Selection::caret(Pos::new(p, 3));
+        assert!(!c.indent_paragraph_start());
+        c.sel = Selection { anchor: Pos::new(p, 0), head: Pos::new(p, 3) };
+        assert!(!c.indent_paragraph_start());
+        assert!(!c.outdent_paragraph_start());
+    }
+
+    #[test]
+    fn paragraph_indent_skips_non_body_and_container_paragraphs() {
+        let mut c = doc(
+            "<title>T</title><h1>h</h1><ul><li>l<p>list child</p></li></ul>\
+             <blockquote><p>q</p></blockquote>\
+             <callout><p>c</p></callout><pre lang=\"plaintext\"><code>x</code></pre>\
+             <table><tr><td><p>cell</p></td></tr></table><p>正文</p>",
+        );
+        let list_child = c.block_order(false).into_iter().find(|id| c.text_of(*id).is_some_and(|t| t.text == "list child")).unwrap();
+        assert!(matches!(c.kind_of(list_child), Some(BlockKind::Text)));
+        assert!(!c.para_indent_scope(list_child));
+        let body = c.block_order(false).into_iter().last().unwrap();
+        for id in c.block_order(false) {
+            c.sel = Selection::caret(Pos::new(id, 0));
+            assert_eq!(c.para_indent_scope(id), id == body);
+            if id != body {
+                assert!(!c.indent_paragraph_start());
+                assert!(!c.outdent_paragraph_start());
+            }
+        }
+        // Only the plain paragraph at the end takes the indent.
+        c.sel = Selection::caret(Pos::new(body, 0));
+        assert!(c.indent_paragraph_start());
+        assert!(c.outdent_paragraph_start());
+        assert_eq!(c.text_of(body).unwrap().text, "正文");
+        assert!(c.indent_paragraph_start());
+        assert_eq!(xml(&c).matches(PARA_INDENT).count(), 1, "{}", xml(&c));
+        assert!(xml(&c).ends_with(&format!("<p>{PARA_INDENT}正文</p>\n")), "{}", xml(&c));
+        // Typing right after Tab keeps the paragraph's styling.
+        let mut c = doc("<title>T</title><p><b>粗</b>正文</p>");
+        let p = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(p, 0));
+        assert!(c.indent_paragraph_start());
+        c.insert_text("新");
+        let t = c.text_of(p).unwrap();
+        assert_eq!(t.text, format!("{PARA_INDENT}新粗正文"));
+        let bold_at = |off: usize| t.spans().find(|(r, _)| r.contains(&off)).is_some_and(|(_, m)| m.bold);
+        assert!(bold_at(PARA_INDENT.len()));
+        assert!(bold_at(PARA_INDENT.len() + "新".len()));
+    }
+
+    #[test]
+    fn paragraph_indent_survives_markdown_round_trip() {
+        let mut c = doc("<title>T</title><p></p>");
+        let p = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(p, 0));
+        assert!(c.indent_paragraph_start());
+        c.insert_text("第一行");
+        let saved = crate::markdown::write_file(&c.doc, "", None);
+        assert!(saved.contains(&format!("{PARA_INDENT}第一行")), "{saved}");
+        let again = crate::markdown::parse_file(&saved, "T", None);
+        assert_eq!(again.blocks[0].text.text, format!("{PARA_INDENT}第一行"));
+    }
+
+    #[test]
+    fn indent_all_paragraphs_is_one_undo_step() {
+        let mut c = doc(
+            "<title>T</title>\
+             <p>一</p>\
+             <p>\u{3000}\u{3000}二</p>\
+             <h1>标题</h1>\
+             <ul><li>列表项<p>列表里的段落</p></li></ul>\
+             <blockquote><p>引用</p></blockquote>\
+             <callout><p>高亮块</p></callout>\
+             <table><tr><td><p>格</p></td></tr></table>\
+             <pre lang=\"plaintext\"><code>f()</code></pre>",
+        );
+        let before = xml(&c);
+        assert_eq!(c.para_indent_count(), 2, "只有两句普通正文在范围内");
+        // A selection inside an indented paragraph moves with its characters.
+        c.sel = Selection { anchor: Pos::new(id(&c, 1), 0), head: Pos::new(id(&c, 1), 3) };
+        assert_eq!(c.indent_all_paragraphs(), 1, "已缩进的那句不重复补");
+        assert_eq!(c.sel, Selection { anchor: Pos::new(id(&c, 1), 0), head: Pos::new(id(&c, 1), 3 + PARA_INDENT.len()) });
+        assert_eq!(c.indent_all_paragraphs(), 0);
+        let mut texts = vec![];
+        c.doc.for_each_block(|b| {
+            if !b.text.text.is_empty() {
+                texts.push(b.text.text.clone());
+            }
+        });
+        let has = |s: &str| texts.iter().any(|t| t.as_str() == s);
+        assert!(has("\u{3000}\u{3000}一"), "{texts:?}");
+        assert!(has("\u{3000}\u{3000}二"), "{texts:?}");
+        assert!(has("列表项") && has("列表里的段落") && has("引用") && has("高亮块") && has("格"), "{texts:?}");
+        assert!(c.undo());
+        assert_eq!(xml(&c), before, "一次撤销退回全文缩进");
+        assert!(!c.undo());
     }
 
     /// 右键: a click inside the selection keeps it, one outside replaces it.
