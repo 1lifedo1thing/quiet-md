@@ -10,6 +10,7 @@
 //! computer, the cloud.
 
 pub mod conflict;
+pub mod mobile;
 pub mod page;
 pub mod sidebar;
 

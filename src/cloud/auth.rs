@@ -30,6 +30,10 @@ pub fn sign_in(home: Home, http: Arc<dyn Http + Send + Sync>, cancelled: Arc<Ato
     }
     let pending = signin::begin().map_err(|e| e.to_string())?;
     let url = pending.url.clone();
+    // iOS: the sign-in sheet closes on its own scheme (`ios_auth`); a browser goes to the website's "you can go back".
+    #[cfg(target_os = "ios")]
+    let signed_in = crate::ios_auth::DONE_URL.to_string();
+    #[cfg(not(target_os = "ios"))]
     let signed_in = format!("{}/signed-in", local::web_base(&home.base));
     background("cloud-sign-in", move || {
         let t = pending.wait(&*http, &signed_in, &|| cancelled.load(Ordering::SeqCst));

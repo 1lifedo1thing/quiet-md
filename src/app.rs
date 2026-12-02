@@ -941,7 +941,8 @@ impl Workspace {
     /// when that is set; the site's live demo always starts there, so
     /// visitors see the whole notebook first.
     fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::settings::prefs().start_folder || cfg!(target_family = "wasm") { self.view = View::Default; return }
+        // iOS starts on the account's folders (`cloud::ui::mobile`).
+        if crate::settings::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
         // Nothing read yet (a first launch, the guides all at `opened == 0`): the default folder's
         // first document in the sidebar's order — the 欢迎使用 guide — opened and picked out in
         // the tree; else the document read last.
@@ -2368,8 +2369,13 @@ pub(crate) const HEADER_ACTIONS_GAP: f32 = 2.;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::devtools::frame_begin();
-        // No page picked: the default folder's page; with no folder open, the empty state.
-        if self.view == View::Default && let Some(row) = self.default_folder() {
+        // iOS, signed out: the sign-in page is the whole window (`cloud::ui::mobile`).
+        if let Some(gate) = self.sign_in_gate(cx) && (gate || !crate::cloud::Cloud::ready(cx)) {
+            return div().size_full().bg(crate::design::color::background()).child(self.render_sign_in(gate, window, cx)).into_any_element();
+        }
+        // No page picked: the default folder's page; with no folder open, the empty state. iOS
+        // opens on the account's folders instead.
+        if self.view == View::Default && !crate::cloud::sync_first() && let Some(row) = self.default_folder() {
             self.folder_current = Some(row.clone());
             self.view = View::Folder;
             self.expanded.insert(row);
@@ -2502,6 +2508,7 @@ impl Render for Workspace {
                         .children(self.render_shortcuts(cx)),
                 )
                 .into_any_element(),
+            View::Default if crate::cloud::sync_first() => self.render_cloud_home(window, cx),
             View::Default => self.render_empty(cx),
             View::Folder if self.phone_pages(window) => self.render_phone_list(window, cx),
             View::Folder => self.render_folder(window, cx),
@@ -2785,6 +2792,7 @@ impl Render for Workspace {
             .children(forced_update)
             .children(toast)
             .children(crate::devtools::frame_probe())
+            .into_any_element()
     }
 }
 

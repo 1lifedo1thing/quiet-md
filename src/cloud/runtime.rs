@@ -119,7 +119,7 @@ impl Runtime {
         let (tx, rx) = channel();
         let home = Home::new();
         let rt = Runtime {
-            http: local::http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
+            http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], deleted: vec![], export: None, signing_in: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
         };
         std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
@@ -130,7 +130,7 @@ impl Runtime {
     }
 
     /// With the system proxy (found off the main thread; `scutil` can take a moment).
-    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = local::http_for(&self.home.base, proxy.as_deref()); live::set_system_proxy(proxy); }
+    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = http_for(&self.home.base, proxy.as_deref()); live::set_system_proxy(proxy); }
 
     pub fn ctx(&self) -> Option<Ctx> {
         let c = self.home.load();
@@ -368,6 +368,14 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
 // ------------------------------------------------------------ actions off the main thread
 
 /// An account action off the main thread with a signed-in [`local::Api`]; its result as an event.
+/// The HTTP sync talks through: the shared one kept open between requests, NSURLSession on iOS.
+fn http_for(base: &str, proxy: Option<&str>) -> Arc<dyn Http + Send + Sync> {
+    #[cfg(target_os = "ios")]
+    { let _ = (base, proxy); Arc::new(crate::url_session::NsHttp::new()) }
+    #[cfg(not(target_os = "ios"))]
+    local::http_for(base, proxy)
+}
+
 pub fn account_action(home: Home, http: Arc<dyn Http + Send + Sync>, token: String, tx: Sender<Event>, name: &'static str, f: impl FnOnce(&local::Api) -> Result<Option<Event>, Error> + Send + 'static) {
     background(name, move || {
         let mut api = home.api(http, local::platform());

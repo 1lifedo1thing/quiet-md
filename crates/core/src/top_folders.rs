@@ -145,8 +145,9 @@ impl TopFolders {
             let path = PathBuf::from(home);
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
-        // The web client: the cloud libraries open in this browser, listed by the page.
-        if web_listed() { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
+        // The web client: the cloud libraries open in this browser, listed by the page. iOS
+        // likewise: a phone holds only cloud folders it has opened, so nothing is made for it.
+        if web_listed() || cfg!(target_os = "ios") { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
         if cfg!(target_family = "wasm") {
             let path = Store::default_dir();
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);

@@ -1642,11 +1642,13 @@ name = "fdl_core"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "apple-native-keyring-store",
  "base64 0.22.1",
  "dirs 7.0.0",
  "html5ever",
  "js-sys",
  "keyring",
+ "keyring-core",
  "markup5ever_rcdom",
  "miniz_oxide 0.9.1",
  "quick-xml 0.37.5",

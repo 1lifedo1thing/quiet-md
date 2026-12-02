@@ -35,6 +35,9 @@ pub fn init(cx: &mut App) {
             let events: Vec<Event> = rx.try_iter().collect();
             ticks = ticks.wrapping_add(1);
             cx.update(|cx| {
+                // iOS: the sign-in sheet closed before Google answered; the port stops waiting.
+                #[cfg(target_os = "ios")]
+                if crate::ios_auth::take_closed() && the(cx).is_some_and(|rt| rt.signing_in.is_some()) { cancel_sign_in(cx) }
                 let changed = !events.is_empty();
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
@@ -171,6 +174,9 @@ pub fn sign_in(cx: &mut App) {
         Ok(url) => {
             rt.signing_in = Some(cancel);
             rt.sign_in_error = None;
+            #[cfg(target_os = "ios")]
+            if let Some(url) = url && !crate::ios_auth::present(&url) { cx.open_url(&url) }
+            #[cfg(not(target_os = "ios"))]
             if let Some(url) = url { cx.open_url(&url) }
         }
         Err(m) => rt.sign_in_error = Some(m),
@@ -179,6 +185,8 @@ pub fn sign_in(cx: &mut App) {
 }
 
 pub fn cancel_sign_in(cx: &mut App) {
+    #[cfg(target_os = "ios")]
+    crate::ios_auth::close();
     if let Some(rt) = the(cx) && let Some(c) = rt.signing_in.take() { c.store(true, Ordering::SeqCst) }
     changed(cx)
 }
@@ -376,6 +384,9 @@ fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCl
     let s = fdl_core::remote::cloud::Session { base: ctx.home.base.clone(), token: ctx.token.clone(), device_id: ctx.device.id.clone(), device_name: ctx.device.name.clone(), app: local::app_header(local::platform()) };
     fdl_core::remote::cloud::QuietCloud::new(ctx.http.clone(), s, lib).with_cache(ctx.home.objects(&ctx.user))
 }
+
+/// The keychain has been read (`Event::Boot`): signed in or not is known.
+pub fn ready(cx: &App) -> bool { cx.try_global::<Rt>().is_none_or(|r| r.0.device.is_some()) }
 
 pub fn sign_in_error(cx: &App) -> Option<String> { cx.try_global::<Rt>().and_then(|r| r.0.sign_in_error.clone()) }
 

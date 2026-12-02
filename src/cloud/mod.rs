@@ -63,6 +63,10 @@ pub fn init(cx: &mut App) {
     if fake.is_none() && !off { backend::init(cx) }
 }
 
+/// Nothing works without sync here (iOS, as the web client): the app opens on signing in, then on
+/// the account's folders (`ui::mobile`), and holds only folders from the cloud.
+pub fn sync_first() -> bool { cfg!(target_os = "ios") }
+
 /// The page is app.quiet.md's web client (always false on the desktop).
 pub fn web_client() -> bool {
     #[cfg(target_family = "wasm")]
@@ -94,6 +98,15 @@ impl Cloud {
     pub fn sign_in(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| *s = fake_status("synced")); return }
         real!(cx, backend::sign_in(cx));
+    }
+    /// The runtime knows whether someone is signed in (it has read the keychain); made-up states always do.
+    pub fn ready(cx: &App) -> bool {
+        let c = cx.global::<Cloud>();
+        if c.fake || c.off { return true }
+        #[cfg(not(target_family = "wasm"))]
+        return desktop::ready(cx);
+        #[cfg(target_family = "wasm")]
+        true
     }
     /// Why the last sign-in didn't work (sign-in not set up in this build, cancelled in the browser, offline …).
     pub fn sign_in_error(cx: &App) -> Option<String> { if cx.global::<Cloud>().off { None } else { backend::sign_in_error(cx) } }

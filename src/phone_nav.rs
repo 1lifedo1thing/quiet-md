@@ -5,7 +5,9 @@
 //! the finger and the gesture cancellable halfway (the platform decides,
 //! `BackGestureEvent`). The pages under it are the ones visited; a page
 //! reached some other way (launch, the drawer, search) goes back to the
-//! level above it: its folder, up to its top-level folder.
+//! level above it: its folder, up to its top-level folder. Where nothing works
+//! without sync (iOS, `cloud::sync_first`), the account's folders
+//! (`Place::Home`) are the root and a top-level folder's page is pushed on it.
 
 use crate::app::{View, Workspace};
 use crate::settings::{display_title, tr};
@@ -14,7 +16,7 @@ use gpui::*;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Place { Folder(String), Doc(String) }
+pub enum Place { Folder(String), Doc(String), Home }
 
 /// The pages visited under the one shown, and a back swipe under way.
 #[derive(Default)]
@@ -41,23 +43,28 @@ impl Workspace {
         match self.view {
             View::Folder => self.folder_current.clone().map(Place::Folder),
             View::Doc => self.current.clone().map(Place::Doc),
+            View::Default if crate::cloud::sync_first() => Some(Place::Home),
             _ => None,
         }
     }
 
     fn alive(&self, p: &Place) -> bool {
-        match p { Place::Folder(id) | Place::Doc(id) => self.entries.iter().any(|e| &e.id == id) }
+        match p { Place::Folder(id) | Place::Doc(id) => self.entries.iter().any(|e| &e.id == id), Place::Home => true }
     }
 
     /// The level above `p`: its folder (a top-level folder's page has none above it).
     fn up_of(&self, p: &Place) -> Option<Place> {
-        let row = match p { Place::Folder(id) => id.clone(), Place::Doc(id) => self.row_of(id) };
+        if crate::cloud::sync_first() && matches!(p, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some()) { return Some(Place::Home) }
+        let row = match p { Place::Folder(id) => id.clone(), Place::Doc(id) => self.row_of(id), Place::Home => return None };
         let parent = self.entries.iter().find(|e| e.id == row).and_then(|e| e.meta.parent.clone());
         parent.filter(|id| self.entries.iter().any(|e| &e.id == id && e.meta.folder.is_some())).map(Place::Folder)
     }
 
     /// A top-level folder's page: the root, with the drawer's button where 「‹」 would be.
-    pub(crate) fn at_root(&self, p: &Place) -> bool { matches!(p, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some()) }
+    pub(crate) fn at_root(&self, p: &Place) -> bool {
+        if crate::cloud::sync_first() { return *p == Place::Home }
+        matches!(p, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some())
+    }
 
     /// Where 「‹」 and the edge swipe go: the page visited before, else the level above.
     pub(crate) fn back_target(&self) -> Option<Place> {
@@ -73,6 +80,7 @@ impl Workspace {
     fn nav_name(&self, p: &Place) -> String {
         match p {
             Place::Folder(id) | Place::Doc(id) => self.entries.iter().find(|e| &e.id == id).map(|e| display_title(&e.title)).unwrap_or_else(|| tr("文件夹", "Folder").to_string()),
+            Place::Home => tr("文件夹", "Folders").to_string(),
         }
     }
 
@@ -80,10 +88,11 @@ impl Workspace {
     /// the one before it (or, already under it, unwinds to it); a top-level folder's page is a root.
     pub(crate) fn track_place(&mut self) {
         let Some(now) = self.place() else { return };
+        let root = self.at_root(&now);
         let nav = &mut self.phone_nav;
         if nav.seen.as_ref() == Some(&now) { return }
         if std::mem::take(&mut nav.popping) {
-        } else if matches!(&now, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some()) {
+        } else if root {
             nav.stack.clear();
         } else if let Some(i) = nav.stack.iter().rposition(|p| *p == now) {
             nav.stack.truncate(i);
@@ -102,6 +111,7 @@ impl Workspace {
         match t {
             Place::Folder(id) => { self.open_folder(&id, window, cx); }
             Place::Doc(id) => self.open(&id, window, cx),
+            Place::Home => { self.folder_current = None; self.show_view(View::Default, cx); }
         }
         cx.notify();
     }
@@ -166,6 +176,7 @@ impl Workspace {
                 self.folder_current = shown;
                 el
             }
+            Place::Home => self.render_cloud_home(window, cx),
             // Another document can't be drawn without opening it: its title on a blank page.
             Place::Doc(_) => div().size_full().px(px(24.)).pt(px(64.)).text_size(px(28.)).font_weight(FontWeight::BOLD).text_color(Theme::text())
                 .child(crate::editor_ui::ui_text(self.nav_name(&target))).into_any_element(),
