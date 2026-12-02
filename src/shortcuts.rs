@@ -338,6 +338,8 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "GoForward" => (0, "前进", "Forward"),
         "FocusSearch" => (0, "搜索文档", "Search documents"),
         "ToggleShortcuts" => (0, "查看快捷键", "Show shortcuts"),
+        "FocusNextPart" => (0, "焦点移到下一个区域", "Focus next part"),
+        "FocusPrevPart" => (0, "焦点移到上一个区域", "Focus previous part"),
         "OpenFile" => (1, "打开 Markdown 文件", "Open Markdown file"),
         "OpenFolder" => (1, "添加文件夹", "Add folder"),
         "ImportDoc" => (1, "导入文档", "Import documents"),

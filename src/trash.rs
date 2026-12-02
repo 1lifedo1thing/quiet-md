@@ -480,10 +480,12 @@ impl Workspace {
             (true, false) => {
                 self.confirm_return = Some(window.focused(cx).map(|f| f.downgrade()));
                 window.focus(&self.confirm_focus, cx);
+                // then the button ↩ answers (`autofocus`: 取消 on a delete, else the action)
+                crate::design::focus::enter_later(&self.confirm_focus, window);
             }
             (false, true) => {
                 let back = self.confirm_return.take().flatten().and_then(|f| f.upgrade());
-                if !self.confirm_focus.is_focused(window) { return }
+                if !self.confirm_focus.contains_focused(window, cx) { return }
                 match back.or_else(|| self.editor.as_ref().map(|e| e.read(cx).focus.clone())) {
                     Some(f) => window.focus(&f, cx),
                     None => window.focus(&self.focus, cx),
@@ -621,14 +623,16 @@ impl Workspace {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
             _ => None,
         };
-        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"));
-        // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys.
-        // ↩ on one that deletes or empties is 取消 (Radix's AlertDialog focuses Cancel), so a stray
-        // ↩ never throws anything away; the others take ↩ as their action.
+        // The focus goes to the button ↩ answers (`autofocus`): 取消 on one that deletes or empties (Radix's
+        // AlertDialog focuses Cancel), so a stray ↩ never throws anything away; the action on the others.
+        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"))
+            .when(!danger, |b| b.autofocus());
+        // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys, Tab stays inside;
+        // ↩ on a button Tab moved to clicks that one.
         let dialog = Dialog::alert("confirm-dialog")
             .key_context("Confirm")
-            .track_focus(&self.confirm_focus)
-            .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
+            .map(|d| crate::design::focus::trap(d, &self.confirm_focus))
+            .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_)) { 520. } else { 400. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -655,7 +659,7 @@ impl Workspace {
                             .child(Checkbox::new(on))
                             .child(ui_text(crate::settings::text("不再提示")))
                     })))
-                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).on_click(cx.listener(|w, _, _, cx| {
+                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);

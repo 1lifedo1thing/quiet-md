@@ -63,6 +63,7 @@ mod native_header;
 mod mermaid;
 mod on_top;
 mod focus;
+mod regions;
 mod printing;
 mod search;
 mod siyuan;
@@ -242,6 +243,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);

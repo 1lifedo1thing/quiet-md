@@ -474,7 +474,7 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             core: Core::new(doc),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             cache: Default::default(),
             block_bounds: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
