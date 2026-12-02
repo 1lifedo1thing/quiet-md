@@ -107,10 +107,12 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     let recs = conflict::load(&b.home.data, "k", "周报.xml");
     assert_eq!(recs[0].1.theirs_device, "Mac");
     assert!(b.files()["周报.xml"].contains("two (PC)"));
-    // A takes B's version; no record there.
+    // A takes B's version and is told its paragraph lost: a reversed record, by PC.
     a.sync().unwrap();
     assert_eq!(a.files(), b.files());
-    assert_eq!(a.home.conflicts("k"), 0);
+    assert_eq!(a.home.conflicts("k"), 1);
+    let recs = conflict::load(&a.home.data, "k", "周报.xml");
+    assert!(recs[0].1.reverse && recs[0].1.theirs_device == "PC", "{:?}", recs[0].1);
 }
 
 #[test]

@@ -209,7 +209,17 @@ pub struct State {
     /// File ids by size and time, so unchanged files aren't read again.
     #[serde(default)]
     pub seen: BTreeMap<String, Seen>,
+    /// Files this device changed in its pushes (path → the version before, the
+    /// version it pushed), while the remote still has its version: to notice
+    /// another device overwriting the change in a conflict ([`KEPT_MINE`]).
+    #[serde(default)]
+    pub mine: BTreeMap<String, (Option<Sha>, Sha)>,
 }
+
+/// A commit-message trailer naming a file whose conflict the committing
+/// device settled by keeping its own blocks over the ones it pulled; the
+/// device whose blocks lost is told (a reversed record) when it pulls.
+pub const KEPT_MINE: &str = "Quiet-Kept-Mine: ";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen { pub size: u64, pub modified: u128, pub sha: Sha }
@@ -265,6 +275,9 @@ pub struct Found<'a> {
     pub theirs: &'a [u8],
     /// Where `merged` kept ours (empty: the whole file).
     pub places: &'a [crate::merge::Conflict],
+    /// Reversed: another device overwrote this device's blocks in a conflict
+    /// it settled; the file has theirs (`merged`), `theirs` is ours that lost.
+    pub reverse: bool,
 }
 
 /// How a file both sides changed comes together: [`DocMerger`] merges
@@ -458,12 +471,26 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // What goes up: path → new contents (None: removed).
     let mut push: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
     let mut taken_copies = HashSet::new();
+    // Files whose conflict this round settled by keeping ours (for the commit's trailers).
+    let mut kept: Vec<String> = vec![];
+    let overwritten = std::cell::OnceCell::new();
     for (p, act) in acts {
         match act {
             Act::Take(Some(sha)) => {
                 let bytes = fetch(&sha, &known)?;
                 folder.write(&p, &bytes)?;
                 keep_base(dir, o, &p, &sha, &bytes);
+                // Our change, overwritten by another device that kept its own in a conflict: say so.
+                if let (Some(record), Some((before, pushed))) = (o.record_conflict, state.mine.remove(&p))
+                    && base.get(&p) == Some(&pushed) && overwritten.get_or_init(|| kept_mine(remote, state.commit.as_deref(), head.as_deref())).contains(&p) {
+                    let ours = base_blob(dir, remote, &pushed)?;
+                    let before = match &before { Some(b) if o.merger.mergeable(&p) => Some(base_blob(dir, remote, b)?), _ => None };
+                    let (merged, places) = match o.merger.merge(&p, before.as_deref(), &bytes, &ours) {
+                        Merged::Conflict { merged, places, .. } => (merged, places),
+                        Merged::Clean(_) => (vec![], vec![]),
+                    };
+                    if !merged.is_empty() { record(&Found { path: &p, merged: &merged, theirs: &ours, places: &places, reverse: true })? }
+                }
                 out.downloaded.push(p);
             }
             Act::Take(None) => { folder.remove(&p)?; out.downloaded.push(p) }
@@ -483,7 +510,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                         if m != mine { folder.write(&p, &m)? }
                         // A record (cloud), or a copy next to the file (GitHub).
                         let copy = match o.record_conflict {
-                            Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places })?; String::new() }
+                            Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places, reverse: false })?; kept.push(p.clone()); String::new() }
                             None => {
                                 let copy = free_name(folder, &(o.conflict_copy)(&p), &taken_copies);
                                 folder.write(&copy, &t)?;
@@ -522,11 +549,22 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     if changes.is_empty() { return finish(dir, state) }
     state.save(dir)?;
     let paths: Vec<String> = changes.iter().map(|(p, _)| p.clone()).collect();
-    let commit = remote.commit(&state.branch, head.as_deref(), &changes, &(o.message)(&paths))?;
+    let mut message = (o.message)(&paths);
+    let kept: Vec<&String> = kept.iter().filter(|k| paths.contains(k)).collect();
+    if o.record_conflict.is_some() && !kept.is_empty() {
+        message += "\n";
+        for k in kept { message += &format!("\n{KEPT_MINE}{k}") }
+    }
+    let commit = remote.commit(&state.branch, head.as_deref(), &changes, &message)?;
     for (p, bytes) in changes {
         match bytes {
-            Some(b) => { let sha = blob_sha(&b); keep_base(dir, o, &p, &sha, &b); state.files.insert(p, sha); }
-            None => { state.files.remove(&p); }
+            Some(b) => {
+                let sha = blob_sha(&b);
+                keep_base(dir, o, &p, &sha, &b);
+                let before = state.files.insert(p.clone(), sha.clone());
+                if o.record_conflict.is_some() { state.mine.insert(p, (before, sha)); }
+            }
+            None => { state.files.remove(&p); state.mine.remove(&p); }
         }
     }
     state.commit = Some(commit.clone());
@@ -535,10 +573,19 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     finish(dir, state)
 }
 
+/// The files the commits after `from` up to `to` name in [`KEPT_MINE`] trailers.
+fn kept_mine(remote: &dyn SyncRemote, from: Option<&str>, to: Option<&str>) -> HashSet<String> {
+    let (Some(from), Some(to)) = (from, to) else { return HashSet::new() };
+    remote.messages(from, to).unwrap_or_default().iter()
+        .flat_map(|m| m.lines().filter_map(|l| l.strip_prefix(KEPT_MINE)).map(str::to_string).collect::<Vec<_>>())
+        .collect()
+}
+
 /// The state saved, and bases no longer needed dropped.
 fn finish(dir: &Path, state: &State) -> Result<()> {
     state.save(dir)?;
-    let wanted: HashSet<&str> = state.files.values().map(String::as_str).collect();
+    let mut wanted: HashSet<&str> = state.files.values().map(String::as_str).collect();
+    for (before, pushed) in state.mine.values() { wanted.extend(before.as_deref()); wanted.insert(pushed); }
     if let Ok(rd) = vfs::read_dir(dir.join(BASES)) {
         for e in rd.flatten() {
             if !e.file_name().to_str().is_some_and(|n| wanted.contains(n)) { let _ = vfs::remove_file(e.path()); }

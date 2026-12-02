@@ -27,6 +27,12 @@ pub struct Conflict {
     pub regions: Vec<Region>,
     /// Milliseconds since 1970.
     pub time: u64,
+    /// Reversed (`engine::Found::reverse`): the file took the other device's
+    /// blocks, which it kept over ours in a conflict; `theirs` holds ours that
+    /// lost. Picks keep their meaning on the file: Mine leaves it, Theirs puts
+    /// ours back, Both keeps both.
+    #[serde(default)]
+    pub reverse: bool,
 }
 
 /// One place where ours was kept: `len` blocks from `start` among the
@@ -65,7 +71,7 @@ pub fn from_found(path: &str, merged: &[u8], theirs: &[u8], places: &[Place], de
         }
         _ => Some(Region { parent: vec![], start: 0, len: 0, ours: String::new(), theirs: String::new(), head: true }),
     }).collect();
-    Conflict { path: path.into(), theirs: theirs.to_vec(), theirs_device: device.into(), regions, time }
+    Conflict { path: path.into(), theirs: theirs.to_vec(), theirs_device: device.into(), regions, time, reverse: false }
 }
 
 fn siblings<'a>(doc: &'a Document, parent: &[usize]) -> Option<&'a Vec<Block>> {

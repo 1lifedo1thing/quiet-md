@@ -344,7 +344,7 @@ pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: 
     // Conflicts become records here, not copies in the folder.
     let record = |f: &engine::Found| {
         let device: &String = theirs_device.get_or_init(|| api.log(&link.library, 1).ok().and_then(|l| l.commits.into_iter().next()).map(|c| c.device_name).unwrap_or_default());
-        conflict::save(&run.home.data, &link.key, &conflict::from_found(f.path, f.merged, f.theirs, f.places, device, now())).map(|_| ())
+        conflict::save(&run.home.data, &link.key, &conflict::Conflict { reverse: f.reverse, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, device, now()) }).map(|_| ())
     };
     let copy = |p: &str| format!("{p}.conflict");
     let message = |paths: &[String]| engine::titles(paths).join("、");

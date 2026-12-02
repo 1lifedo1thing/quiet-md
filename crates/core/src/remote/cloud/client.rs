@@ -204,6 +204,19 @@ impl SyncRemote for QuietCloud {
         Ok(out)
     }
 
+    fn messages(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        let mut out = vec![];
+        let mut at = Some(to.to_string());
+        // Usually one or two commits; a long way back isn't worth the requests.
+        while let Some(c) = at.filter(|c| c != from) {
+            if out.len() == 50 { break }
+            let commit = self.commit_obj(&c)?;
+            out.push(commit.message);
+            at = commit.parent;
+        }
+        Ok(out)
+    }
+
     fn commit(&self, _branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha> {
         let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
         let fetch = |s: &str| self.tree_items(s);

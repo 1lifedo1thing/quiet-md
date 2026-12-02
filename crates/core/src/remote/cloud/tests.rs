@@ -384,7 +384,7 @@ fn status_and_records_round_trip() {
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
 
     let data = temp("appdata");
-    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), regions: vec![], time: 5 };
+    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), regions: vec![], time: 5, reverse: false };
     let f = conflict::save(&data, "k2", &c).unwrap();
     assert_eq!(conflict::count(&data, "k2"), 1);
     assert_eq!(conflict::load(&data, "k2", "周报.xml"), [(f.clone(), c)]);
@@ -408,7 +408,9 @@ fn conflicts_become_records() {
         if !d.state.join("github.json").exists() { State::new("", "main").save(&d.state).unwrap() }
         let copy = |p: &str| format!("{p}.conflict");
         let msg = |paths: &[String]| engine::titles(paths).join(", ");
-        let record = |f: &engine::Found| conflict::save(&data, "k", &conflict::from_found(f.path, f.merged, f.theirs, f.places, "Mac", 1)).map(|_| ());
+        // Each device keeps its own records (here: a key of its own).
+        let key = if std::ptr::eq(d, &a) { "ka" } else { "k" };
+        let record = |f: &engine::Found| conflict::save(&data, key, &conflict::Conflict { reverse: f.reverse, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, "Mac", 1) }).map(|_| ());
         let mut o = Options::new(&copy, &msg);
         o.record_conflict = Some(&record);
         engine::sync(&Dir(d.root.clone()), &d.remote, &d.state, &o).unwrap()
@@ -439,9 +441,32 @@ fn conflicts_become_records() {
     let moved = xml(&["new first", "zero", "one", "two (PC)", "three", "four"]);
     assert_eq!(String::from_utf8(conflict::apply(moved.as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["new first", "zero", "one", "two (Mac)", "three", "four"]));
     assert_eq!(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Theirs), None);
-    // A finds nothing to do and keeps no record.
+    // A, whose paragraph lost, is told: a reversed record with its own paragraph, the file as B left it.
     sync(&a);
     assert_eq!(a.files(), b.files());
+    let recs = conflict::load(&data, "ka", "周报.xml");
+    assert_eq!(recs.len(), 1, "A's records");
+    let rec = &recs[0].1;
+    assert!(rec.reverse && rec.regions.len() == 1, "{rec:?}");
+    assert!(rec.regions[0].ours.contains("two (PC)") && rec.regions[0].theirs.contains("two (Mac)"), "{:?}", rec.regions);
+    let cur = a.files()["周报.xml"].clone();
+    assert_eq!(conflict::apply(cur.as_bytes(), rec, conflict::Pick::Mine), None);
+    assert_eq!(String::from_utf8(conflict::apply(cur.as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["zero", "one", "two (Mac)", "three", "four"]));
+    // An edit B makes on top later is an ordinary change: no record.
+    conflict::resolve(&recs[0].0).unwrap();
+    b.write("周报.xml", &xml(&["zero", "one", "two (PC) again", "three", "four"]));
+    sync(&b);
+    sync(&a);
+    assert_eq!(conflict::count(&data, "ka"), 0);
+    // A's own edit, then B edits the same paragraph after seeing it: no record either.
+    a.write("周报.xml", &xml(&["zero", "one", "two (Mac) 2", "three", "four"]));
+    sync(&a);
+    sync(&b);
+    b.write("周报.xml", &xml(&["zero", "one", "two (PC) 2", "three", "four"]));
+    sync(&b);
+    sync(&a);
+    assert_eq!(conflict::count(&data, "ka"), 0);
+    assert_eq!(a.files()["周报.xml"], xml(&["zero", "one", "two (PC) 2", "three", "four"]));
 }
 
 #[test]

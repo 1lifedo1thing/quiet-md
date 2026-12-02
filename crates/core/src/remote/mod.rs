@@ -144,6 +144,9 @@ pub trait SyncRemote {
     /// moved to it without force. [`Error::Rejected`] when the branch is no
     /// longer at `parent`.
     fn commit(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha>;
+    /// The messages of the commits after `from` up to `to`, newest first
+    /// (for their trailers, [`engine::KEPT_MINE`]); empty where not known.
+    fn messages(&self, _from: &str, _to: &str) -> Result<Vec<String>> { Ok(vec![]) }
 }
 
 /// Git's id for a file's contents (`git hash-object`), so a file on disk can
