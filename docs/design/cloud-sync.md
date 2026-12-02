@@ -327,7 +327,7 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 
 ### 6.3 同步调度和文件监听（`src/cloud/runtime`）
 
-- **文件监听**：用 `notify` crate（macOS FSEvents、Windows ReadDirectoryChangesW、Linux inotify）。有改动就把这个文件夹标脏；停顿 3 秒后同步，连续改动最多攒 30 秒。全量扫描只在启动时、监听报溢出时，以及每小时一次兜底。
+- **文件监听**：用 `notify` crate（macOS FSEvents、Windows ReadDirectoryChangesW、Linux inotify）。有改动就把这个文件夹标脏；停顿 1.5 秒后同步（编辑器本身在停手 0.5 秒后保存），连续改动最多攒 30 秒；连接在两次同步之间保持 55 秒，省掉每次 1–2 秒的 TLS 握手。全量扫描只在启动时、监听报溢出时，以及每小时一次兜底。
 - **推送**：每个同步中的库连一条 WebSocket（`tungstenite` + rustls，约 1 MB），收到 head 变化就拉。断线按指数退避重连，最长 5 分钟；连不上时退回每 60 秒问一次 head。
 - **聚焦**：窗口回到前台时，所有库马上问一次 head。
 - **退出前**：等进行中的上传最多 5 秒，没传完的下次启动续传。

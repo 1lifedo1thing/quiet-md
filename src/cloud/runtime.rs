@@ -25,7 +25,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const QUIET: Duration = Duration::from_secs(3);
+/// After the last change (the editor saves 0.5 s into a pause in typing).
+const QUIET: Duration = Duration::from_millis(1500);
 const MOST: Duration = Duration::from_secs(30);
 const FULL_SCAN: Duration = Duration::from_secs(3600);
 const POLL: Duration = Duration::from_secs(60);

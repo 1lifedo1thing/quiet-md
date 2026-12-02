@@ -361,6 +361,7 @@ pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: 
     pending.sort_by(|a, b| a.path.cmp(&b.path));
     let bytes: u64 = pending.iter().map(|f| f.size).sum();
     let head = remote.head("main")?;
+    remote.prime_head(head.clone());
     // A first download: how much is coming, for the progress.
     if state.commit.is_none() && let Some(h) = &head && pending.is_empty() { progress(Phase::FirstDownload, 0, remote.tree(h)?.len() as u64) }
     // Batches only up to an empty or known remote: a first sync into files already there merges in one go.

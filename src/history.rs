@@ -450,8 +450,9 @@ impl Workspace {
                 .bg(theme::ca(crate::theme::craft::O50, 0.6))
                 .border_b_1().border_color(Theme::line_divider())
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(Theme::text()).child(title))
-                .child(div().flex_none().text_size(px(11.)).text_color(Theme::text_caption())
-                    .child(crate::localized_format!("+{} 行 −{} 行", "+{} −{} lines", added, removed)))
+                // A cloud version has no line counts against the one before it here.
+                .when(cloud.is_none(), |d| d.child(div().flex_none().text_size(px(11.)).text_color(Theme::text_caption())
+                    .child(crate::localized_format!("+{} 行 −{} 行", "+{} −{} lines", added, removed))))
                 .child(div().flex_1())
                 .child(
                     Button::ghost("history-marks").selected(on).disabled(!has_marks)

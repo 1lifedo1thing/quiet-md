@@ -20,8 +20,8 @@ impl UreqHttp {
             .https_only(true)
             .proxy(proxy)
             .timeout_connect(Some(Duration::from_secs(15)))
-            // Proxies drop idle connections sooner than servers do.
-            .max_idle_age(Duration::from_secs(5))
+            // Kept between syncs (a pause of a few seconds) to skip a new TLS handshake, 1–2 s through a proxy; one a proxy dropped meanwhile is retried (`send`).
+            .max_idle_age(Duration::from_secs(55))
             .timeout_global(Some(Duration::from_secs(300)))
             .user_agent(concat!("Quiet/", env!("CARGO_PKG_VERSION")))
             .build();
@@ -41,8 +41,15 @@ impl Http for UreqHttp {
     /// are idempotent and a repeated head move is refused as moved.
     fn send(&self, req: Request) -> Result<Response> {
         let stale = |r: &Result<Response>| matches!(r, Err(Error::Offline(m)) if m.contains("end of file") || m.contains("reset") || m.contains("broken pipe"));
+        let (method, path) = (req.method.clone(), req.url.split_once("://").and_then(|(_, r)| r.find('/').map(|i| r[i..].to_string())).unwrap_or_default());
+        let t = web_time::Instant::now();
         let mut r = self.once(req.clone());
         for _ in 0..2 { if !stale(&r) { break } r = self.once(req.clone()) }
+        // `QUIET_CLOUD_TRACE=1`: each request and how long it took, on stderr.
+        if std::env::var_os("QUIET_CLOUD_TRACE").is_some() {
+            let what = match &r { Ok(x) => x.status.to_string(), Err(e) => e.to_string() };
+            eprintln!("[cloud] {method} {} {what} {} ms", path.split('?').next().unwrap_or(""), t.elapsed().as_millis());
+        }
         r
     }
 }

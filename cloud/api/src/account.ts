@@ -198,6 +198,8 @@ export class Account extends DurableObject<Env> {
       const missing = this.missing([...new Set(need.map(([s]) => s))]);
       if (missing.length) return { ok: false, code: "missing_objects", message: `${missing.length} objects aren't stored`, missing: missing.slice(0, 100) };
       const d = await diff(oldTree, c.tree, fetchTree);
+      // The first older version: current files and history show apart within minutes, not at the first daily collection.
+      if (c.parent && user && this.get("history") === null) await this.scheduleGc(user, 10 * 60_000);
       const changes = d.map(([path, , after]) => ({ path, sha: after?.sha ?? null, size: after?.size ?? 0 }));
       let bytes = 0, files = 0;
       for (const [, before, after] of d) { bytes += (after?.size ?? 0) - (before?.size ?? 0); files += (after ? 1 : 0) - (before ? 1 : 0); }

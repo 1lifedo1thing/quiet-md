@@ -6,6 +6,7 @@
 use super::api::{self, Head, Missing, MoveHead, Shas};
 use super::object::{self, Chunks, Commit, Item, Kind, Node};
 use super::super::{Change, Entry, Error, Http, Request, Response, Result, Sha, Status, SyncRemote, blob_sha};
+use crate::vfs::PathExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -33,11 +34,13 @@ pub struct QuietCloud {
     disk: Option<PathBuf>,
     /// Chunked files seen in trees: whole blob id → chunk list id.
     chunked: Mutex<HashMap<Sha, Sha>>,
+    /// A head just read by the caller, for the next [`SyncRemote::head`] instead of asking again.
+    primed: Mutex<Option<Option<Sha>>>,
 }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default() }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default() }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
@@ -75,6 +78,9 @@ impl QuietCloud {
     fn lib(&self, rest: &str) -> String { format!("/v1/libraries/{}{rest}", self.library) }
 
     /// The library's head and its sequence number.
+    /// The next `head()` answers `head` without a request (it was just read).
+    /// Stale is harmless: moving the head checks it, and the sync tries again.
+    pub fn prime_head(&self, head: Option<Sha>) { *self.primed.lock().unwrap() = Some(head) }
     pub fn head_seq(&self) -> Result<Head> { self.json("GET", &self.lib("/head"), None::<&()>) }
 
     /// An object by id, checked against it.
@@ -91,15 +97,17 @@ impl QuietCloud {
         let file = self.disk.as_ref().map(|d| d.join(&sha[..2]).join(sha));
         let bytes = match file.as_ref().and_then(|f| crate::vfs::read(f).ok()).filter(|b| object::object_sha(kind, b) == sha) {
             Some(b) => b,
-            None => {
-                let b = self.get(sha, kind)?;
-                if let Some(f) = &file && let Some(d) = f.parent() && crate::vfs::create_dir_all(d).is_ok() { let _ = crate::store::write_atomic(f, &b); }
-                b
-            }
+            None => { let b = self.get(sha, kind)?; self.keep_on_disk(sha, &b); b }
         };
         let b = Arc::new(bytes);
         self.cache.lock().unwrap().insert(sha.into(), b.clone());
         Ok(b)
+    }
+
+    fn keep_on_disk(&self, sha: &str, bytes: &[u8]) {
+        let Some(d) = &self.disk else { return };
+        let f = d.join(&sha[..2]).join(sha);
+        if !f.fs_is_file() && let Some(p) = f.parent() && crate::vfs::create_dir_all(p).is_ok() { let _ = crate::store::write_atomic(&f, bytes); }
     }
 
     fn commit_obj(&self, sha: &str) -> Result<Commit> { Commit::decode(&self.meta(sha, Kind::Commit)?) }
@@ -155,7 +163,10 @@ impl QuietCloud {
 }
 
 impl SyncRemote for QuietCloud {
-    fn head(&self, _branch: &str) -> Result<Option<Sha>> { Ok(self.head_seq()?.commit) }
+    fn head(&self, _branch: &str) -> Result<Option<Sha>> {
+        if let Some(h) = self.primed.lock().unwrap().take() { return Ok(h) }
+        Ok(self.head_seq()?.commit)
+    }
 
     fn changed(&self, from: &str, to: &str) -> Result<Vec<Change>> {
         let (a, b) = (self.commit_obj(from)?, self.commit_obj(to)?);
@@ -240,8 +251,9 @@ impl SyncRemote for QuietCloud {
             size += bytes.len() as u64 + 64;
         }
         if !part.is_empty() { self.upload(&part)? }
+        // What this device just wrote it needn't fetch back next time (each sync has its own client).
         for (sha, kind, bytes) in objs {
-            if kind != Kind::Blob { self.cache.lock().unwrap().insert(sha, Arc::new(bytes.into_owned())); }
+            if kind != Kind::Blob { self.keep_on_disk(&sha, &bytes); self.cache.lock().unwrap().insert(sha, Arc::new(bytes.into_owned())); }
         }
         let _: Head = self.json("POST", &self.lib("/head"), Some(&MoveHead { expect: parent.map(Into::into), commit: commit.clone() }))?;
         Ok(commit)

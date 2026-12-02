@@ -443,3 +443,22 @@ fn conflicts_become_records() {
     sync(&a);
     assert_eq!(a.files(), b.files());
 }
+
+#[test]
+#[ignore]
+fn print_requests_per_sync() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    for i in 0..30 { a.write(&format!("d/{i}.xml"), &xml(&["one", "two"])); }
+    a.sync().unwrap(); b.sync().unwrap();
+    let n = cloud.requests().len();
+    a.write("d/3.xml", &xml(&["one", "two!"]));
+    a.sync().unwrap();
+    let m = cloud.requests().len();
+    eprintln!("A edit+sync: {:#?}", &cloud.requests()[n..m]);
+    b.sync().unwrap();
+    eprintln!("B pull: {:#?}", &cloud.requests()[m..]);
+    let k = cloud.requests().len();
+    b.sync().unwrap();
+    eprintln!("B idle: {:#?}", &cloud.requests()[k..]);
+}
