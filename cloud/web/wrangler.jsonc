@@ -17,21 +17,21 @@
   "env": {
     "dev": {
       "name": "quiet-web-dev",
-      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "" },
+      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-dev", "entrypoint": "Internal" }]
     },
     "staging": {
       "name": "quiet-web-staging",
       "routes": [{ "pattern": "staging.app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "" },
+      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-staging", "entrypoint": "Internal" }]
     },
     "prod": {
       "name": "quiet-web",
       "routes": [{ "pattern": "app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "" },
+      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }]
     }

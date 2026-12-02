@@ -16,7 +16,7 @@
   "env": {
     "dev": {
       "name": "quiet-api-dev",
-      "vars": { "ENVIRONMENT": "dev", "DEV_AUTH": "1", "GOOGLE_CLIENT_IDS": "", "PUBLIC_API": "http://localhost:8787" },
+      "vars": { "ENVIRONMENT": "dev", "DEV_AUTH": "1", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "http://localhost:8787" },
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-dev" }],
@@ -25,7 +25,7 @@
     "staging": {
       "name": "quiet-api-staging",
       "routes": [{ "pattern": "staging.api.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "staging", "GOOGLE_CLIENT_IDS": "", "PUBLIC_API": "https://staging.api.quiet.md" },
+      "vars": { "ENVIRONMENT": "staging", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "https://staging.api.quiet.md" },
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-staging" }],
@@ -34,7 +34,7 @@
     "prod": {
       "name": "quiet-api",
       "routes": [{ "pattern": "api.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "prod", "GOOGLE_CLIENT_IDS": "", "PUBLIC_API": "https://api.quiet.md" },
+      "vars": { "ENVIRONMENT": "prod", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "https://api.quiet.md" },
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects" }],
