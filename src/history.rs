@@ -449,7 +449,7 @@ impl Workspace {
             div().id("history-banner").flex_none().h(px(BANNER_H)).px(px(16.)).pr(px(DRAWER_W + 24.)).flex().items_center().gap(px(10.))
                 .bg(theme::ca(crate::theme::craft::O50, 0.6))
                 .border_b_1().border_color(Theme::line_divider())
-                .child(div().flex_none().text_size(px(12.)).text_color(Theme::text()).child(title))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(Theme::text()).child(title))
                 .child(div().flex_none().text_size(px(11.)).text_color(Theme::text_caption())
                     .child(crate::localized_format!("+{} 行 −{} 行", "+{} −{} lines", added, removed)))
                 .child(div().flex_1())

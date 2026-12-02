@@ -54,7 +54,10 @@ fn apply(e: Event, cx: &mut App) {
             // A sync that ended after its folder stopped syncing (or a download's stand-in) says nothing worth showing, a problem aside.
             if rt.home.load().link(&key).is_none() && !matches!(s, SyncState::Attention(_)) { rt.states.remove(&key); return }
             let settled = !matches!(s, SyncState::Syncing { .. });
+            // A first upload or download just ended: the space it took shows now, not at the next look (every 10 min, or a window coming forward).
+            let first = matches!(rt.states.get(&key), Some(SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, .. }));
             rt.states.insert(key.clone(), s);
+            if settled && first { rt.refresh_account(true) }
             if settled { let n = rt.home.conflicts(&key); cx.global_mut::<Cloud>().conflicts.insert(key, n); }
         }
         Event::Expired => {
