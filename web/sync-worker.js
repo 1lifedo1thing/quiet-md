@@ -155,17 +155,18 @@ async function request(m) {
 
 async function start(requested) {
   await init({ module_or_path: new URL("./quiet_sync_bg.wasm", import.meta.url) });
+  let kept = 0;
   try {
     const root = await navigator.storage.getDirectory();
     opfs = await root.getDirectoryHandle(ROOT, { create: true });
     // Ask to keep the copies when the browser is short of space.
     navigator.storage.persist?.().catch(() => {});
-    const n = await loadAll();
-    if (n) post({ t: "progress", text: "Opening your folders…" });
+    kept = await loadAll();
   } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
   w = new QuietSync(location.origin, deviceName());
+  // With copies here, the window opens on them at once; who is signed in comes after.
+  if (kept) open_window(true);
   const b = JSON.parse(w.boot());
-  const opened = JSON.parse(w.opened());
   if (b.error) {
     // Signed out: the app opens on what is here (folders of this browser, the guides) and syncs
     // nothing until signing in. Offline: the same, catching up later.
@@ -173,6 +174,7 @@ async function start(requested) {
     else if (b.error.kind !== "offline") return post({ t: "fatal", message: `Your folders couldn't be loaded: ${b.error.message}` });
   } else account = { user: b.user, usage: b.usage, libraries: b.libraries };
   // What to open: the library asked for; with nothing open yet, every library.
+  const opened = JSON.parse(w.opened());
   const want = account ? (requested ? account.libraries.filter((l) => l.id === requested) : opened.length ? [] : account.libraries) : [];
   const fresh = [];
   for (const l of want) {
@@ -180,20 +182,26 @@ async function start(requested) {
     const r = JSON.parse(w.open(JSON.stringify(l)));
     if (r.opened) fresh.push(r.opened);
   }
-  // A library with nothing here yet comes down before the window opens; the rest sync after.
-  for (const o of fresh) { post({ t: "progress", text: `Downloading ${o.name}…` }); await sync(o.id, false, true); }
   await flush();
-  // The files first: the window opens on folders that are all there.
-  sendFiles(w.all());
-  post({ t: "ready", signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
-  ready = true;
+  // The window opens before a new library has come down: it shows that one loading.
+  if (fresh.length) post({ t: "fetching", ids: fresh.map((o) => o.id) });
+  if (!ready) open_window(false);
+  else status(signedOut ? { signed_out: true } : {});
   if (signedOut) return;
+  for (const o of fresh) { await sync(o.id, false); post({ t: "fetched", id: o.id }); }
   for (const o of JSON.parse(w.opened())) {
     const s = lib(o.id);
     if (!fresh.some((f) => f.id === o.id)) await sync(o.id, false);
     live(o.id, s);
   }
   setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
+}
+
+/** The page gets every file and opens its window; `early`: before asking who is signed in. */
+function open_window(early) {
+  sendFiles(w.all());
+  post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
+  ready = true;
 }
 
 async function openLibrary(id) {

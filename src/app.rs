@@ -2177,8 +2177,9 @@ impl Workspace {
             .title_bar()
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    crate::design::Button::ghost("open-sidebar")
-                        .no_drag()
+                    // Without traffic lights it takes the place of the sidebar's 收起侧栏 (`sidebar_header`),
+                    // at the same size, so the icon stays put as the sidebar opens and closes.
+                    if theme::traffic_lights() { crate::design::Button::ghost("open-sidebar").no_drag() } else { crate::ui::header_icon("open-sidebar", "sidebar") }
                         .ml(px(4.))
                         .icon("sidebar")
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))

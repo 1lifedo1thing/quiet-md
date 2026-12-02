@@ -118,7 +118,9 @@ fn status(text: &str) {
 fn skeleton_off() {
     let Some(w) = web_sys::window() else { return };
     if let Some(el) = w.document().and_then(|d| d.get_element_by_id("skeleton")) {
-        el.remove();
+        // web/boot.js fades it out; without that, it just goes.
+        let fade = js_sys::Reflect::get(&w, &"quietDrawn".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+        match fade { Some(f) => { let _ = f.call0(&w); } None => el.remove() }
         // When the window took over, for measuring (`performance.getEntriesByName("quiet-drawn")`).
         if let Some(p) = w.performance() { let _ = p.mark("quiet-drawn"); }
     }
@@ -158,7 +160,7 @@ fn cloud_main() {
         fdl_core::vfs::journal(true);
         // Nothing here yet (signed out, or no folder in the cloud): the guides, as a folder of this
         // browser, so the app opens on something to read and try.
-        if empty {
+        if empty || crate::cloud::web::guides_partial() {
             if let Err(e) = late.await { log::warn!("{e}") }
             if let Err(e) = crate::cloud::web::seed_guides(settings::prefs().lang() == settings::Lang::Zh) { log::warn!("guides: {e}") }
         }

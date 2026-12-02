@@ -37,24 +37,44 @@ async function download(bar) {
   let got = 0;
   const counted = r.body.pipeThrough(new TransformStream({
     transform(chunk, c) { got += chunk.byteLength; bar.style.transform = `scaleX(${Math.min(1, got / A.wasmSize)})`; c.enqueue(chunk); },
-    flush() { bar.parentElement.classList.add("done"); performance.mark("quiet-wasm"); },
+    // Downloaded: the bar turns to a light running along it while the editor compiles and starts.
+    flush() { bar.parentElement.classList.add("starting"); performance.mark("quiet-wasm"); },
   }));
   return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
 }
 
-/** The window as the editor will draw it, until it does (src/web.rs removes this): the
- * sidebar with the folders of the last visit, and the note with the download's bar. */
+/** The window as the editor will draw it, until it does (src/web.rs calls `quietDrawn`):
+ * the sidebar with the folders and the account of the last visit (grey rows on a first),
+ * the note's lines in grey under a drifting light, and the download's bar. */
 function skeleton() {
-  let folders = [];
-  try { folders = JSON.parse(localStorage.getItem("quiet.shell") || "{}").folders || []; } catch {}
+  let shell = {};
+  try { shell = JSON.parse(localStorage.getItem("quiet.shell") || "{}"); } catch {}
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
-  const root = el("div"); root.id = "skeleton";
+  const root = el("div", "sk"); root.id = "skeleton";
   const side = el("div", "side");
-  for (const f of folders.slice(0, 30)) side.append(el("div", "folder", String(f)));
+  const folders = (shell.folders || []).slice(0, 30);
+  if (folders.length) for (const f of folders) side.append(el("div", "folder", String(f)));
+  else for (const w of [62, 48, 70, 55, 40]) { const g = el("div", "row"); g.append(el("span")); g.lastChild.style.width = `${w}%`; side.append(g); }
+  const who = shell.user?.name || shell.user?.email;
+  const foot = el("div", "foot");
+  if (who) { foot.append(el("span", "avatar", who.trim().charAt(0).toUpperCase()), el("span", "name", who)); }
+  else foot.append(el("span", "bar"));
+  side.append(foot);
   const note = el("div", "note");
+  const page = el("div", "page");
+  page.append(el("span", "title"));
+  for (const w of [92, 86, 95, 60, 0, 88, 91, 74]) { const l = el("span", w ? "line" : "gap"); if (w) l.style.width = `${w}%`; page.append(l); }
   const track = el("div", "track"), bar = el("i");
-  track.append(bar); note.append(track);
+  track.append(bar);
+  note.append(track, page);
   root.append(side, note);
   document.body.prepend(root);
+  // Once the editor has drawn its window over it: a short fade.
+  window.quietDrawn = () => {
+    window.quietDrawn = null;
+    root.id = "skeleton-out";
+    root.classList.add("out");
+    setTimeout(() => root.remove(), 320);
+  };
   return bar;
 }

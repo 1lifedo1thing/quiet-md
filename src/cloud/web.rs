@@ -53,6 +53,10 @@ struct Page {
     /// Files came since the last frame.
     arrived: bool,
     status_changed: bool,
+    /// Libraries coming down for the first time (the window opened before them), and whether
+    /// the loading layer (`crate::loading`) is up for them.
+    fetching: HashSet<String>,
+    loading: bool,
 }
 
 struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
@@ -176,6 +180,8 @@ fn handle(msg: &JsValue) {
             PAGE.with(|p| {
                 let mut p = p.borrow_mut();
                 if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }
+                // Opened before asking who is signed in: who was, last time, until the answer.
+                else if get(msg, "early").is_truthy() && p.user.is_none() { p.user = cached_user() }
                 if let Some(u) = json(&get(msg, "usage")) { p.usage = Some(u) }
                 if let Some(l) = json(&get(msg, "libraries")) { p.libraries = l }
                 if let Some(s) = json(&get(msg, "states")) { p.states = s }
@@ -187,6 +193,11 @@ fn handle(msg: &JsValue) {
                 p.status_changed = true;
             });
         }
+        "fetching" => {
+            let ids: Array = get(msg, "ids").unchecked_into();
+            PAGE.with(|p| p.borrow_mut().fetching.extend(ids.iter().filter_map(|i| i.as_string())));
+        }
+        "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
             let r = if get(msg, "ok").is_truthy() { Ok(get(msg, "value")) } else { Err(get(msg, "error").as_string().unwrap_or_default()) };
@@ -211,10 +222,26 @@ fn local_folders() -> Vec<PathBuf> {
 /// The guides, as a folder of this browser: what a first visit opens on when nothing else is
 /// here (signed out, or no cloud folders yet). Their bundle must have come (src/web.rs).
 pub fn seed_guides(chinese: bool) -> anyhow::Result<()> {
-    crate::guides::initialize(&Path::new(LOCAL_ROOT).join(fdl_core::guides::folder_name(chinese)), chinese)?;
+    let name = fdl_core::guides::folder_name(chinese);
+    let root = Path::new(LOCAL_ROOT).join(name);
+    for n in [false, true].map(fdl_core::guides::folder_name) { let r = Path::new(LOCAL_ROOT).join(n); if r.fs_exists() && !guides_mark(n).fs_exists() { let _ = vfs::remove_dir_all(&r); } }
+    if guides_mark(name).fs_exists() { return Ok(()) }
+    crate::guides::initialize(&root, chinese)?;
+    // The worker keeps them in order: the mark, after every file, says the copy is whole.
+    send_edits();
+    vfs::write(guides_mark(name), b"")?;
+    send_edits();
     let opened = PAGE.with(|p| p.borrow().opened.clone());
     list_folders(&opened);
     Ok(())
+}
+
+fn guides_mark(name: &str) -> PathBuf { Path::new(LOCAL_ROOT).join(format!(".whole-{name}")) }
+
+/// The guides here without their mark: a first visit closed before the worker had kept them
+/// all. They are put in again.
+pub fn guides_partial() -> bool {
+    [false, true].iter().map(|&zh| fdl_core::guides::folder_name(zh)).any(|n| Path::new(LOCAL_ROOT).join(n).fs_exists() && !guides_mark(n).fs_exists())
 }
 
 /// `folders.json` from the libraries open here and the folders of this browser (the app follows it).
@@ -225,9 +252,20 @@ fn list_folders(opened: &[Opened]) {
     let f = fdl_core::top_folders::TopFolders::list_file();
     if let Some(d) = f.parent() { let _ = vfs::create_dir_all(d); }
     let _ = vfs::write(&f, serde_json::to_vec_pretty(&list).expect("encodes"));
-    // For the next visit's first picture of the sidebar, before the editor has downloaded (web/boot.js).
-    let shell = serde_json::json!({ "folders": opened.iter().map(|o| o.name.clone()).chain(local.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect::<Vec<_>>() });
+}
+
+/// What the next visit draws before the editor has downloaded (web/boot.js) and shows until
+/// the worker says who is signed in: the sidebar's folders, the account's name.
+fn save_shell(folders: Vec<String>, user: Option<&User>) {
+    let shell = serde_json::json!({ "folders": folders, "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email })) });
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) { let _ = s.set_item("quiet.shell", &shell.to_string()); }
+}
+
+fn cached_user() -> Option<User> {
+    let s = web_sys::window()?.local_storage().ok()??.get_item("quiet.shell").ok()??;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let u = v.get("user")?;
+    Some(User { id: String::new(), email: u.get("email")?.as_str()?.into(), name: u.get("name")?.as_str().unwrap_or_default().into(), picture: None, plan: String::new() })
 }
 
 pub fn init(cx: &mut App) {
@@ -236,7 +274,7 @@ pub fn init(cx: &mut App) {
     // all: what the editor holds goes to the worker (which isn't held back) as the tab goes.
     let app = cx.to_async();
     let away = Closure::<dyn FnMut()>::new(move || {
-        let _ = app.update(|cx| { flush_windows(cx); send_edits(); });
+        app.update(|cx| { flush_windows(cx); send_edits(); });
     });
     if let Some(w) = web_sys::window() {
         if let Some(d) = w.document() { let _ = d.add_event_listener_with_callback("visibilitychange", away.as_ref().unchecked_ref()); }
@@ -256,6 +294,19 @@ pub fn pump(cx: &mut App) {
     notice_closed(cx);
     let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
     if changed { rebuild(cx) }
+    // A library's first download: the loading layer while it comes, then the windows list what
+    // came (rather than at their next look) as it fades out.
+    let (fetching, shown) = PAGE.with(|p| { let p = p.borrow(); (!p.fetching.is_empty(), p.loading) });
+    if fetching && !shown { PAGE.with(|p| p.borrow_mut().loading = true); crate::loading::begin_remote(cx); }
+    if !fetching && shown {
+        PAGE.with(|p| p.borrow_mut().loading = false);
+        let entries = cx.global::<crate::shared_store::SharedStore>().clone().list();
+        crate::loading::end_remote(cx);
+        for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let entries = entries.clone();
+            let _ = h.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
+        }
+    }
     if arrived { cx.refresh_windows() }
 }
 
@@ -263,7 +314,13 @@ pub fn pump(cx: &mut App) {
 fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
     let roots = fdl_core::store::local_data_dir().join("roots");
-    let journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
+    let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
+    // A folder that came (a rename, as the guides are put in) goes with what is in it.
+    fn under(d: &Path, out: &mut Vec<PathBuf>) { for e in vfs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.fs_is_dir() { under(&p, out) } out.push(p) } }
+    let mut inner = Vec::new();
+    for d in journal.iter().filter(|p| p.fs_is_dir()) { under(d, &mut inner) }
+    journal.extend(inner);
+    journal.sort(); journal.dedup();
     if journal.is_empty() { return }
     let edits = Array::new();
     let transfer = Array::new();
@@ -307,6 +364,7 @@ fn rebuild(cx: &mut App) {
             FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: if open { conflict::count(&data, key) } else { 0 } }
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
+        save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
         CloudStatus { account, usage: p.usage, folders, elsewhere }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }

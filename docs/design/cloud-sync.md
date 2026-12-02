@@ -535,7 +535,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 ### 12.7 字体和性能
 
-中文用浏览器的 canvas 字体回退（`CanvasFontFallback::EmojiAndCjk`），不额外下载字体。长文档实测见下，暂不需要按需加载思源黑体子集。
+中文用浏览器的 canvas 字体回退（`CanvasFontFallback::EmojiAndCjk`），不额外下载字体。中文输入法：输入法接管的按键（keyCode 229 或 `isComposing`）不当作字母输入（Chrome 拼音的第一个字母报的是普通 `key`，否则会多打一个字母），隐藏的输入框移到光标处，候选框跟着光标走（vendor 补丁 0097）。长文档实测见下，暂不需要按需加载思源黑体子集。
 
 2026-12-02 在 staging 上实测（M5 Pro，内置浏览器）：2000 段、25.5 万字的中文文档，打开时最长一次主线程任务 133 ms，跳到文末 99 ms，在文末连续输入时最长 53 ms（保存那一下），滚动 10 格 102 ms。
 
@@ -560,6 +560,9 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 - **边下边编译**：`boot.js` 自己 fetch wasm，按真实下载量走进度条，再包成 `application/wasm` 交给 `instantiateStreaming`。
 - **骨架首屏**：`boot.js` 先画窗口的样子（侧栏是上次的文件夹名，`localStorage["quiet.shell"]`，src/cloud/web.rs 每次列文件夹时写），`src/web.rs` 画出第一帧后去掉。
 - **同步 Worker 提前起**：`boot.js` 一开始就起 Worker 并发 `hello`，wasm 还在下载时它已经在读 OPFS、问登录状态；`src/cloud/web.rs` 接手后先补收它这期间发的消息。
+- **先开窗口，再等网络**：Worker 读完 OPFS 只要有东西就先发 `ready`（`early`，用户名取 `localStorage["quiet.user"]`），窗口直接画出本地副本，不等登录检查和同步。第一次打开某个库时（OPFS 里没有），Worker 问完登录就开窗口，发 `fetching`（库 id），每下完一个发 `fetched`；这期间文件夹位置是加载层（`crate::loading::begin_remote`，和桌面版打开大文件夹同一套动画），下完淡出、文件出现。
+- **过渡动画**：骨架屏淡入（`sk-in`），侧栏行上有一道缓慢移动的光（`sk-light`），wasm 下载时顶部是进度条，下完转成流动条（`.starting`，编译和起窗口这一段）；第一帧画出后骨架整体淡出 320 ms（`window.quietDrawn`）。系统开了「减少动态效果」时都不动。
+- **开始指南完整才算数**：没登录的第一次打开在 `/Local` 里铺指南，铺完写 `/Local/.whole-<文件夹名>`；没有这个标记的指南文件夹（上次中途关了页面）下次删掉重铺。
 - **Service Worker**（`/sw.js`）：页面和本次构建的文件都存在 Cache Storage，再次打开直接从这里出，离线也能开；页面在背后重新取，新构建的文件后台下载，下次打开生效（旧标签页关掉后新 SW 才接管，旧缓存这时才删）。
 - 字体：首屏只等 Inter 四个直体和 JetBrains Mono Regular（GPUI 没有代码字体不肯排版），其余斜体、粗体等首帧后再取。ttf 由边缘 brotli 压缩，每个约 200 KB，和 woff2 差不多大，所以没改格式。
 

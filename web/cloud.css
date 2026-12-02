@@ -4,16 +4,37 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #eff0f1; }
 canvas { display: block; width: 100%; height: 100%; outline: none; }
 #status { position: fixed; inset: 0; z-index: 2; display: grid; place-items: center; padding: 16px; text-align: center; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Inter, sans-serif; color: #737373; pointer-events: none; }
 #status:empty { display: none; }
-#skeleton { position: fixed; inset: 0; z-index: 1; display: flex; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Inter, sans-serif; }
-#skeleton .side { width: 280px; flex: none; box-sizing: border-box; padding: 52px 12px 12px; overflow: hidden; color: rgba(31, 34, 37, 0.85); }
-#skeleton .folder { height: 32px; line-height: 32px; padding: 0 10px 0 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: relative; }
-#skeleton .folder::before { content: ""; position: absolute; left: 10px; top: 9px; width: 15px; height: 13px; border: 1.5px solid currentColor; border-radius: 3px; box-sizing: border-box; opacity: 0.55; }
-#skeleton .note { flex: 1; background: #fff; position: relative; }
-#skeleton .track { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; transition: opacity 0.3s; }
-#skeleton .track.done { opacity: 0; }
-#skeleton .track i { display: block; height: 100%; background: #2f6fed; transform: scaleX(0); transform-origin: left; transition: transform 0.15s linear; }
-@media (max-width: 640px) { #skeleton .side { display: none; } }
+.sk { position: fixed; inset: 0; z-index: 1; display: flex; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Inter, sans-serif; transition: opacity 0.3s ease; --grey: rgba(31, 34, 37, 0.07); --light: rgba(255, 255, 255, 0.75); }
+.sk.out { opacity: 0; pointer-events: none; }
+.sk .side { width: 280px; flex: none; box-sizing: border-box; padding: 52px 12px 0; overflow: hidden; color: rgba(31, 34, 37, 0.85); display: flex; flex-direction: column; animation: sk-in 0.35s ease both; }
+.sk .folder { height: 32px; line-height: 32px; padding: 0 10px 0 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: relative; flex: none; }
+.sk .folder::before { content: ""; position: absolute; left: 10px; top: 9px; width: 15px; height: 13px; border: 1.5px solid currentColor; border-radius: 3px; box-sizing: border-box; opacity: 0.55; }
+.sk .row { height: 32px; display: flex; align-items: center; padding: 0 10px; gap: 10px; flex: none; }
+.sk .row::before { content: ""; width: 16px; height: 16px; border-radius: 4px; background: var(--grey); flex: none; }
+.sk .row span, .sk .foot .bar, .sk .page span { display: block; height: 10px; border-radius: 5px; background: var(--grey); }
+.sk .foot { margin-top: auto; height: 32px; margin-bottom: 10px; display: flex; align-items: center; gap: 9px; padding: 0 6px; flex: none; }
+.sk .foot .bar { width: 46%; }
+.sk .avatar { width: 20px; height: 20px; border-radius: 50%; background: #e5e5e5; color: #171717; font-size: 11px; display: grid; place-items: center; flex: none; }
+.sk .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk .note { flex: 1; background: #fff; position: relative; overflow: hidden; }
+/* The drifting light over the grey, as the app's own loading layer (src/loading.rs). */
+.sk .note::after, .sk .side::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, var(--light) 50%, transparent 70%); background-size: 250% 100%; animation: sk-light 1.6s ease-in-out infinite; pointer-events: none; }
+.sk .side { position: relative; }
+.sk .page { max-width: 720px; margin: 96px auto 0; padding: 0 48px; display: flex; flex-direction: column; gap: 14px; animation: sk-in 0.45s 0.1s ease both; }
+.sk .page .title { height: 26px; width: 42%; border-radius: 7px; margin-bottom: 18px; }
+.sk .page .gap { height: 8px; background: none; }
+.sk .track { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; z-index: 1; }
+.sk .track i { display: block; height: 100%; background: #2f6fed; transform: scaleX(0); transform-origin: left; transition: transform 0.2s ease-out; box-shadow: 0 0 6px rgba(47, 111, 237, 0.6); }
+.sk .track.starting i { transform: scaleX(1) !important; background: linear-gradient(90deg, rgba(47, 111, 237, 0.35), #2f6fed, rgba(47, 111, 237, 0.35)); background-size: 200% 100%; animation: sk-bar 1s linear infinite; }
+@keyframes sk-light { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@keyframes sk-bar { from { background-position: 200% 0; } to { background-position: 0 0; } }
+@keyframes sk-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+#status:not(:empty) { animation: sk-in 0.3s ease both; }
+@media (max-width: 640px) { .sk .side { display: none; } .sk .page { padding: 0 20px; margin-top: 72px; } }
+@media (prefers-reduced-motion: reduce) { .sk *, .sk *::after, .sk::after { animation: none !important; } }
 @media (prefers-color-scheme: dark) {
   html, body { background: #1c1c1c; } #status { color: #a1a1a1; }
-  #skeleton .side { color: #e5e5e5; } #skeleton .note { background: #232323; }
+  .sk { --grey: rgba(255, 255, 255, 0.08); --light: rgba(255, 255, 255, 0.06); }
+  .sk .side { color: #e5e5e5; } .sk .note { background: #232323; }
+  .sk .avatar { background: #404040; color: #f5f5f5; }
 }
