@@ -624,10 +624,15 @@ impl Workspace {
         // that only folds (the name opens the folder's page).
         let title = if heading && self.rename.as_ref().is_none_or(|r| r.id != e.id) {
             let open = self.expanded.contains(&e.id);
+            // cloud sync: the name says where the folder's sync stands; a mark after the chevron when it isn't plainly up to date
+            let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
+            let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
+            let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
+            let name = div().pl(px(2.)).min_w_0().flex_shrink(1.).text_size(px(theme::ui_font())).line_height(px(DOC_ROW_H))
+                .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(Theme::sidebar_section()).font_weight(FontWeight::SEMIBOLD)
+                .child(ui_text(display_title(&e.title)));
             div().flex_1().min_w_0().mr(px(give)).flex().items_center()
-                .child(div().pl(px(2.)).min_w_0().flex_shrink(1.).text_size(px(theme::ui_font())).line_height(px(DOC_ROW_H))
-                    .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(Theme::sidebar_section()).font_weight(FontWeight::SEMIBOLD)
-                    .child(ui_text(display_title(&e.title))))
+                .child(match sync_tip { Some(t) => name.id(SharedString::from(format!("sync-name-{}", e.id))).tip(&t, None).into_any_element(), None => name.into_any_element() })
                 .child(div().id(SharedString::from(format!("fold-{}", e.id))).ml(px(2.)).size(px(18.)).flex_none().flex().items_center().justify_center()
                     .rounded(px(5.)).hover(|s| s.bg(Theme::sidebar_hover()))
                     .on_mouse_down(MouseButton::Left, cx.listener(|w, ev: &MouseDownEvent, _, _| {
@@ -635,6 +640,7 @@ impl Workspace {
                         w.folder_drag.icon_alt = ev.modifiers.alt;
                     }))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., Theme::sidebar_chevron())))
+                .children(mark)
                 .into_any_element()
         } else { title };
         let renaming = self.rename.as_ref().is_some_and(|r| r.id == e.id);

@@ -444,6 +444,7 @@ impl Workspace {
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
+            Confirm::RemoveFromCloud(key, _) => crate::cloud::Cloud::remove_from_cloud(&key, cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
         }
@@ -560,6 +561,12 @@ impl Workspace {
                 crate::settings::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶、历史版本和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins, history and Trash are still there.").to_string(),
                 crate::settings::tr("移除", "Remove"),
                 false,
+            ),
+            Confirm::RemoveFromCloud(_, name) => (
+                crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
+                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在账号页找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it from your account page for 30 days.").to_string(),
+                crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
             ),
             Confirm::Import { what, target } => {
                 let place = self.drop_place(target);

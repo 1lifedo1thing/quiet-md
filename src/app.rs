@@ -334,6 +334,8 @@ pub enum Confirm {
     Migrate(crate::store::ConsentReason),
     /// 从侧栏移除 a top-level folder (key, name): the folder and its files stay.
     RemoveFolder(String, String),
+    /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
+    RemoveFromCloud(String, String),
     /// Dropped on the sidebar from outside: import it into the library there?
     Import { what: DropImport, target: crate::sidebar_drop::SidebarDropAt },
     /// 添加文件夹… on a code project or a very big folder: add it? The first one is asked about.
@@ -443,6 +445,10 @@ pub struct Workspace {
     preloaded: Option<(String, anyhow::Result<crate::store::ReadMarkdown>)>,
     pub status: SaveStatus,
     pub row_menu: Option<RowMenu>,
+    /// Cloud sync: the sidebar's amber dot explaining itself (folder key, where it hangs).
+    pub cloud_pop: Option<(String, Point<Pixels>)>,
+    /// The document and its folder's count of conflict records the editor's bars were read for.
+    pub conflicts_for: Option<(String, usize)>,
     pub rename: Option<Rename>,
     pub(crate) file_history: crate::file_history::FileHistory,
     /// Last-frame bounds of each row's "…" button, to hang its menu from.
@@ -579,6 +585,8 @@ impl Workspace {
         // 文档字体's download list shows progress and what arrived.
         cx.observe_global::<crate::font_downloads::Tick>(|ws, cx| if ws.font_menu.is_some() { cx.notify() }).detach();
         cx.observe_global::<crate::font_downloads::Changed>(|_, cx| cx.notify()).detach();
+        // cloud sync: Settings › Sync, the sidebar's marks and the conflict bars follow its status
+        if cx.has_global::<crate::cloud::Cloud>() { cx.observe_global::<crate::cloud::Cloud>(|_, cx| cx.notify()).detach(); }
         if !cx.has_global::<SharedStore>() { cx.set_global(SharedStore::open()); }
         let mut store = cx.global::<SharedStore>().clone();
         // A big library's first listing goes on in the background (`loading`).
@@ -793,6 +801,8 @@ impl Workspace {
             preloaded: None,
             status: SaveStatus::Idle,
             row_menu: None,
+            cloud_pop: None,
+            conflicts_for: None,
             rename: None,
             file_history: Default::default(),
             more_bounds: Default::default(),
@@ -1198,6 +1208,7 @@ impl Workspace {
                     this.duplicate_doc(&id, window, cx);
                 }
             }
+            EditorEvent::CloudPick(record, keep) => { let (r, k) = (record.clone(), *keep); cx.defer_in(window, move |w, _, cx| w.resolve_conflict(r, k, cx)); }
             EditorEvent::Leave => cx.defer_in(window, |this, window, cx| this.leave_board(window, cx)),
             // a 数据库's 笔记 cells (`table::notes`) work on the library directly: the lists follow
             EditorEvent::LibraryChanged => {
@@ -2309,7 +2320,9 @@ impl Render for Workspace {
         self.sidebar_was_open = self.sidebar_open;
         self.sync_focus(window, cx);
         let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
-        let row_menu = self.render_row_menu(window, cx);
+        let mut row_menu = self.render_row_menu(window, cx);
+        row_menu.extend(self.render_cloud_pop(cx));
+        if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let resize = self.sidebar_open.then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(cx);

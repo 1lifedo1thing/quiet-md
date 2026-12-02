@@ -14,6 +14,8 @@
 
 #![allow(dead_code)] // Until the runtime and the interface are wired in (feat/cloud-sync).
 
+pub mod ui;
+
 use fdl_core::remote::cloud::api::{FileVersion, Library, Usage};
 use fdl_core::remote::cloud::conflict::Conflict;
 use fdl_core::remote::cloud::status::*;
@@ -85,6 +87,9 @@ impl Cloud {
 
     /// `https://app.quiet.md/account` (staging when the runtime points there).
     pub fn account_url() -> String { "https://app.quiet.md/account".into() }
+
+    /// One of `QUIET_CLOUD_FAKE`'s made-up states, for the 组件库 panel.
+    pub fn sample(state: &str) -> CloudStatus { fake_status(state) }
 }
 
 fn fake_status(state: &str) -> CloudStatus {
