@@ -1,6 +1,6 @@
 //! The window's parts for the keyboard: the sidebar, the header and the page. F6 and ⇧F6 take the
 //! focus to the next or previous part (VS Code's Focus Next Part, the browsers' F6), to its first
-//! control or, for a document, its caret; Esc in the sidebar or the header goes back to the
+//! control, for the sidebar its tree's cursor (`tree_keys`), for a document its caret; Esc in the sidebar or the header goes back to the
 //! document. Tab then walks the part's controls. Neither key reaches into the page's own: the editor
 //! keeps its Tab, Esc and Vim keys, F6 is the only key taken there. See docs/design/FOCUS.md.
 use crate::app::{View, Workspace};
@@ -50,7 +50,8 @@ impl Workspace {
     fn part_at(&self, window: &Window, cx: &App) -> Option<Part> {
         let p = &self.parts;
         if p.header.contains_focused(window, cx) { Some(Part::Header) }
-        else if p.sidebar.contains_focused(window, cx) { Some(Part::Sidebar) }
+        // the window's own keys are the sidebar's (its tree, `tree_keys`)
+        else if p.sidebar.contains_focused(window, cx) || (self.focus.is_focused(window) && self.parts_shown().contains(&Part::Sidebar)) { Some(Part::Sidebar) }
         else if p.page.contains_focused(window, cx) || self.editor.as_ref().is_some_and(|e| e.read(cx).focus.contains_focused(window, cx)) { Some(Part::Page) }
         else { None }
     }
@@ -69,6 +70,8 @@ impl Workspace {
             window.focus(&f, cx);
             return;
         }
+        // the sidebar's part is its tree, the cursor on the open page's row
+        if to == Part::Sidebar && self.enter_tree(window, cx) { return }
         let first = crate::design::focus::stops(Some(&handle), window).into_iter().next();
         match first {
             Some(f) => { window.focus(&f, cx); crate::design::focus::show(window); }

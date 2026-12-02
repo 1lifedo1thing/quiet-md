@@ -250,6 +250,29 @@ pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 
 impl Workspace {
+    /// The tree's rows as shown (folded folders' insides left out), each with its depth, for the
+    /// keys (`tree_keys`).
+    pub(crate) fn tree_rows(&self) -> Vec<(String, usize)> { self.drag_rows().iter().map(|r| (r.entry.id.clone(), r.depth)).collect() }
+    /// Whether row `id` opens (a folder, a page with child pages).
+    pub(crate) fn tree_opens(&self, id: &str) -> bool {
+        self.folder_drag.has_children(id) || self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some())
+    }
+    /// Row `i`'s box in the window as last laid out, the list scrolled as it is now.
+    pub(crate) fn tree_row_box(&self, i: usize) -> Option<Bounds<Pixels>> {
+        let rows = self.drag_rows();
+        let g = group_gaps(&rows);
+        let b = self.folder_drag.bounds.get()?;
+        let top = b.top() + (self.list_scroll.offset().y - self.folder_drag.measured_offset.get()) + px(i as f32 * PITCH + g.get(i + 1).copied().unwrap_or(0.));
+        Some(Bounds::new(point(b.left(), top), size(b.size.width, px(crate::sidebar::ROW_H))))
+    }
+    /// Scrolls the list so row `i` shows whole.
+    pub(crate) fn tree_reveal(&mut self, i: usize) {
+        let (Some(r), sb) = (self.tree_row_box(i), self.list_scroll.bounds()) else { return };
+        let mut o = self.list_scroll.offset();
+        if r.top() < sb.top() { o.y += sb.top() - r.top(); } else if r.bottom() > sb.bottom() { o.y -= r.bottom() - sb.bottom(); } else { return }
+        self.list_scroll.set_offset(o);
+    }
+
     fn drag_rows(&self) -> Rc<Vec<Row>> {
         let (key, order) = (self.list_key(), self.folder_page.order());
         let mut c = self.folder_drag.rows.borrow_mut();
@@ -872,7 +895,7 @@ impl Workspace {
     /// A click on a row. A folder opens its page and unfolds, like a page does;
     /// its chevron (or clicking the folder already shown) only folds and unfolds
     /// it, and ⌥ on the chevron does the same to every folder inside.
-    fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
         // A document with children opens; its chevron folds it.

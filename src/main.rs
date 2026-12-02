@@ -64,6 +64,7 @@ mod mermaid;
 mod on_top;
 mod focus;
 mod regions;
+mod tree_keys;
 mod printing;
 mod search;
 mod siyuan;

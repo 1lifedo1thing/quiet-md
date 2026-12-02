@@ -496,6 +496,9 @@ pub struct Workspace {
     pub dialog_focus: crate::design::DialogFocus,
     /// The sidebar, the header and the page, for F6 and Esc (`regions.rs`).
     pub(crate) parts: crate::regions::Parts,
+    /// The sidebar tree's keyboard cursor (`tree_keys`), and the row its ring is on this frame.
+    pub(crate) tree_cursor: Option<String>,
+    pub(crate) tree_lit: Option<String>,
     pub view: View,
     pub folder_page: crate::folder_page::FolderPage,
     pub settings_scroll: ScrollHandle,
@@ -838,6 +841,8 @@ impl Workspace {
             confirm_return: None,
             dialog_focus: crate::design::DialogFocus::new(cx),
             parts: crate::regions::Parts::new(cx),
+            tree_cursor: None,
+            tree_lit: None,
             view: View::Doc,
             folder_page: Default::default(),
             settings_scroll: ScrollHandle::new(),
@@ -2498,6 +2503,11 @@ impl Render for Workspace {
                 // The theme dropdown: ↑ ↓ preview, ↩ applies, Esc closes it (not 设置).
                 if (w.theme_menu.is_some() && w.theme_menu_key(&ev.keystroke.key, cx)) || (w.lang_menu.is_some() && w.lang_menu_key(&ev.keystroke.key, cx))
                     || (w.pref_menu.is_some() && w.pref_menu_key(&ev.keystroke.key, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
+                // the keys on the sidebar: its tree's cursor (`tree_keys`)
+                if w.view != View::Settings && w.focus.is_focused(window) && w.tree_key(&ev.keystroke, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

@@ -149,6 +149,7 @@ impl Workspace {
     }
 
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.tree_lit = self.tree_ring(window);
         self.more_bounds.borrow_mut().clear();
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
@@ -655,6 +656,8 @@ impl Workspace {
             .h(px(DOC_ROW_H))
             .w_full()
             .relative()
+            // the keyboard's cursor row (`tree_keys`)
+            .when(key == "doc" && self.tree_lit.as_deref() == Some(e.id.as_str()), |d| d.child(crate::design::focus::ring(ROW_R)))
             .children(crate::devtools::row_probe(display_title(&e.title)))
             .flex()
             .items_center()
