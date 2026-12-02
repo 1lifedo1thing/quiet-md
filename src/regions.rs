@@ -72,6 +72,13 @@ impl Workspace {
         }
         // the sidebar's part is its tree, the cursor on the open page's row
         if to == Part::Sidebar && self.enter_tree(window, cx) { return }
+        // a folder's page: its items (`page_keys`)
+        if to == Part::Page && self.view != View::Doc && self.page_nav.handle.is_rendered(window) {
+            window.focus(&self.page_nav.handle, cx);
+            crate::design::focus::show(window);
+            cx.notify();
+            return;
+        }
         let first = crate::design::focus::stops(Some(&handle), window).into_iter().next();
         match first {
             Some(f) => { window.focus(&f, cx); crate::design::focus::show(window); }

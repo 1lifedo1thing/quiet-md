@@ -384,7 +384,10 @@ impl Workspace {
         let grid = self.folder_page.grid && !children.is_empty();
         let body = if children.is_empty() {
             crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
-        } else if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
+        } else {
+            let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
+            self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)
+        };
         div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
     }
 

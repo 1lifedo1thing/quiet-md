@@ -499,6 +499,8 @@ pub struct Workspace {
     /// The sidebar tree's keyboard cursor (`tree_keys`), and the row its ring is on this frame.
     pub(crate) tree_cursor: Option<String>,
     pub(crate) tree_lit: Option<String>,
+    /// A folder page's items from the keyboard (`page_keys`).
+    pub(crate) page_nav: crate::page_keys::PageNav,
     pub view: View,
     pub folder_page: crate::folder_page::FolderPage,
     pub settings_scroll: ScrollHandle,
@@ -843,6 +845,7 @@ impl Workspace {
             parts: crate::regions::Parts::new(cx),
             tree_cursor: None,
             tree_lit: None,
+            page_nav: crate::page_keys::PageNav::new(cx),
             view: View::Doc,
             folder_page: Default::default(),
             settings_scroll: ScrollHandle::new(),
