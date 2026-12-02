@@ -332,6 +332,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "ToggleFullScreen" => (0, "进入 / 退出全屏", "Enter / exit full screen"),
         "OpenSettings" => (0, "打开设置", "Open Settings"),
         "ToggleSidebar" => (0, "展开 / 收起侧栏", "Show / hide sidebar"),
+        "RevealInSidebar" => (0, "在侧栏中显示", "Reveal in sidebar"),
         "ToggleFocus" => (1, "进入 / 退出专注模式", "Enter / exit Focus Mode"),
         "ToggleDarkMode" => (0, "切换深色 / 浅色", "Toggle dark mode"),
         "GoBack" => (0, "后退", "Back"),

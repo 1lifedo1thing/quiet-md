@@ -666,6 +666,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("进入 / 退出全屏", "Activar / salir de pantalla completa"),
     ("打开设置", "Abrir Ajustes"),
     ("展开 / 收起侧栏", "Mostrar / ocultar barra lateral"),
+    ("在侧栏中显示", "Mostrar en la barra lateral"),
     ("查看快捷键", "Ver atajos"),
     ("焦点移到下一个区域", "Enfocar el área siguiente"),
     ("焦点移到上一个区域", "Enfocar el área anterior"),

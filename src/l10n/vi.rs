@@ -1118,6 +1118,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("焦点移到下一个区域", "Chuyển tiêu điểm sang vùng tiếp theo"),
     ("焦点移到上一个区域", "Chuyển tiêu điểm sang vùng trước"),
     ("展开 / 收起侧栏", "Hiện / ẩn thanh bên"),
+    ("在侧栏中显示", "Hiện trong thanh bên"),
     ("查看快捷键", "Xem phím tắt"),
     ("打开 Markdown 文件", "Mở tệp Markdown"),
     ("导入文档", "Nhập tài liệu"),

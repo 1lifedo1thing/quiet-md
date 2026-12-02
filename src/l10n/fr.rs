@@ -687,6 +687,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("进入 / 退出全屏", "Activer / quitter le mode plein écran"),
     ("打开设置", "Ouvrir les réglages"),
     ("展开 / 收起侧栏", "Afficher / masquer la barre latérale"),
+    ("在侧栏中显示", "Afficher dans la barre latérale"),
     ("查看快捷键", "Afficher les raccourcis"),
     ("焦点移到下一个区域", "Activer la zone suivante"),
     ("焦点移到上一个区域", "Activer la zone précédente"),
