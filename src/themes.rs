@@ -341,9 +341,23 @@ static PLAIN: LazyLock<Style> = LazyLock::new(|| Style::plain(false));
 
 /// The theme being drawn.
 pub fn active() -> &'static Style {
+    #[cfg(test)]
+    if let Some(st) = TEST_STYLE.with(|t| t.get()) { return st }
     let p = ACTIVE.load(Ordering::Relaxed);
     if p.is_null() { &PLAIN } else { unsafe { &*p } }
 }
+#[cfg(test)]
+thread_local! { static TEST_STYLE: std::cell::Cell<Option<&'static Style>> = const { std::cell::Cell::new(None) }; }
+/// Tests: draw with `st` on this thread only (its base too, `settings::feishu`), leaving the app's theme alone.
+#[cfg(test)]
+pub fn with_style<R>(st: &'static Style, f: impl FnOnce() -> R) -> R {
+    let was = TEST_STYLE.with(|t| t.replace(Some(st)));
+    let r = f();
+    TEST_STYLE.with(|t| t.set(was));
+    r
+}
+#[cfg(test)]
+pub fn test_base() -> Option<bool> { TEST_STYLE.with(|t| t.get()).map(|st| st.feishu) }
 pub fn color(i: usize) -> Option<Hsla> {
     let c = active().tokens.get(i).copied().flatten().map(crate::theme::adapt)?;
     // a link is coloured text on the page: lifted until it reads in the dark, like `a.color`

@@ -755,6 +755,18 @@ fn span_color(spec: &TextSpec, m: &Marks) -> Hsla {
     if m.strike && !crate::settings::feishu() { c.opacity(c.a * 0.65) } else { c }
 }
 
+/// A run's highlight, dimmed in a quote like its ink.
+fn mark_bg(spec: &TextSpec, m: &Marks) -> Option<Hsla> {
+    m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c })
+}
+
+/// A run's ink and highlight as the page draws them. The folder page's cards colour their text
+/// with it too (`folder_page::thumb_runs`), so a note reads in the same colours in its card as open.
+pub fn run_colors(spec: &TextSpec, m: &Marks) -> (Hsla, Option<Hsla>) {
+    let (ink, bg) = (span_color(spec, m), mark_bg(spec, m));
+    (if bg.is_some() { crate::theme::on_mark(ink) } else { ink }, bg)
+}
+
 use crate::editor_ui::{cjk_punct_font, is_cjk_punct};
 
 /// A family the platform has: a missing one resolves to GPUI's last-resort
@@ -898,7 +910,7 @@ pub fn build_runs(
             if m.code && !spec.mono {
                 font.weight = if m.bold { bold_weight() } else { FontWeight::NORMAL };
             }
-            let background_color = m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c });
+            let background_color = mark_bg(spec, m);
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {
