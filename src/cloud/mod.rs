@@ -15,8 +15,6 @@
 //! `offline`, `full`. `QUIET_CLOUD_API` points the runtime at another
 //! service (staging: `https://staging.api.quiet.md`).
 
-// Some actions are called only by the interface (src/cloud/ui), which lands on its own line.
-#![allow(dead_code)]
 
 #[cfg(not(target_family = "wasm"))]
 mod auth;
@@ -34,12 +32,14 @@ use std::path::{Path, PathBuf};
 
 /// Which side a conflict bar's button keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum Keep { Mine, Theirs, Both }
 
 pub struct Cloud {
     status: CloudStatus,
     fake: bool,
     /// Conflict records per folder, counted when a sync settles (reading them each time would be slow).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     conflicts: HashMap<String, usize>,
 }
 
@@ -61,6 +61,9 @@ macro_rules! real {
     }};
 }
 
+// The interface (src/cloud/ui, its own line of work) is what calls most of these.
+#[allow(dead_code)]
+#[cfg_attr(target_family = "wasm", allow(unused_variables))]
 impl Cloud {
     pub fn status(cx: &App) -> &CloudStatus { &cx.global::<Cloud>().status }
 
