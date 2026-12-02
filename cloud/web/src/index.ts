@@ -57,6 +57,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/terms") return legal(req, env, "Terms of service", TERMS);
   if (p === "/status") return statusPage(req, env);
   if (p === "/signed-in" || p === "/auth/desktop-done") return desktopDone(url);
+  if (p === "/sign-in" || p === "/login") return redirect(`/${url.search}`);
   if (p === "/robots.txt") return new Response("User-agent: *\nDisallow: /account\nDisallow: /auth/\n", { headers: { "Content-Type": "text/plain" } });
 
   if (p === "/auth/google" && m === "GET") return googleStart(url, env);
