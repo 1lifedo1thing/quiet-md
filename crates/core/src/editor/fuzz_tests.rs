@@ -319,7 +319,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             if !headings.is_empty() {
                 let id = *rng.pick(&headings);
                 c.sel = Selection::caret(Pos::new(id, 0));
-                c.insert_text(*rng.pick(&["1.1. ", "1.1.1. "]));
+                c.insert_text(rng.pick(&["1.1. ", "1.1.1. "]));
                 c.markdown_block_shortcut();
             }
             "heading_number_shortcut".into()
