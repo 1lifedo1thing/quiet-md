@@ -25,6 +25,9 @@ pub const LARGE: u64 = 50 * 1024 * 1024;
 
 // ------------------------------------------------------------ what is synced
 
+/// The library's marker (format and id), the one file of `.quiet/` every device has.
+const FORMAT_FILE: &str = ".quiet/format.json";
+
 /// Whether `path` (relative to the library, with `/`) is a file Quiet
 /// manages and so goes to the remote (D10): documents, `.assets/` but its
 /// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
@@ -459,7 +462,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     for p in paths {
         let (b, l, r) = (base.get(p), ours.get(p), theirs.get(p));
         let act = if l == r { continue }
-            else if l == b { Act::Take(r.cloned()) }
+            // Joining a library (nothing synced yet), its marker is the library's, not the one
+            // Quiet just wrote in the folder it was downloaded into (a conflict nobody can act on).
+            else if l == b || (b.is_none() && r.is_some() && p == FORMAT_FILE) { Act::Take(r.cloned()) }
             else if r == b { Act::Push }
             else {
                 match (l, r) {

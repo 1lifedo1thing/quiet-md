@@ -269,3 +269,24 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 | M9 | 最低系统 | iOS 17 / iOS 18 | **iOS 17**，spike 时确认 `gpui_ios` 没用到 18 才有的接口 |
 | M10 | iOS 工程放哪 | 本仓库 `packaging/ios/` / 单独私有仓库 | **本仓库**，签名材料不进仓库 |
 | M11 | 是否先跑 1–3 天验证 | 先验证 / 直接开工 | **先验证**，第 1–2 天的结果足以决定 M1 |
+
+## 8. 官方云同步上 iOS（2026-12-03，`feat/mobile-sync`）
+
+iOS 改为只用官方云同步（cloud-sync.md），不再走第 6 节的 iCloud 容器方案。手机上只放账户里的云端文件夹。
+
+- **先登录**：首次打开是整屏登录页（`src/cloud/ui/mobile.rs` 的 `render_sign_in`）。登录后才进入应用。登录方式列在 `PROVIDERS` 里，目前只有 Google，Sign in with Apple 以后加一项即可。
+- **Google 登录**：和桌面版共用一套流程（`signin`：PKCE、本机回环端口、桌面 OAuth 客户端），只是页面开在 ASWebAuthenticationSession 弹层里（`src/ios_auth.rs`）。换取令牌后，端口把弹层带到 `quietmd://signed-in`，弹层自动关闭。不需要单独的 iOS OAuth 客户端。
+- **第一页是「文件夹」**（`render_cloud_home`，`phone_nav::Place::Home`）：
+  - 顶部是账户卡片：头像、名字、邮箱、用量。
+  - 下面先列「在这台 iPhone 上」，再列「只在云端」。轻点云端的文件夹，就下载到 App 的 Documents 并保持同步，下载完自动打开。
+  - iPad 侧栏底部常驻账户行（头像 + 名字），点它回到这一页。
+- **不建本地文档库**：iOS 不建默认库，也不放开始指南（`main.rs` 的 `local`），侧栏里也没有「添加文件夹」。
+- **引擎在 iOS 上**：
+  - HTTP 走 NSURLSession（`url_session::NsHttp`）。
+  - 会话存在数据保护钥匙串里（keyring-core + apple-native-keyring-store 的 `protected`）。
+  - 实时通道的 TLS 用 rustls + ring。
+- **App 容器换路径**：iOS 重装或更新时会给数据容器换一个新路径。folders.json、library.json 和云同步配置里记下的绝对路径，读取时由 `fdl_core::paths::rehome` 换到这次的 `HOME` 下。
+- **加入云端文件夹**：下载进来的文件夹里，Quiet 会先写好自己的 `.quiet/format.json`。首次同步时这个文件以云端为准（`engine.rs` 的 `FORMAT_FILE`），不算冲突。
+- **模拟器**：`CARGO_BUILD_JOBS=6 QUIET_CLOUD_API=https://staging.api.quiet.md packaging/ios/simulator.sh <UDID>`。
+  - 带上 `QUIET_CLOUD_TEST_SECRET` 和 `QUIET_CLOUD_TEST_EMAIL`，走 staging 的测试登录，不弹 Google。
+  - Google 的桌面密钥从钥匙串的 `quiet-google-desktop-secret` 读，编进 App。

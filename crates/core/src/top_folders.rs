@@ -128,7 +128,7 @@ impl TopFolders {
     }
 
     /// The list in `path`, if it is there and reads.
-    fn read_list(path: &Path) -> Option<Vec<TopFolderEntry>> { serde_json::from_slice::<FolderList>(&crate::vfs::read(path).ok()?).ok().map(|f| f.folders) }
+    fn read_list(path: &Path) -> Option<Vec<TopFolderEntry>> { serde_json::from_slice::<FolderList>(&crate::vfs::read(path).ok()?).ok().map(|f| f.folders.into_iter().map(|e| TopFolderEntry { path: crate::paths::rehome(e.path), ..e }).collect()) }
 
     /// The top-level folders as last left; the first run with top-level folders takes the library
     /// builds before it used, and the folders it had opened in place. With

@@ -30,6 +30,7 @@ rm -rf target/ios/$profile/Quiet.md.app
 mkdir -p $app
 cp target/aarch64-apple-ios-sim/$profile/quiet_md $app/quiet_md
 cp packaging/ios/Info.plist $app/
+packaging/ios/icons.sh $app
 codesign --force --sign - $app
 xcrun simctl install $dev $app
 log=${LOG:-target/ios/console.log}

@@ -13,7 +13,8 @@ use crate::app::{View, Workspace};
 use crate::settings::{display_title, tr};
 use crate::theme::Theme;
 use gpui::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place { Folder(String), Doc(String), Home }

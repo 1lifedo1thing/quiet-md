@@ -38,6 +38,8 @@ keyring = "=4.2.0"
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring-core = "=1.1.0"
 apple-native-keyring-store = { version = "=1.0.3", features = ["protected"] }
+# The live feed's TLS (tungstenite's rustls) picks its crypto from the features: ureq brings ring elsewhere.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 # The 数据表 file (`table::sqlite`); bundled, so the three platforms carry the same SQLite.
 # Cloud sync: the session in the system keychain, the live feed, the sign-in's PKCE.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

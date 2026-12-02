@@ -85,6 +85,15 @@ impl Workspace {
         }
     }
 
+    /// A cloud folder being downloaded into `dir` (`Cloud::download`): added as it is, without
+    /// the look-through (it is new and empty) or 已原位打开 (nothing was opened in place).
+    pub(crate) fn add_download_folder(&mut self, dir: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        match self.store.add_folder(dir) {
+            Ok(key) => self.folder_added(&key, window, cx),
+            Err(e) => self.add_failed(e, cx),
+        }
+    }
+
     fn folder_added(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
         self.folded_tops.remove(key);
         if self.store.set_active_top(key) { cx.defer(crate::settings::top_switched); }
@@ -296,6 +305,13 @@ impl Workspace {
     /// The sidebar with no top-level folder open: a way to open one (a new one is made in the open panel).
     pub(crate) fn empty_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, label: &'static str| crate::design::MenuItem::new(id).label(label);
+        // iOS holds the account's cloud folders: they come down from 文件夹, not from a folder picked here.
+        if crate::cloud::sync_first() {
+            return div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
+                .child(div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption())
+                    .child(tr("这台设备上还没有文件夹。在「文件夹」里轻点云端的文件夹，就会下载到这里。", "No folders on this device yet. Tap one of your cloud folders in Folders to download it here.")))
+                .child(button("empty-cloud-home", tr("文件夹", "Folders")).on_click(cx.listener(|w, _, window, cx| { w.folder_current = None; w.show_view(crate::app::View::Default, cx); let _ = window; })));
+        }
         div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
             .child(div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption())
                 .child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))

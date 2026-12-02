@@ -387,6 +387,22 @@ fn first_sync_three_ways() {
     assert_eq!(remote_text(&r), map(&[("周报.xml", "other"), ("自己的.md", "mine"), (".assets/a.png", "png")]));
 }
 
+/// A folder downloaded into (Quiet already wrote its own marker there) takes the library's
+/// marker: no conflict over `.quiet/format.json`, and ours goes nowhere.
+#[test]
+fn joining_takes_the_librarys_marker() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPhone"));
+    a.write(".quiet/format.json", "{\"format\":6,\"id\":\"lib\"}");
+    a.write("周报.xml", "a");
+    a.sync(&r);
+    b.write(".quiet/format.json", "{\"format\":6,\"id\":\"new\"}");
+    let o = b.sync(&r);
+    assert!(o.conflicts.is_empty(), "{:?}", o.conflicts);
+    assert_eq!(b.read(".quiet/format.json").as_deref(), Some("{\"format\":6,\"id\":\"lib\"}"));
+    assert_eq!(remote_text(&r)[".quiet/format.json"], "{\"format\":6,\"id\":\"lib\"}");
+    assert_eq!(b.read("周报.xml").as_deref(), Some("a"));
+}
+
 /// FORMAT 6: each device's shards go both ways, a shard per file as any
 /// other; the copy a conversion keeps and its half-made folder stay here.
 #[test]

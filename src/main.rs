@@ -294,8 +294,10 @@ fn main() {
     // opening the top-level folders (the guides come in the current format,
     // so a new library has nothing to upgrade) run beside GPUI's own
     // start-up, which takes longer; `start` waits for them.
-    let seed = (fixed || !existed) && (!scripted || selftest::active());
-    let first = !existed && !scripted && !fixed;
+    // iOS holds only the account's cloud folders (`cloud::sync_first`): no library of its own, no guides.
+    let local = !cloud::sync_first() || fixed;
+    let seed = local && (fixed || !existed) && (!scripted || selftest::active());
+    let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {
         if seed && let Err(err) = guides::initialize(&root, chinese) {

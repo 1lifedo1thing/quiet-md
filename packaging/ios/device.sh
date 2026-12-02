@@ -44,6 +44,7 @@ app=$out/Quiet.md.app
 rm -rf $app && mkdir -p $app
 cp target/aarch64-apple-ios/$profile/quiet_md $app/quiet_md
 cp packaging/ios/Info.plist $app/
+packaging/ios/icons.sh $app
 cp "$prov" $app/embedded.mobileprovision
 cat > $out/entitlements.plist <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

@@ -198,7 +198,7 @@ impl Workspace {
         crate::devtools::rows_begin(window);
 
         // Not in a phone's drawer: folders aren't added there.
-        let add = (!self.drawer(window)).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+        let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
         let header = self.sidebar_header(add, cx);
 
@@ -259,13 +259,27 @@ impl Workspace {
             Button::ghost(id).w(px(36.)).h(px(32.)).icon(if on { format!("{name}-filled") } else { name.to_string() }).selected(on).disabled(!enabled).tip(tip, None)
         };
         let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
+        // iOS: the account above 设置, always in reach, back to its folders (the cloud home) from anywhere.
+        let account = crate::cloud::sync_first().then(|| match &crate::cloud::Cloud::status(cx).account {
+            fdl_core::remote::cloud::status::AccountState::SignedIn { email, name, picture } => Some((if name.is_empty() { email.clone() } else { name.clone() }, picture.clone())),
+            fdl_core::remote::cloud::status::AccountState::Expired { email } => Some((email.clone(), None)),
+            _ => None,
+        }).flatten().map(|(who, picture)| {
+            let at_home = self.view == View::Default;
+            crate::design::focus::focusable(div().id("ft-account").h(px(ROW_H)).pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_pointer()
+                .text_size(px(theme::ui_font())).line_height(px(20.)).text_color(Theme::sidebar_text())
+                .when(at_home, |d| d.bg(Theme::sidebar_hover())).hover(|s| s.bg(Theme::sidebar_hover()))
+                .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(crate::design::Avatar::new(&who).picture(picture).sized(20.)))
+                .child(div().flex_1().min_w_0().truncate().child(who))
+                .on_click(cx.listener(|w, _, _, cx| { w.folder_current = None; w.show_view(View::Default, cx) })), ROW_R)
+        });
         // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
         let footer = div()
             .flex_none()
             .flex()
             .flex_col()
             .when(self.batch.is_none(), |d| {
-                d.child(footer_slot(
+                d.children(account.map(|a| div().pt(px(6.)).px(px(SB_X)).child(a))).child(footer_slot(
                     footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                         .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),
                 ))

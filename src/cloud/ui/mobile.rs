@@ -35,8 +35,9 @@ impl Provider {
 }
 
 thread_local! {
-    /// The cloud folder asked for (library id) while it downloads: opened once it is listed here.
-    static OPENING: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The cloud folder asked for while it downloads: opened once it is listed here, and kept in
+    /// 只在云端 with a spinner until then (the status lists it nowhere while it joins).
+    static OPENING: RefCell<Option<Library>> = const { RefCell::new(None) };
     static HOME_SCROLL: ScrollHandle = ScrollHandle::new();
 }
 
@@ -66,6 +67,10 @@ impl Workspace {
         let signing = matches!(Cloud::status(cx).account, AccountState::SigningIn);
         let error = Cloud::sign_in_error(cx).filter(|e| !e.contains("cancelled"));
         let col = (f32::from(vp.width) - 48.).min(380.);
+        // A phone keeps the buttons under the thumb; a tablet's tall screen keeps them with the words, the whole centred.
+        let phone = self.phone(window);
+        // Chinese and Japanese run the links into the sentence; other languages space them.
+        let spaced = !matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja);
         let button = |p: Provider, cx: &mut Context<Self>| div().id(p.id()).w(px(col)).h(px(52.)).flex_none().rounded(px(14.)).flex().items_center().justify_center().gap(px(10.))
             .bg(color::background()).border_1().border_color(color::border()).shadow(crate::design::shadow::frame())
             .text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
@@ -83,7 +88,7 @@ impl Workspace {
             .child(div().pt(px(20.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
             .child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
                 .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer.")))
-            .child(div().flex_1().min_h(px(32.)))
+            .child(if phone { div().flex_1().min_h(px(32.)) } else { div().h(px(40.)).flex_none() })
             .when(signing, |d| d.child(div().pb(px(16.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground())
                 .child(Spinner::new(16.).id("sign-in-spin")).child(tr("请在弹出的页面中完成登录", "Finish signing in on the page that opened"))))
             .children(error.map(|e| div().pb(px(16.)).max_w(px(col)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::destructive())
@@ -92,22 +97,26 @@ impl Workspace {
             .when(signing, |d| d.child(div().id("sign-in-cancel").mt(px(12.)).h(px(44.)).px(px(16.)).flex().items_center().cursor_pointer().active(|s| s.opacity(0.5))
                 .text_size(px(text(17.))).text_color(color::foreground()).child(tr("取消", "Cancel"))
                 .on_click(cx.listener(|_, _, _, cx| { Cloud::cancel_sign_in(cx); cx.notify(); }))))
-            .child(div().pt(px(20.)).max_w(px(col)).flex().flex_wrap().justify_center().gap_x(px(4.)).text_size(px(text(12.))).line_height(px(text(17.))).text_color(color::muted_foreground())
+            .child(div().pt(px(20.)).max_w(px(col)).flex().flex_wrap().justify_center().when(spaced, |d| d.gap_x(px(4.))).text_size(px(text(12.))).line_height(px(text(17.))).text_color(color::muted_foreground())
                 .child(tr("继续即表示你同意", "By continuing you agree to the"))
                 .child(link("sign-in-terms", tr("服务条款", "Terms of Service"), format!("{base}/terms"), cx))
                 .child(tr("和", "and"))
                 .child(link("sign-in-privacy", tr("隐私政策", "Privacy Policy"), format!("{base}/privacy"), cx)))
+            .when(!phone, |d| d.child(div().flex_1().min_h(px(24.))))
             .into_any_element()
     }
 
     /// Opens a cloud folder: its page when it is on this device, else brings it here first.
     fn open_cloud(&mut self, library: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         haptic(Haptic::Light);
-        let here = Cloud::status(cx).folders.iter().find(|f| f.library.as_deref() == Some(library)).map(|f| f.key.clone());
+        let s = Cloud::status(cx);
+        let here = s.folders.iter().find(|f| f.library.as_deref() == Some(library)).map(|f| f.key.clone());
+        let asked = s.elsewhere.iter().find(|l| l.id == library).cloned();
         match here {
             Some(key) => { OPENING.with_borrow_mut(|o| *o = None); self.open_folder(&crate::shared_store::top_row(&key), window, cx); }
             None => {
-                OPENING.with_borrow_mut(|o| *o = Some(library.to_string()));
+                let Some(asked) = asked else { return };
+                OPENING.with_borrow_mut(|o| *o = Some(asked));
                 Cloud::download(library, super::super::default_place(name), cx);
             }
         }
@@ -116,7 +125,7 @@ impl Workspace {
 
     /// A folder asked for has arrived (listed, linked): its page opens.
     fn follow_opening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(lib) = OPENING.with_borrow(|o| o.clone()) else { return };
+        let Some(lib) = OPENING.with_borrow(|o| o.as_ref().map(|l| l.id.clone())) else { return };
         let Some(key) = Cloud::status(cx).folders.iter().find(|f| f.library.as_deref() == Some(lib.as_str())).map(|f| f.key.clone()) else { return };
         let row = crate::shared_store::top_row(&key);
         if !self.entries.iter().any(|e| e.id == row) { return }
@@ -147,7 +156,7 @@ impl Workspace {
         let usage = s.usage.map(|u| (u.current + u.history, u.quota));
         let account = div().id("cloud-account").mx(px(16.)).px(px(16.)).py(px(14.)).rounded(px(14.)).bg(color::muted()).flex().items_center().gap(px(12.)).cursor_pointer().active(|s| s.opacity(0.6))
             .on_click(open_account)
-            .child(Avatar::new(&who).picture(picture.clone()).sized(48.))
+            .child(Avatar::new(&who).picture(picture.clone()).sized(48.).bg(color::background()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .when(!name.is_empty(), |d| d.child(div().text_size(px(text(17.))).line_height(px(text(22.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).truncate().child(name.clone())))
                 .child(div().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground()).truncate().child(email.clone()))
@@ -173,10 +182,10 @@ impl Workspace {
             let attention = attention(f, s.usage.map(|u| u.quota));
             let sub = match &attention { Some((m, _)) => m.clone(), None => state_line(f) };
             let lead = match &f.state {
-                SyncState::Syncing { phase, .. } if *phase != Phase::Checking => Spinner::new(16.).id(SharedString::from(format!("cloud-spin-{}", f.key))).into_any_element(),
-                SyncState::Offline => icon("cloud-slash", 16., color::muted_foreground()).into_any_element(),
-                SyncState::Attention(_) => crate::design::StatusDot::new().into_any_element(),
-                _ => div().into_any_element(),
+                SyncState::Syncing { phase, .. } if *phase != Phase::Checking => Some(Spinner::new(16.).id(SharedString::from(format!("cloud-spin-{}", f.key))).into_any_element()),
+                SyncState::Offline => Some(icon("cloud-slash", 16., color::muted_foreground()).into_any_element()),
+                SyncState::Attention(_) => Some(crate::design::StatusDot::new().into_any_element()),
+                _ => None,
             };
             let progress = progress(&f.state);
             div().id(SharedString::from(format!("cloud-here-{}", f.key))).relative().min_h(px(ROW_H)).pl(px(16.)).pr(px(12.)).py(px(10.)).flex().items_center().gap(px(12.)).cursor_pointer().active(|s| s.bg(color::accent()))
@@ -185,7 +194,7 @@ impl Workspace {
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                     .child(div().text_size(px(text(17.))).line_height(px(text(22.))).text_color(color::foreground()).truncate().child(ui_text(f.name.clone())))
                     .child(div().flex().items_center().gap(px(6.)).text_size(px(text(13.))).line_height(px(text(18.))).text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
-                        .child(lead).child(div().flex_1().min_w_0().truncate().child(sub)))
+                        .children(lead).child(div().flex_1().min_w_0().truncate().child(sub)))
                     .children(progress.map(|p| div().pt(px(4.)).child(Progress::new(p)))))
                 .child(icon("chevron-right", 18., color::muted_foreground()).flex_none())
                 .when(i + 1 < n_here, |d| d.child(line()))
@@ -193,7 +202,9 @@ impl Workspace {
         }).collect();
 
         // only in the cloud
-        let elsewhere: Vec<Library> = s.elsewhere.clone();
+        let mut elsewhere: Vec<Library> = s.elsewhere.clone();
+        if let Some(l) = &opening && !elsewhere.iter().any(|e| e.id == l.id) && !here.iter().any(|f| f.library.as_deref() == Some(l.id.as_str())) { elsewhere.insert(0, l.clone()) }
+        let opening = opening.map(|l| l.id);
         let n_else = elsewhere.len();
         let else_rows: Vec<AnyElement> = elsewhere.iter().enumerate().map(|(i, l)| {
             let (lib, name) = (l.id.clone(), l.name.clone());
@@ -214,7 +225,10 @@ impl Workspace {
                 .into_any_element()
         }).collect();
 
-        let empty = (n_here == 0 && n_else == 0 && matches!(s.account, AccountState::SignedIn { .. })).then(|| div().mx(px(32.)).pt(px(48.)).flex().flex_col().items_center().gap(px(10.))
+        // Before the account's first answer (its space comes with the list), a spinner, not 还没有文件夹.
+        let listing = n_here == 0 && n_else == 0 && s.usage.is_none() && matches!(s.account, AccountState::SignedIn { .. });
+        let loading = listing.then(|| div().pt(px(64.)).flex().justify_center().child(Spinner::new(20.).id("cloud-home-loading")));
+        let empty = (n_here == 0 && n_else == 0 && !listing && matches!(s.account, AccountState::SignedIn { .. })).then(|| div().mx(px(32.)).pt(px(48.)).flex().flex_col().items_center().gap(px(10.))
             .child(icon("cloud", 40., color::muted_foreground()))
             .child(div().text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("云端还没有文件夹", "No folders in the cloud yet")))
             .child(div().text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground())
@@ -230,6 +244,7 @@ impl Workspace {
                 .when(n_else > 0, |d| d.child(header(tr("只在云端", "Only in the cloud"))).child(group(else_rows))
                     .child(div().px(px(32.)).pt(px(8.)).text_size(px(text(13.))).line_height(px(text(18.))).text_color(color::muted_foreground())
                         .child(tr("轻点即可下载到这台设备，之后自动保持同步。", "Tap one to download it to this device; it stays in sync from then on."))))
+                .children(loading)
                 .children(empty)
                 .child(div().h(px(bottom + 32.))));
 

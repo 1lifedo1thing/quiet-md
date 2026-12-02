@@ -876,6 +876,7 @@ fn noproxy_host(e: &str) -> Option<String> {
 /// When the system cannot tell, the connection counts as free.
 mod network {
     #[derive(Clone, Copy, Debug, PartialEq)]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
     pub enum Net { Free, Metered, Offline }
 
     /// Network.framework's path monitor, started on first use; its handler keeps

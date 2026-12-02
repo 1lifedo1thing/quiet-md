@@ -241,10 +241,11 @@ pub fn download(library: &str, into: PathBuf, cx: &mut App) {
     if rt.token.is_none() || rt.joining.iter().any(|(_, l)| l == library) || rt.home.load().folders.iter().any(|l| l.library == library) { return }
     if let Err(e) = std::fs::create_dir_all(&into) { runtime::log(&format!("cloud: {}: {e}", into.display())); return }
     rt.joining.push((into.clone(), library.into()));
-    // Added as a folder picked in 添加文件夹 is; linked once it is listed.
-    if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, window, cx| w.add_folders(&[into], window, cx));
-    }
+    // Added as a folder picked in 添加文件夹 is; linked once it is listed. Deferred: the ask may come
+    // from inside the window (the phone's folder list), which can't be updated while it is.
+    cx.defer(move |cx| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+        let _ = h.update(cx, |w, window, cx| w.add_download_folder(&into, window, cx));
+    });
     adopt_downloads(cx);
     changed(cx)
 }

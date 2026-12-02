@@ -152,7 +152,9 @@ impl Home {
     pub fn objects(&self, user: &str) -> PathBuf { self.dir().join("objects").join(user) }
 
     pub fn load(&self) -> Config {
-        crate::vfs::read(self.config_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut c: Config = crate::vfs::read(self.config_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for l in &mut c.folders { l.path = crate::paths::rehome(std::mem::take(&mut l.path)) }
+        c
     }
 
     pub fn save(&self, c: &Config) -> Result<()> {
