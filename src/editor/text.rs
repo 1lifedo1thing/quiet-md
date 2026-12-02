@@ -366,6 +366,10 @@ pub struct RichTextElement {
     pub marked: Option<Range<usize>>,
     pub cache: LayoutCache,
     pub show_caret: bool,
+    /// Vim outside Insert: the caret covers the character under it.
+    pub block_caret: bool,
+    /// Vim 整行可视 (`V`): selected rows fill the block's width.
+    pub line_select: bool,
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
@@ -1246,7 +1250,10 @@ impl Element for RichTextElement {
             let _ = line.paint_background_rows(o, lh, &tops, gpui_align(line), Some(bounds), window, cx);
         }
         if let Some(sel) = &self.selection {
-            let rects = if self.text.is_empty() {
+            let rects = if self.line_select {
+                if self.text.is_empty() { vec![Bounds::new(bounds.origin, size(bounds.size.width, lh))] }
+                else { layout.rows.iter().filter(|r| r.range.start <= sel.end && (r.range.end > sel.start || r.range.start >= sel.start)).map(|r| Bounds::new(point(bounds.left(), bounds.top() + r.y), size(bounds.size.width, r.h))).collect() }
+            } else if self.text.is_empty() {
                 vec![Bounds::new(bounds.origin, size(px(5.), lh))]
             } else {
                 // Equations show their own selected background instead
@@ -1269,6 +1276,17 @@ impl Element for RichTextElement {
             for r in rects {
                 window.paint_quad(fill(r, Theme::selection()));
             }
+        }
+        // Vim's block caret, under the glyphs so the character stays readable.
+        if self.show_caret && self.block_caret && let Some(c) = self.caret {
+            let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
+            let next = crate::editor::core::next_grapheme(&self.text.text, c);
+            let w = (c < self.text.len() && !self.text.text[c..].starts_with('\n')).then(|| layout.rects_for(c..next).first().map(|r| r.size.width)).flatten()
+                .filter(|w| *w > px(0.)).unwrap_or(px(self.spec.size * 0.55));
+            let font_h = px(self.spec.size * 1.18);
+            let mut color = Theme::caret();
+            color.a = 0.35;
+            window.paint_quad(fill(Bounds::new(point(p.x, p.y + (lh - font_h) / 2.), size(w, font_h)), color).corner_radii(px(1.)));
         }
         for eq in prepaint.placed.iter().filter(|e| e.geom.ext.is_none()) {
             let ix = eq.geom.ix;
@@ -1341,6 +1359,7 @@ impl Element for RichTextElement {
             }
         }
         if self.show_caret
+            && !self.block_caret
             && let Some(c) = self.caret
         {
             let p = if self.text.is_empty() {
