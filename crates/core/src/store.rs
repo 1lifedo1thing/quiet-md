@@ -2288,9 +2288,11 @@ impl Store {
         let mention = |to: &str| self.index.get(to).filter(|m| !m.local() && !m.rel.is_empty())
             .map(|m| format!("{}{}", layout::relative(&from, &m.rel), if m.folder.is_some() { "/" } else { "" }));
         let mentions: Option<&dyn Fn(&str) -> Option<String>> = (base.is_none() && !self.flat).then_some(&mention);
+        // A file in an Obsidian vault (in this library) puts new attachments where the vault does (#513).
+        let attach = dir.and_then(|d| d.ancestors().find(|v| v.starts_with(&self.top_dir) && v.join(".obsidian").fs_is_dir())).map(crate::markdown::Attach::of);
         let out = crate::markdown::write_file_with(doc, front, &crate::markdown::Options {
             library_dir: Some(&self.top_dir), base: base.as_deref(), name: name.as_deref(), copied: copied.get(id), original: disk,
-            wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions, ..Default::default()
+            wiki: wiki.as_ref().map(|(d, v)| (d.as_path(), Some(v.as_path()))), dir, mentions, attach: attach.as_ref(), ..Default::default()
         });
         let bom = if disk.is_some_and(|d| d.starts_with('\u{feff}')) { "\u{feff}" } else { "" };
         (format!("{bom}{}", out.text), out.files)
@@ -3400,10 +3402,11 @@ impl Store {
         // formatting is the user's.
         let same = self.is_markdown(id) && disk.as_deref().is_some_and(|d| d == xml || self.parse_doc(id, d).is_ok_and(|was| self.serialize_doc(id, &was, Some(d)) == xml));
         if !same {
-            // Images and attachments first, so the file never links to a missing one.
-            if let Some(base) = self.base(id) {
+            // Images and attachments first, so the file never links to a missing one
+            // (beside a 本机文件, or in an Obsidian vault's attachment folder).
+            if let Some(base) = self.base(id).or_else(|| (!copies.is_empty()).then(|| self.path(id).parent().map(Path::to_path_buf)).flatten()) {
                 for (src, rel) in &copies {
-                    let to = base.join(rel);
+                    let to = crate::paths::resolve(rel, &base);
                     if !to.fs_exists() {
                         if let Some(dir) = to.parent() { crate::vfs::create_dir_all(dir)?; }
                         crate::vfs::copy(src, &to)?;
@@ -5000,15 +5003,22 @@ mod tests {
             crate::vfs::write(&asset, b"png").unwrap();
             doc.blocks.push(crate::model::Block::new(crate::model::BlockKind::Image { src_kind: "src".into(), src: asset.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None }, Default::default()));
             s.save(&id, &doc).unwrap();
-            let pasted = if id == local { "Embeds.assets/Embeds-1.png" } else { "../../.assets/pasted.png" };
-            let want = md.replace("\nend\n", "\nthe end\n").replace("![[red.png|300]]", "<img src=\"../attachments/red.png\" width=\"120\">") + &format!("\n![]({pasted})\n");
-            assert_eq!(crate::vfs::read_to_string(&file).unwrap(), want);
+            let text = crate::vfs::read_to_string(&file).unwrap();
+            let want = if id == local {
+                md.replace("\nend\n", "\nthe end\n").replace("![[red.png|300]]", "<img src=\"../attachments/red.png\" width=\"120\">") + "\n![](Embeds.assets/Embeds-1.png)\n"
+            } else {
+                // In a vault in the library: linked as the vault links, the pasted one copied where it keeps attachments (#513).
+                let name = text.lines().last().and_then(|l| l.strip_prefix("![[Pasted image ")).and_then(|l| l.strip_suffix(".png]]")).unwrap_or_default();
+                assert!(name.len() == 14 && v.join(format!("attachments/Pasted image {name}.png")).fs_is_file(), "{text}");
+                md.replace("\nend\n", "\nthe end\n").replace("![[red.png|300]]", "![[red.png|120]]") + &format!("\n![[Pasted image {name}.png]]\n")
+            };
+            assert_eq!(text, want);
             // Read back, the same pictures.
             let back = s.load_for_edit(&id, false).unwrap();
             let srcs: Vec<PathBuf> = back.blocks.iter().filter_map(|b| match &b.kind { crate::model::BlockKind::Image { src, .. } => Some(real(Path::new(src))), _ => None }).collect();
             assert_eq!(srcs.len(), 5);
             assert_eq!(srcs[1], real(&v.join("attachments/red.png")));
-            if id != local { assert_eq!(srcs[4], real(&asset)); }
+            if id != local { assert_eq!(srcs[4].parent().unwrap(), real(&v.join("attachments"))); }
         }
         let _ = crate::vfs::remove_dir_all(&outside);
     }
@@ -8122,6 +8132,55 @@ mod tests {
 
     /// `![[…]]` embeds of a page follow it as `[[…]]` links do; a vault set not to
     /// update links (Obsidian's `alwaysUpdateLinks`: false) keeps both as they are.
+    #[test]
+    fn pictures_in_an_obsidian_vault_go_where_the_vault_keeps_attachments() {
+        let lib = Lib::new("vault-attach");
+        let w = |rel: &str, text: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, text).unwrap(); };
+        w(".obsidian/app.json", r#"{"attachmentFolderPath":"attachments"}"#);
+        w("Notes/Page.md", "intro\n");
+        w("Plain/Doc.md", "intro\n");
+        let mut s = lib.open();
+        s.list();
+        let by_rel = |rel: &str, s: &Store| s.index.iter().find(|(_, m)| m.rel == rel).map(|(k, _)| k.clone()).unwrap();
+        // As pasting leaves them: a picture named by a uuid in `.assets`, one that came from a file, an attachment.
+        let assets = Store::assets_in(&lib.0);
+        let pasted = assets.join(format!("{}.png", uuid::Uuid::new_v4()));
+        let named = assets.join("1a2b3c4d-diagram.png");
+        crate::vfs::create_dir_all(&assets).unwrap();
+        for p in [&pasted, &named] { crate::vfs::write(p, b"png").unwrap(); }
+        w("attachments/diagram.png", "taken");
+        let page = by_rel("Notes/Page.md", &s);
+        let mut doc = s.load(&page).unwrap();
+        use crate::model::{Align, Block, BlockKind, RichText};
+        let img = |src: &Path| { let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None }, RichText::default()); b.align = Align::Center; b };
+        doc.blocks.push(img(&pasted));
+        doc.blocks.push(img(&named));
+        s.save(&page, &doc).unwrap();
+        let text = crate::vfs::read_to_string(lib.0.join("Notes/Page.md")).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("![[")).collect();
+        assert!(lines.len() == 2 && lines[0].starts_with("![[Pasted image 20") && lines[1] == "![[diagram 1.png]]", "{text}");
+        let name = lines[0].trim_start_matches("![[").trim_end_matches("]]");
+        assert!(lib.0.join("attachments").join(name).fs_is_file() && lib.0.join("attachments/diagram 1.png").fs_is_file());
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("attachments/diagram.png")).unwrap(), "taken");
+        // Saved again, the same copies: nothing more is made.
+        s.save(&page, &doc).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("Notes/Page.md")).unwrap(), text);
+        assert_eq!(crate::vfs::read_dir(lib.0.join("attachments")).unwrap().count(), 3);
+        // Read back, they are pictures (in the attachment folder).
+        let back = s.load(&page).unwrap();
+        assert_eq!(back.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count(), 2);
+
+        // Markdown links, beside the file, from the file.
+        w(".obsidian/app.json", r#"{"attachmentFolderPath":"./img","useMarkdownLinks":true,"newLinkFormat":"relative"}"#);
+        let plain = by_rel("Plain/Doc.md", &s);
+        let mut doc = s.load(&plain).unwrap();
+        doc.blocks.push(img(&named));
+        s.save(&plain, &doc).unwrap();
+        let text = crate::vfs::read_to_string(lib.0.join("Plain/Doc.md")).unwrap();
+        assert!(text.ends_with("![](img/diagram.png)\n"), "{text}");
+        assert!(lib.0.join("Plain/img/diagram.png").fs_is_file());
+    }
+
     #[test]
     fn a_new_library_keeps_its_local_files_out_of_git_once() {
         let lib = Lib::new("quiet-gitignore");
