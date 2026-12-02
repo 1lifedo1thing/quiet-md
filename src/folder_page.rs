@@ -14,7 +14,7 @@ use crate::model::BlockKind;
 use crate::search::doc_icon;
 use crate::store::Entry;
 use crate::editor::image::picture;
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 use crate::trash::{empty_state, list_header_text, row_hover, row_line};
 use crate::design::Popover;
 use crate::ui::{ROW_RADIUS, icon, ui_text};
@@ -255,16 +255,51 @@ const THUMB: f32 = 0.75;
 /// Long edge drawn for a picture `w` wide with this width / height `ratio`.
 fn thumb_long(w: f32, ratio: f32) -> f32 { (if ratio >= 1. { w } else { w / ratio }) * THUMB }
 
-fn thumb_block(b: &crate::model::Block, depth: usize, inherited: Hsla, quote: bool, th: &ThumbContent) -> AnyElement {
-    thumb_block_in(b, depth, inherited, quote, false, 0, th)
+fn thumb_block(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quote: bool, th: &ThumbContent) -> AnyElement {
+    thumb_block_in(b, depth, ink, quote, false, 0, th)
 }
 
-fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote: bool, cell: bool, list_depth: usize, th: &ThumbContent) -> AnyElement {
+/// The text colour of block `b` as the editor gives it (`spec_for`): the body ink, a heading's or a
+/// quote's own colour from the theme, a callout's text colour (`ink`) over them, a done to-do's last.
+fn thumb_spec(b: &crate::model::Block, ink: Option<Hsla>, quote: bool) -> crate::editor::text::TextSpec {
+    use crate::editor_theme::{self as theme, Theme};
+    let mut spec = crate::editor::text::TextSpec::body();
+    if let BlockKind::Heading { level, .. } = b.kind && let Some(c) = theme::heading_color(level) { spec.color = c; }
+    spec.dim_marks = quote;
+    if quote && !crate::settings::feishu() {
+        if let Some(c) = theme::style().color("quote.color") { spec.color = c; }
+        spec.italic = theme::style().flag("quote.italic");
+    }
+    if let Some(c) = ink { spec.color = c; }
+    if let BlockKind::Todo { done: true } = b.kind { spec.color = Theme::todo_done(); spec.strike_all = crate::settings::feishu() || theme::style().flag("done.strike"); }
+    spec
+}
+
+/// A card's text runs, coloured by the editor's own rule (`text::run_colors`): a note reads in the
+/// same colours in its card as open, whatever the theme, light or dark; the card only draws it smaller.
+fn thumb_runs(b: &crate::model::Block, spec: &crate::editor::text::TextSpec) -> Vec<TextRun> {
+    use crate::editor_theme as theme;
+    let s = bs::SCALE;
+    b.text.runs.iter().map(|r| {
+        let mut f = font(if r.marks.code { theme::MONO_FONT } else { theme::ui_family() });
+        f.weight = if r.marks.bold { FontWeight::BOLD } else { bs::weight(&b.kind) };
+        if r.marks.italic || spec.italic { f.style = FontStyle::Italic; }
+        let (ink, mark) = crate::editor::text::run_colors(spec, &r.marks);
+        TextRun { len: r.len, font: f, color: ink,
+            background_color: mark.or_else(|| r.marks.code.then(bs::code_surface)),
+            underline: (r.marks.underline || r.marks.link.is_some()).then_some(UnderlineStyle { thickness: px(s), color: None, wavy: false }),
+            strikethrough: (r.marks.strike || spec.strike_all).then_some(StrikethroughStyle { thickness: px(s), color: None }) }
+    }).collect()
+}
+
+fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quote: bool, cell: bool, list_depth: usize, th: &ThumbContent) -> AnyElement {
+    // The note's colours are the document theme's, as in the editor, not the window chrome's.
+    use crate::editor_theme::{self as theme, Theme, craft};
     let s = bs::SCALE;
     let metrics = bs::typography(&b.kind);
     let (font_size, line_height) = if cell && !matches!(b.kind, BlockKind::Heading { .. } | BlockKind::Code { .. }) { (14., 22.) } else { (metrics.size, metrics.line_height) };
-    let done = matches!(b.kind, BlockKind::Todo { done: true });
-    let color = if done { Theme::todo_done() } else { inherited };
+    let spec = thumb_spec(b, ink, quote);
+    let color = spec.color;
     let mut node = div().w_full().min_w_0().flex_none().flex().flex_col()
         .text_size(px(font_size * s)).line_height(px(line_height * s)).text_color(color)
         .when(b.kind.has_text(), |d| d.min_h(px(line_height * s)));
@@ -291,16 +326,19 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         BlockKind::Grid => node = node.flex_row().gap(px(20. * s)),
         BlockKind::Column { .. } => node = node.flex_1(),
         BlockKind::Quote => node = node.relative().py(px(bs::QUOTE_PAD * s)).pl(px(bs::QUOTE_INSET * s))
-            .child(div().absolute().left_0().top_0().bottom_0().w(px(bs::QUOTE_BAR * s)).rounded_full().bg(color)),
+            .child(div().absolute().left_0().top_0().bottom_0().w(px(bs::QUOTE_BAR * s)).rounded_full().bg(Theme::quote_bar())),
         BlockKind::Callout { emoji, bg, border, text_color, .. } => {
-            let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(bs::display_ink).unwrap_or(color);
+            let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).or(ink);
             let mut body = div().flex_1().min_w_0().flex().flex_col();
             if depth < 8 { for (i, child) in b.children.iter().enumerate() {
                 let gap = if i == 0 { 0. } else { bs::gap(&b.children[i - 1].kind).1.max(bs::gap(&child.kind).0) };
                 body = body.child(div().mt(px(gap * s)).child(thumb_block_in(child, depth + 1, tc, quote, cell, list_depth, th)));
             } }
-            let first_line = b.children.first().map(|b| bs::typography(&b.kind).line_height).unwrap_or(theme::BODY_LINE);
-            return node.relative().p(px(bs::INSET * s)).rounded(px(bs::CALLOUT_RADIUS * s)).border(px(s)).border_color(bs::border(border.as_ref().map(|c| c.0.as_str()))).bg(bs::fill(bg.as_ref().map(|c| c.0.as_str())))
+            let first_line = b.children.first().map(|b| bs::typography(&b.kind).line_height).unwrap_or(theme::body_line());
+            // the editor's fill and rim when the callout names none (render.rs)
+            let fill = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(craft::O50));
+            let rim = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(craft::O200));
+            return node.relative().p(px(bs::INSET * s)).rounded(px(bs::CALLOUT_RADIUS * s)).border(px(s)).border_color(rim).bg(fill)
                 .child(div().flex().gap(px(bs::ICON_GAP * s)).child(div().size(px(bs::ICON * s)).mt(px((first_line - bs::ICON) / 2. * s)).text_size(px(20. * s)).line_height(px(22. * s)).flex_none().child(emoji.clone())).child(body)).into_any_element();
         }
         BlockKind::Code { lang, caption, wrap, .. } => {
@@ -341,7 +379,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
                     .map(|d| match value.valign.as_deref() { Some("middle") => d.justify_center(), Some("bottom") => d.justify_end(), _ => d });
                 for (i, child) in value.blocks.iter().enumerate() {
                     let gap = if i == 0 { 0. } else { bs::gap(&value.blocks[i - 1].kind).1.min(6.).max(bs::gap(&child.kind).0.min(8.)) };
-                    col = col.child(div().mt(px(gap * s)).child(thumb_block_in(child, depth + 1, color, quote, true, 0, th)));
+                    col = col.child(div().mt(px(gap * s)).child(thumb_block_in(child, depth + 1, ink, quote, true, 0, th)));
                 }
                 table_el = table_el.child(col);
             }
@@ -378,18 +416,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         _ => {}
     }
     if b.kind.has_text() {
-        let runs = b.text.runs.iter().map(|r| {
-            let mut f = font(if r.marks.code { theme::MONO_FONT } else { theme::ui_family() });
-            f.weight = if r.marks.bold { FontWeight::BOLD } else { bs::weight(&b.kind) };
-            if r.marks.italic || quote { f.style = FontStyle::Italic; }
-            let mut ink = if r.marks.link.is_some() { Theme::link() } else { r.marks.text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(bs::display_ink).unwrap_or(color) };
-            if done { ink.a = 0.5; }
-            let mark = r.marks.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(bs::highlight);
-            TextRun { len: r.len, font: f, color: if mark.is_some() { crate::theme::on_mark(ink) } else { ink },
-                background_color: mark.or_else(|| r.marks.code.then(bs::code_surface)),
-                underline: (r.marks.underline || r.marks.link.is_some()).then_some(UnderlineStyle { thickness: px(s), color: None, wavy: false }),
-                strikethrough: (r.marks.strike || done).then_some(StrikethroughStyle { thickness: px(s), color: None }) }
-        }).collect::<Vec<_>>();
+        let runs = thumb_runs(b, &spec);
         let marker = match b.kind {
             BlockKind::Bullet => Some(div().w(px(24. * s)).h(px(line_height * s)).pl(px(4. * s)).flex_none().flex().items_center().child(match list_depth % 3 {
                 0 => div().size(px(5.5 * s)).rounded_full().bg(Theme::text_caption()),
@@ -411,7 +438,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         node = node.child(div().min_w_0().when(!matches!(b.kind, BlockKind::Grid), |d| d.mt(px(gap * s)))
             .when(nested, |d| d.pl(px(25. * s)))
             .when(matches!(b.kind, BlockKind::Grid), |d| d.flex().w_0().map(|mut d| { d.style().flex_grow = Some(match child.kind { BlockKind::Column { ratio } => ratio, _ => 1. }); d }))
-            .child(thumb_block_in(child, depth + 1, color, quote || matches!(b.kind, BlockKind::Quote), cell, list_depth + usize::from(nested), th)));
+            .child(thumb_block_in(child, depth + 1, ink, quote || matches!(b.kind, BlockKind::Quote), cell, list_depth + usize::from(nested), th)));
     } }
     node.into_any_element()
 }
@@ -426,10 +453,10 @@ impl SortDir {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title }
+pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title, Kind }
 impl PageSort {
-    fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title" } }
-    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "visited" => Self::Visited, _ => Self::Manual } }
+    fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title", Self::Kind => "kind" } }
+    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "kind" => Self::Kind, "visited" => Self::Visited, _ => Self::Manual } }
 }
 impl PageSort {
     fn label(self) -> &'static str {
@@ -439,10 +466,11 @@ impl PageSort {
             Self::Modified => "最近修改时间",
             Self::Created => "创建时间",
             Self::Title => "标题",
+            Self::Kind => "类型",
         }
     }
     /// The direction a column sorts by the first time it is picked.
-    fn default_dir(self) -> SortDir { if self == Self::Title { SortDir::Asc } else { SortDir::Desc } }
+    fn default_dir(self) -> SortDir { if matches!(self, Self::Title | Self::Kind) { SortDir::Asc } else { SortDir::Desc } }
     /// 手动排序 has no direction; the others do.
     fn directional(self) -> bool { self != Self::Manual }
 }
@@ -534,7 +562,7 @@ impl FolderPage {
             PageSort::Visited => Some(Col::Visited),
             PageSort::Modified => Some(Col::Modified),
             PageSort::Created => Some(Col::Created),
-            PageSort::Title | PageSort::Manual => None,
+            PageSort::Title | PageSort::Kind | PageSort::Manual => None,
         }
     }
 }
@@ -589,10 +617,22 @@ impl Order {
             PageSort::Visited => asc(visited(a).cmp(&visited(b))),
             PageSort::Modified => asc(a.meta.modified.cmp(&b.meta.modified)),
             PageSort::Created => asc(a.meta.created.cmp(&b.meta.created)),
+            PageSort::Kind => asc(kind_class(a).cmp(&kind_class(b)).then_with(|| fdl_core::natural::cmp(&a.title, &b.title))),
             PageSort::Manual => std::cmp::Ordering::Equal,
         };
         let group = if self.folders_first { b.meta.folder.is_some().cmp(&a.meta.folder.is_some()) } else { std::cmp::Ordering::Equal };
         group.then(order).then_with(|| a.meta.place().cmp(&b.meta.place())).then_with(|| a.id.cmp(&b.id))
+    }
+}
+
+/// 按类型: folders, documents, Markdown, 画板, then 数据表. Names order equals kinds.
+fn kind_class(e: &Entry) -> u8 {
+    use crate::store::DocKind;
+    match e.meta.kind {
+        _ if e.meta.folder.is_some() => 0,
+        DocKind::Doc => if e.meta.markdown { 2 } else { 1 },
+        DocKind::Board => 3,
+        DocKind::Table => 4,
     }
 }
 
@@ -854,7 +894,7 @@ impl Workspace {
             .sized(crate::design::ButtonSize::Xs)
             .relative()
             .icon("ellipsis")
-            .selected(open)
+            .has_popup().selected(open)
             .child(canvas(move |b, _, _| {
                 rec.borrow_mut().insert(key.clone(), b);
             }, |_, _, _, _| {}).absolute().inset_0())
@@ -1091,7 +1131,7 @@ impl Workspace {
                 for (i, block) in thumb.blocks.iter().enumerate() {
                     let (mt, _) = bs::gap(&block.kind);
                     let prev = if i == 0 { 0. } else { bs::gap(&thumb.blocks[i - 1].kind).1 };
-                    p = p.child(div().flex_none().mt(px(mt.max(prev) * bs::SCALE)).child(thumb_block(block, 0, Theme::text(), false, thumb)));
+                    p = p.child(div().flex_none().mt(px(mt.max(prev) * bs::SCALE)).child(thumb_block(block, 0, None, false, thumb)));
                 }
                 p
             }
@@ -1267,6 +1307,35 @@ mod sort_tests {
     }
 
     #[test]
+    fn kinds_group_then_sort_names() {
+        use crate::store::DocKind;
+        let mut folder = page("folder", "Same", 0, 0, 1, true);
+        let doc = page("doc", "Same", 0, 0, 2, false);
+        let mut md = page("md", "Same", 0, 0, 3, false);
+        let mut board = page("board", "Same", 0, 0, 4, false);
+        let mut table = page("table", "Same", 0, 0, 5, false);
+        md.meta.markdown = true;
+        board.meta.kind = DocKind::Board;
+        table.meta.kind = DocKind::Table;
+        // A folder's 正文 belongs with its folder, not with Markdown pages.
+        folder.meta.markdown = true;
+        let mut v = vec![table, board.clone(), md, doc, folder];
+        sort_entries(&mut v, Order { field: PageSort::Kind, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["folder", "doc", "md", "board", "table"]);
+        sort_entries(&mut v, Order { field: PageSort::Kind, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["table", "board", "md", "doc", "folder"]);
+        // The same kind is alphabetical, not its hand order.
+        let other = page("board2", "图2", 0, 0, 0, false);
+        board.title = "图10".into();
+        let mut v = vec![board, other];
+        sort_entries(&mut v, Order { field: PageSort::Kind, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["board2", "board"]);
+        assert_eq!(PageSort::of(PageSort::Kind.key()), PageSort::Kind);
+        assert_eq!(PageSort::Kind.default_dir(), SortDir::Asc);
+        assert!(PageSort::Kind.directional());
+    }
+
+    #[test]
     fn manual_order_is_the_sidebar_order() {
         let mut v = vec![
             page("a", "A", 10, 10, 2, false),
@@ -1313,11 +1382,77 @@ mod sort_tests {
             e
         };
         let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
-        for field in [PageSort::Title, PageSort::Modified, PageSort::Manual] {
+        for field in [PageSort::Title, PageSort::Kind, PageSort::Modified, PageSort::Manual] {
             for dir in [SortDir::Asc, SortDir::Desc] {
                 sort_entries(&mut v, Order { field, dir, folders_first: false });
                 assert_eq!(ids(&v), ["top:a", "top:b", "x"]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod thumb_color_tests {
+    use super::{thumb_runs, thumb_spec};
+    use crate::model::{Block, BlockKind, ColorName, Marks, RichText};
+    use gpui::{Hsla, TextRun};
+
+    const HUES: [&str; 7] = ["gray", "red", "orange", "yellow", "green", "blue", "purple"];
+
+    /// Every mark a note can colour text with, one span each.
+    fn sample() -> RichText {
+        let mut t = RichText::default();
+        let mut add = |m: Marks| t.push("Ab", m);
+        add(Marks::default());
+        for h in HUES {
+            add(Marks { text_color: Some(ColorName(h.into())), ..Default::default() });
+            for bg in [format!("light-{h}"), h.to_string()] {
+                add(Marks { bg_color: Some(ColorName(bg.clone())), ..Default::default() });
+                add(Marks { text_color: Some(ColorName(h.into())), bg_color: Some(ColorName(bg)), ..Default::default() });
+            }
+        }
+        add(Marks { link: Some("https://quiet.md".into()), ..Default::default() });
+        for m in [Marks { bold: true, ..Default::default() }, Marks { italic: true, ..Default::default() }, Marks { code: true, ..Default::default() }, Marks { strike: true, ..Default::default() }] { add(m); }
+        t
+    }
+
+    /// Each byte's ink and highlight.
+    fn per_byte(runs: &[TextRun]) -> Vec<(Hsla, Option<Hsla>)> {
+        runs.iter().flat_map(|r| std::iter::repeat_n((r.color, r.background_color), r.len)).collect()
+    }
+
+    /// A card colours a note's text exactly as the editor does, under every bundled theme, light and dark (the
+    /// cards once took the window's palette, so a theme's own colours — Craft's yellow, Feishu's hues — differed).
+    #[test]
+    fn cards_colour_text_as_the_editor() {
+        let text = sample();
+        for (id, css) in crate::themes::BUNDLED {
+            let st: &'static _ = Box::leak(Box::new(crate::themes::parse(css, &[]).unwrap().0));
+            for dark in [false, true] { crate::themes::with_style(st, || crate::theme::with_dark(dark, || {
+                for kind in [BlockKind::Text, BlockKind::Heading { level: 2, seq_auto: false }, BlockKind::Todo { done: true }] {
+                    for quote in [false, true] {
+                        let block = Block::new(kind.clone(), text.clone());
+                        let spec = thumb_spec(&block, None, quote);
+                        let card = per_byte(&thumb_runs(&block, &spec));
+                        let page = per_byte(&crate::editor::text::build_runs(&text, &spec, None, None));
+                        assert_eq!(card.len(), page.len());
+                        for (i, (c, p)) in card.iter().zip(&page).enumerate() {
+                            // inline code keeps the card's chip behind it; the editor paints its chip apart
+                            let code = text.spans().any(|(r, m)| m.code && r.contains(&i));
+                            assert_eq!(c.0, p.0, "{id} dark={dark} {kind:?} quote={quote}: ink at byte {i}");
+                            if !code { assert_eq!(c.1, p.1, "{id} dark={dark} {kind:?} quote={quote}: highlight at byte {i}"); }
+                        }
+                    }
+                }
+                // plain body text is the theme's ink, and a named colour is the theme's own
+                let plain = thumb_spec(&Block::new(BlockKind::Text, text.clone()), None, false);
+                assert_eq!(plain.color, crate::editor_theme::Theme::text(), "{id} dark={dark}");
+                for h in HUES {
+                    let m = Marks { text_color: Some(ColorName(h.into())), ..Default::default() };
+                    assert_eq!(crate::editor::text::run_colors(&plain, &m).0, crate::editor_theme::text_color(h).unwrap(), "{id} dark={dark} {h}");
+                    if let Some(own) = st.palette("color", h) { assert_eq!(crate::editor_theme::text_color(h), Some(own), "{id} {h}"); }
+                }
+            })); }
         }
     }
 }

@@ -168,7 +168,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
         Menu {
             name: {
                 use crate::settings::Lang as L;
-                match crate::settings::lang() { L::Zh => "显示", L::ZhTw => "顯示", L::En => "View", L::Ja => "表示", L::Ko => "보기", L::Fr => "Présentation", L::Es => "Visualización", L::Ar => "عرض", L::Tr => "Görüntü" }.into()
+                match crate::settings::lang() { L::Zh => "显示", L::ZhTw => "顯示", L::En => "View", L::Ja => "表示", L::Ko => "보기", L::Fr => "Présentation", L::Es => "Visualización", L::Ar => "عرض", L::Tr => "Görüntü", L::Vi => "Xem" }.into()
             },
             items: vec![
                 MenuItem::action(tr("放大", "Zoom In"), crate::zoom::ZoomInText),
@@ -179,6 +179,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
             ],
             disabled: false,
         },
+        crate::nav_history::menu(),
         Menu {
             name: tr("窗口", "Window").into(),
             items: vec![
@@ -204,7 +205,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-]", ToggleSidebar, None),
+        KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-j", FocusSearch, None),
         KeyBinding::new("cmd-f", FindInDoc, None),
@@ -257,6 +258,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::typewriter::bind_keys(cx);
     crate::zoom::bind_keys(cx);
     crate::focus::bind_keys(cx);
+    crate::nav_history::bind_keys(cx);
 }
 
 /// 退出: the open document is saved first; when that fails its dialog asks
@@ -336,6 +338,8 @@ pub enum Confirm {
     RemoveFolder(String, String),
     /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
     RemoveFromCloud(String, String),
+    /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
+    Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?
     Import { what: DropImport, target: crate::sidebar_drop::SidebarDropAt },
     /// 添加文件夹… on a code project or a very big folder: add it? The first one is asked about.
@@ -425,7 +429,9 @@ pub struct Workspace {
     /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
     pub(crate) for_files: bool,
     pub folder_current: Option<String>,
-    pub create_menu: Option<(Option<String>, Point<Pixels>)>,
+    /// The 新建 menu open: the folder it creates in, where it hangs, and the "+" it hangs from (its
+    /// key), which shows open by that key rather than by matching where it now sits.
+    pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -451,6 +457,8 @@ pub struct Workspace {
     pub conflicts_for: Option<(String, usize)>,
     pub rename: Option<Rename>,
     pub(crate) file_history: crate::file_history::FileHistory,
+    /// 前往 › 后退 / 前进.
+    pub(crate) nav: crate::nav_history::NavHistory,
     /// Last-frame bounds of each row's "…" button, to hang its menu from.
     pub more_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Header "…" menu and its open submenu.
@@ -805,6 +813,7 @@ impl Workspace {
             conflicts_for: None,
             rename: None,
             file_history: Default::default(),
+            nav: Default::default(),
             more_bounds: Default::default(),
             doc_menu: false,
             on_top: false,
@@ -1258,6 +1267,7 @@ impl Workspace {
         // Web images pasted earlier whose download landed after it closed (#220).
         if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.adopt_remote(cx)); }
         crate::quick_note::used(id, cx);
+        self.nav.visit(id);
         self.reveal_in_tree(id);
         self.sync_sub_pages(cx);
         self.status = SaveStatus::Idle;
@@ -1273,7 +1283,7 @@ impl Workspace {
     /// one made from the 新建 menu) in the current place.
     pub fn new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = self.creation_parent();
-        self.create_doc(crate::settings::quick_new_markdown(), parent, window, cx);
+        self.create_doc(self.quick_markdown(parent.as_deref()), parent, window, cx);
     }
 
     /// A 快速笔记 window's own note: in the top-level folder Settings › 文档库 picks (2.8),
@@ -1290,7 +1300,7 @@ impl Workspace {
             })
         };
         let title = crate::time::expand_date(p.quick_note_name.trim(), now);
-        self.create_titled(crate::settings::quick_new_markdown(), parent, title.clone(), window, cx);
+        self.create_titled(self.quick_markdown(parent.as_deref()), parent, title.clone(), window, cx);
         self.quick_made = self.current.clone().map(|id| (id, title));
     }
 
@@ -2168,7 +2178,7 @@ impl Workspace {
                         .no_drag()
                         .ml(px(4.))
                         .icon("sidebar")
-                        .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+                        .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
                 .when_some(pill, |d, p| d.child(div().ml(px(8.)).flex().child(p)))
@@ -2224,7 +2234,7 @@ impl Workspace {
                         seg("doc-new", "plus").tip(crate::settings::tr("新建文档", "New document"), None).on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx))),
                     )
                     .child(
-                        seg("doc-search", "search")
+                        seg("doc-search", "search").has_popup()
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)
                             .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(FocusSearch), cx))),
                     )
@@ -2234,7 +2244,7 @@ impl Workspace {
                             // from this button's right edge.
                             seg("doc-more", "ellipsis")
                                 .relative()
-                                .selected(self.doc_menu)
+                                .has_popup().selected(self.doc_menu)
                                 .when(!self.doc_menu, |d| d.tip(crate::settings::tr("更多", "More"), None))
                                 .child(canvas(move |b, _, _| record_more.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                                 // Toggle on mouse-down from the render-time state: the menu's outside-press
@@ -2443,6 +2453,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &OpenSettings, _, cx| w.show_view(View::Settings, cx)))
             .on_action(cx.listener(|w, _: &OpenAbout, _, cx| w.open_settings(crate::settings::Page::About, cx)))
             .on_action(cx.listener(|w, _: &CheckForUpdates, _, cx| { w.open_settings(crate::settings::Page::About, cx); crate::update::check(true, cx); }))
+            .on_action(cx.listener(|w, _: &crate::nav_history::GoBack, window, cx| w.go(crate::nav_history::Dir::Back, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::nav_history::GoForward, window, cx| w.go(crate::nav_history::Dir::Forward, window, cx)))
             .on_action(cx.listener(|w, _: &NewDoc, window, cx| w.new_doc(window, cx)))
             .on_action(cx.listener(|w, _: &ImportDoc, window, cx| w.open_import(window, cx)))
             .on_action(cx.listener(|w, _: &OpenFile, window, cx| w.open_file_dialog(window, cx)))

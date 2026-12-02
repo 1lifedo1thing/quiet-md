@@ -55,6 +55,7 @@ mod modes;
 mod typewriter;
 mod zoom;
 mod import_sources;
+mod nav_history;
 #[cfg(target_os = "macos")]
 mod native_header;
 #[cfg(not(target_os = "macos"))]

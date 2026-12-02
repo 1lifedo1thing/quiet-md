@@ -32,6 +32,8 @@ Quiet.md/
     └── before-folders-4/   Pre-migration layout backup, removed after 30 days
 ```
 
+A document's right-click menu converts it between the two formats (`Store::convert`). The new file takes the old one's name, with a numbered suffix if that name is taken, and keeps the document's ID, so its place, settings and history stay with it. The old body is saved as a version and the old file goes to the trash as a separate page. Mentions, links and `[[…]]` naming the old file follow it to the new one, as for a rename. A folder's own document (`Plan/Plan.xml`) stays DocxXML; its child pages can each be converted on their own. Before converting to Markdown, the app lists what the file can't keep (`markdown::losses`, checked against what the writer and reader actually do). Going the other way, it warns if the file has front matter.
+
 The scanner recursively finds the files a folder shows (below), including files added in Finder. It skips names beginning with a dot, including `.quiet`, `.assets`, `.git` and `.obsidian`. Window dimensions belong to the device and live in local application data. Standalone whiteboards use official Excalidraw JSON and take their title from the filename. Older versions skip this extension. The write lock allows multiple app instances. It is local to the computer, in the application data folder (`quiet-md/locks/<library id>.lock`, the id in `format.json`, so every copy of the app and the CLI opening the folder share it), and is held briefly for each write: a lock inside the library would only sync to other devices and lock nothing there. A FORMAT 4 library also takes `.quiet/.lock`, which older versions use.
 
 ### What a folder shows
@@ -200,6 +202,14 @@ A Markdown page is written as standard Markdown (`markdown::write_file`): one bl
 - **Spaces at the end of a line** (and a paragraph of only spaces, a no-break space, a tab) keep the last one as a character reference: `  &#32;` for three spaces, `&#160;`. Spaces at the start of a line are written as they are and read as they are.
 - **A line break inside a block** (Shift + Enter) is `<br>`; `<br/>` and `<br />` read the same.
 - **Text that would read as one of these** is escaped: a paragraph saying `&nbsp;` is `\&nbsp;`, `&#32;` in text is `\&#32;`, `<br>` is `\<br>`.
+
+**An edited block keeps how the file wrote it.** A block that did change is written in standard form, then given back what the file had where that reads the same (`markdown::as_written`): the list marker of each line (`*`, `+`, `1)`, `[X]`), tabs for nesting, a `~~~` fence and the language name as written (an unknown one, such as `dataview`, unchanged), quote lines without `>` blank lines, a table's alignment row. Of the escapes standard form adds, only the ones the reader needs stay (`least_escaped`, judged by reading the result back); escapes the author wrote stay too. Text at the start of a line that would open a block (`1.`, `#`, `-`, `>`) is escaped. The result is read back before it is written; if it does not read as the document, the edited blocks are written fully escaped, and only then is the whole file written in standard form — not even then where standard form misreads too, so untouched lines are never given up for a form that is wrong anyway.
+
+In a file, `~x~` is text (pasted Markdown still reads it as a strikethrough), a heading has at most six `#`, and a fence label names a language only by its exact name or alias.
+
+**In an Obsidian vault** (a folder above the file holds `.obsidian/`), `.obsidian/app.json` is read, never written:
+- `alwaysUpdateLinks: false`: renaming or moving a page does not rewrite the `[[…]]` links and `![[…]]` embeds that name it; otherwise both are rewritten.
+- `attachmentFolderPath`, `useMarkdownLinks`, `newLinkFormat`: a library picture or file a Markdown file in the vault uses is copied, when the file is saved, to the attachment folder (a pasted picture named `Pasted image YYYYMMDDHHMMSS`, a clash numbered ` 1`), and linked as `![[…]]` or `![](…)` by the shortest unique path, from the vault's top, or from the file, as the vault is set. A picture without a caption is linked that way too when its block changes.
 
 Reading, `&#…;` and `&#x…;` anywhere in a line are the characters they name. Older builds read these lines as the text they spell (`&nbsp;`, `&#32;`, `<br>`); the library layout is unchanged, so `store::FORMAT` is too.
 

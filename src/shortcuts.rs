@@ -48,12 +48,31 @@ pub fn init(cx: &mut App) {
     // Older builds' 快速新建笔记 switch, left off: its key cleared instead, once.
     let mut p = crate::settings::prefs();
     if migrate_quick_switch(&mut custom, p.quick_hotkey) && write(&custom).is_ok() { p.quick_hotkey = true; let _ = crate::settings::save(&p); }
+    let custom = yield_to_custom(&base, custom);
     cx.set_global(Shortcuts { base, custom });
     rebuild(cx);
 }
 
+/// The user's keys are kept by action name, so a new default never replaces
+/// them; but a default that now lands on one of them (⌘⌥B taken for
+/// 展开 / 收起侧栏 after the user gave it to another action) goes unset, as
+/// 设置 does when it records a taken key. Only in memory: shortcuts.json is
+/// left as the user wrote it.
+fn yield_to_custom(base: &[KeyBinding], mut custom: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let taken: Vec<(String, Vec<Keystroke>)> = custom.iter().filter(|(_, k)| !k.is_empty()).filter_map(|(id, k)| Some((id.clone(), sequence(k).ok()?))).collect();
+    for b in base {
+        let name = b.action().name();
+        if label(name).is_none() || custom.contains_key(name) { continue; }
+        let keys = b.keystrokes().iter().map(AsKeystroke::as_keystroke).cloned().collect::<Vec<_>>();
+        if taken.iter().any(|(id, k)| id != name && overlaps(&keys, k)) { custom.insert(name.into(), String::new()); }
+    }
+    custom
+}
+
 #[cfg(any(test, not(target_os = "macos")))]
 fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
+    // Vim's Ctrl keys (and its Ctrl+[ Esc) are Vim's on every platform.
+    if binding.predicate().is_some_and(|p| p.to_string().contains("EditorVim")) && !binding.keystrokes().iter().any(|k| k.modifiers().platform) { return Some(binding) }
     let keys = binding.keystrokes().iter().map(|k| unparse(k).replace("win-", "cmd-").replace("super-", "cmd-")).collect::<Vec<_>>().join(" ");
     // Cocoa's control-key navigation conflicts with PC editing shortcuts.
     if matches!(keys.as_str(), "ctrl-a" | "ctrl-b" | "ctrl-d" | "ctrl-e" | "ctrl-f" | "ctrl-h" | "ctrl-n" | "ctrl-p" | "ctrl-backspace") { return None; }
@@ -61,6 +80,9 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     if keys == "cmd-backspace" { return None; }
     // Ctrl+Shift+C is 行内代码 there, so 复制为 Markdown takes M. Not Ctrl+Alt:
     // Windows reads Ctrl+Alt as AltGr, which types a letter on many layouts (#290).
+    // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer:
+    // kept as written (Alt with an arrow is otherwise Ctrl, the word moves).
+    if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right") { return load(&keys, &binding); }
     let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() } else { keys.split(' ').map(|key| match key {
         "cmd-left" => "home".into(), "cmd-right" => "end".into(),
         "cmd-shift-left" => "shift-home".into(), "cmd-shift-right" => "shift-end".into(),
@@ -134,6 +156,58 @@ mod tests {
         assert_ne!(copy.keystrokes(), code.keystrokes());
         let md = pc_binding(KeyBinding::new("cmd-shift-c", crate::editor::keymap::CopyMarkdown, Some("Editor"))).unwrap();
         assert_eq!(md.keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["ctrl-shift-m"]);
+    }
+    /// 后退 / 前进: Alt+← / Alt+→ on PCs, which no PC-mapped key takes (word
+    /// moves become Ctrl+←/→ there).
+    #[test]
+    fn pc_back_and_forward_are_alt_arrows() {
+        use crate::nav_history::{GoBack, GoForward};
+        let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>();
+        assert_eq!(keys(KeyBinding::new("cmd-[", GoBack, None)), ["ctrl-["]);
+        assert_eq!(keys(KeyBinding::new("cmd-]", GoForward, None)), ["ctrl-]"]);
+        assert_eq!(keys(KeyBinding::new("alt-left", GoBack, None)), ["alt-left"]);
+        assert_eq!(keys(KeyBinding::new("alt-right", GoForward, None)), ["alt-right"]);
+        assert_eq!(keys(KeyBinding::new("cmd-alt-b", crate::app::ToggleSidebar, None)), ["ctrl-alt-b"]);
+        for words in [KeyBinding::new("alt-left", crate::editor::keymap::WordLeft, Some("Editor")), KeyBinding::new("alt-right", crate::input::WordRight, Some("TextField"))] {
+            assert_ne!(pc_binding(words).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["alt-left"]);
+        }
+    }
+    /// Vim's Ctrl keys stay Ctrl everywhere (Ctrl+D is not dropped as Cocoa's delete, Ctrl+[ is
+    /// not 后退); its ⌘Z becomes the platform's undo key as the editor's does.
+    #[test]
+    fn vim_ctrl_keys_stay_as_written_on_pcs() {
+        use crate::editor::keymap::{Escape, Undo, VimCtrlD, VimCtrlO};
+        let v = Some("EditorVim");
+        let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>();
+        assert_eq!(keys(KeyBinding::new("ctrl-d", VimCtrlD, v)), ["ctrl-d"]);
+        assert_eq!(keys(KeyBinding::new("ctrl-o", VimCtrlO, v)), ["ctrl-o"]);
+        assert_eq!(keys(KeyBinding::new("ctrl-[", Escape, v)), ["ctrl-["]);
+        assert_eq!(keys(KeyBinding::new("cmd-z", Undo, v)), ["ctrl-z"]);
+        // The Editor's own Ctrl+D (Cocoa's delete) still goes off the Mac.
+        assert!(pc_binding(KeyBinding::new("ctrl-d", crate::editor::keymap::Delete, Some("Editor"))).is_none());
+    }
+    /// Keys the user set are kept by action name: moving 展开 / 收起侧栏 to
+    /// ⌘⌥B and giving ⌘[ / ⌘] to 后退 / 前进 leaves them as they were, and a
+    /// new default landing on one of them yields.
+    #[test]
+    fn new_defaults_keep_custom_keys() {
+        use super::{Shortcuts, yield_to_custom, default_key};
+        use crate::{app::{ToggleSidebar, FocusSearch}, nav_history::{GoBack, GoForward}};
+        let base = vec![KeyBinding::new("cmd-alt-b", ToggleSidebar, None), KeyBinding::new("cmd-\\", ToggleSidebar, None), KeyBinding::new("cmd-[", GoBack, None), KeyBinding::new("cmd-]", GoForward, None), KeyBinding::new("cmd-j", FocusSearch, None)];
+        let custom = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, k)| (a.to_string(), k.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        // A sidebar key of the user's own, and 搜索文档 unset: both kept.
+        let mine = custom(&[("workspace::ToggleSidebar", "cmd-shift-s"), ("workspace::FocusSearch", "")]);
+        let s = Shortcuts { custom: yield_to_custom(&base, mine.clone()), base: base.clone() };
+        assert_eq!(s.custom, mine);
+        // default_key renders in the host's notation (gpui unparse for
+        // HOST_OS): cmd on macOS, win on Windows, super on Linux.
+        let host = |mac_key: &str| if cfg!(target_os = "macos") { mac_key.to_string() } else if cfg!(target_os = "windows") { mac_key.replace("cmd", "win") } else { mac_key.replace("cmd", "super") };
+        assert_eq!(default_key(&s, "workspace::ToggleSidebar"), host("alt-cmd-b"));
+        assert_eq!(default_key(&s, "nav_history::GoBack"), host("cmd-["));
+        // 搜索文档 moved by the user to ⌘[: 后退 gives it up, 前进 keeps ⌘].
+        let mine = custom(&[("workspace::FocusSearch", "cmd-[")]);
+        let s = Shortcuts { custom: yield_to_custom(&base, mine), base };
+        assert_eq!(s.custom, custom(&[("workspace::FocusSearch", "cmd-["), ("nav_history::GoBack", "")]));
     }
 }
 /// Mac key notation (⌘ ⌥ ⇧ ⌃, "⌘ + Shift + 7") as Windows writes it, the way
@@ -250,6 +324,8 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "ToggleSidebar" => (0, "展开 / 收起侧栏", "Show / hide sidebar"),
         "ToggleFocus" => (1, "进入 / 退出专注模式", "Enter / exit Focus Mode"),
         "ToggleDarkMode" => (0, "切换深色 / 浅色", "Toggle dark mode"),
+        "GoBack" => (0, "后退", "Back"),
+        "GoForward" => (0, "前进", "Forward"),
         "FocusSearch" => (0, "搜索文档", "Search documents"),
         "ToggleShortcuts" => (0, "查看快捷键", "Show shortcuts"),
         "OpenFile" => (1, "打开 Markdown 文件", "Open Markdown file"),
