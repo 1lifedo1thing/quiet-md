@@ -2504,7 +2504,9 @@ impl Render for Workspace {
             // own action, which runs before any key listener, and spends it selecting the block: take
             // the action on its way down while a menu is open (a switch row keeps the menu open, so
             // Esc is how it goes).
-            .capture_action(cx.listener(|w, _: &crate::editor::keymap::Escape, _, cx| {
+            .capture_action(cx.listener(|w, _: &crate::editor::keymap::Escape, window, cx| {
+                // a row's menu (sidebar, folder page, right-click) or the 新建 menu: Esc shuts it first
+                if w.close_list_menus(window, cx) { cx.stop_propagation(); return; }
                 if w.doc_menu || w.mode_menu {
                     w.mode_menu = false;
                     w.doc_menu = false;
@@ -2551,14 +2553,15 @@ impl Render for Workspace {
                 if ev.keystroke.key == "escape" && w.focus_mode.on() && !w.search_open && !w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) {
                     w.leave_focus(window, cx); cx.stop_propagation(); return;
                 }
+                // Esc shuts a row's menu or the 新建 menu (Radix's DropdownMenu), in 批量操作 or not
+                if ev.keystroke.key == "escape" && !w.search_open && w.rename.is_none() && w.close_list_menus(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key != "escape" || w.batch.is_none() || w.search_open || w.rename.is_some() {
                     return;
                 }
-                if w.row_menu.is_some() {
-                    w.row_menu = None;
-                } else {
-                    w.batch = None;
-                }
+                w.batch = None;
                 cx.stop_propagation();
                 cx.notify();
             }))

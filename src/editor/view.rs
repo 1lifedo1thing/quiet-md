@@ -777,13 +777,19 @@ impl Editor {
     }
 
     fn guard(&self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if self.focus.is_focused(window) {
+        // a right-click or block menu is in front: the page takes no keys (Radix's menu has them)
+        if self.menu_holds_keys() && self.focus.is_focused(window) {
+            false
+        } else if self.focus.is_focused(window) {
             true
         } else {
             cx.propagate();
             false
         }
     }
+
+    /// The right-click menu or a block handle's menu is open: keys don't reach the page behind it.
+    fn menu_holds_keys(&self) -> bool { matches!(self.menu, Some(Menu::Ctx { .. } | Menu::Block { .. })) }
 
     pub(super) fn set_caret(&mut self, p: Pos, extend: bool) {
         self.core.cell_sel = None;
@@ -2044,6 +2050,10 @@ impl Editor {
     }
 
     fn on_escape(&mut self, _: &k::Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_holds_keys() && self.focus.is_focused(window) {
+            self.menu = None;
+            return cx.notify();
+        }
         if !self.guard(window, cx) {
             return;
         }
@@ -3204,7 +3214,7 @@ impl EntityInputHandler for Editor {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pointer_hidden = true;
-        if self.core.in_block_mode() {
+        if self.core.in_block_mode() || self.menu_holds_keys() {
             return;
         }
         let head = self.core.sel.head.block;

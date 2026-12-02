@@ -247,6 +247,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
+    /// first): whether one was open.
+    pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
+        if self.row_menu.is_none() && !create { return false; }
+        self.row_menu = None;
+        if create { self.create_menu = None; }
+        cx.notify();
+        true
+    }
+
     /// The 新建 menu's keys (Radix's DropdownMenu): ↑ ↓ Home End move, ↩ or Space picks, → opens 导入's
     /// submenu, ← and Esc shut it, then Esc (or Tab) the menu.
     fn create_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
