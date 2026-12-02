@@ -229,7 +229,7 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
   - JavaScript 来源：`https://staging.app.quiet.md`（正式域名上线时再加 `https://app.quiet.md`）；
   - 重定向：`https://app.quiet.md/auth/google/callback`、`https://staging.app.quiet.md/auth/google/callback`、`http://localhost:8787/auth/google/callback`。
 - 桌面客户端「Quiet Desktop」：`314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com`
-- secret 只在维护者 Mac 的钥匙串：`quiet-google-web-secret`、`quiet-google-desktop-secret`（`security find-generic-password -s <名字> -w`）；Web 的同时在 web Worker 的 wrangler secret `GOOGLE_WEB_CLIENT_SECRET`。最初建的两条旧 secret（Web `****kgvj`、桌面 `****jNlO`）已于 2026-12-02 在控制台停用（未删除，可再启用）；用户本人真实登录 staging 通过后再删除。现用的是 Web `****mpa2`、桌面 `****21W3`。
+- secret 只在维护者 Mac 的钥匙串：`quiet-google-web-secret`、`quiet-google-desktop-secret`（`security find-generic-password -s <名字> -w`）；Web 的同时在 web Worker 的 wrangler secret `GOOGLE_WEB_CLIENT_SECRET`。最初建的两条旧 secret（Web `****kgvj`、桌面 `****jNlO`）已于 2026-12-02 用户本人真实登录 staging 通过后删除。现用的是 Web `****mpa2`、桌面 `****21W3`。
 - 上线前待补：`cloud/web/src/legal.ts` 里的联系邮箱（privacy@ / hello@ / abuse@quiet.md）是占位，邮箱建好前别启用正式域名。
 
 下面是最初的清单（项目名等以上面为准）：
