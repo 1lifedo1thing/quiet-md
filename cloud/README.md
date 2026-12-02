@@ -5,25 +5,41 @@ The server side of [docs/design/cloud-sync.md](../docs/design/cloud-sync.md): tw
 | Directory | What |
 |---|---|
 | `shared/` | The contract with the app: `protocol.json` (limits, error codes, headers), `objects.ts` (the object format), `api.ts` (request and response bodies), `vectors.json` (objects both sides must encode and hash identically). The Rust side is `crates/core/src/remote/cloud/`; `cargo test remote::cloud` and `npm test` both check against these files. |
-| `api/` | Worker `api` (api.quiet.md): routes, sign-in, the `Account` Durable Object (object index, trees and commits, usage, rate limits) and the `Library` Durable Object (head compare-and-swap, commit log, live WebSocket). Blobs go to R2 under `u/<user id>/`. |
-| `web/` | Worker `web` (app.quiet.md): pages for people and, later, the web client. |
+| `api/` | Worker `api` (api.quiet.md): routes (`index.ts`), sign-in (`auth.ts`), account-level operations shared with the web Worker (`ops.ts`, exposed to it as the `Internal` entrypoint), the `Account` Durable Object (object index, trees and commits, usage, rate limits, and the account's background jobs) and the `Library` Durable Object (head compare-and-swap, commit log with each commit's size, restore, thinning, live WebSocket). Blobs go to R2 under `u/<user id>/`, exports under `exports/<user id>/`. |
+| `api/src/jobs.ts` | The background work, one small step per Durable Object alarm: daily garbage collection with history thinning, exports (a zip written as an R2 multipart upload), removing libraries 30 days after deletion, and deleting accounts. An hourly Cron (`scheduled` → `ops.due`) hands due work to the accounts. |
+| `web/` | Worker `web` (app.quiet.md): Google sign-in for the web (authorization code + PKCE + nonce, `__Host-` session cookie), the account page (usage, folders, delete and bring back, export, delete the account), privacy and terms (drafts), status, and `/auth/desktop-done` for the desktop sign-in. No scripts; every change is a same-origin form POST. |
 | `migrations/` | D1 schema. |
-| `test/` | vitest inside workerd (`@cloudflare/vitest-pool-workers`). |
+| `test/` | vitest inside workerd (`@cloudflare/vitest-pool-workers`): the object format, the API, the lifecycle (restore, undelete, GC, export, account deletion, with tenancy checks) and the web pages. |
+
+## Free Workers plan
+
+The account is on the free plan: no Queues, 50 subrequests and 10 ms of CPU per invocation, five Cron Triggers per account. Long work therefore runs in Durable Object alarms, each step bounded (a few dozen R2/D1/DO calls, at most a 5 MiB read, about a thousand rows) and the next one scheduled immediately; the Cron only finds what is due. Keep new background work in that shape. Things that would need the paid plan (Queues, more Cron Triggers, higher CPU limits) need the maintainer's OK first.
 
 ## Working on it
 
 ```sh
 cd cloud
 npm install
-npm test               # object format parity and the API end to end, in workerd
+npm test               # object format parity, the API, the lifecycle and the web pages, in workerd
 npm run typecheck
 npm run migrate:dev    # once: the local D1
 npm run dev            # api on http://localhost:8787, dev sign-in: id_token "dev:<email>"
 ```
 
-`DEV_AUTH` is set only in the `dev` environment and is ignored unless `ENVIRONMENT` is `dev`. Staging and production need `GOOGLE_CLIENT_IDS` (the desktop and web client ids, public) and, for the web Worker, the web client's secret through `wrangler secret put`. Nothing is deployed from here without the maintainer's OK.
+`DEV_AUTH` is set only in the `dev` environment and is ignored unless `ENVIRONMENT` is `dev`. In staging, `TEST_AUTH_SECRET` (a wrangler secret) enables `id_token` `test:<secret>:<email>` for automated checks, and the web Worker's `POST /auth/test` uses it; `quota-<bytes>@…` emails get that much space.
+
+Deploying staging (approved; never prod without the maintainer):
+
+```sh
+npx wrangler d1 migrations apply quiet-accounts-staging -c api/wrangler.jsonc --env staging --remote
+npx wrangler deploy -c api/wrangler.jsonc --env staging
+npx wrangler deploy -c web/wrangler.jsonc --env staging
+```
+
+Google sign-in needs, per environment: `GOOGLE_CLIENT_IDS` on the api Worker (the desktop and web client ids, comma-separated), `GOOGLE_WEB_CLIENT_ID` on the web Worker, and the web client's secret through `npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env <env>`. Until then the web sign-in page says sign-in isn't available yet.
 
 ## Rules
 
 - Change the object format or the API on both sides together: `shared/` and `crates/core/src/remote/cloud/{object,api}.rs`, plus `vectors.json` when an encoding changes.
-- Every lookup goes through the session's user id. A library id or an object id alone never grants access.
+- Every lookup goes through the session's user id. A library id, an object id or an export id alone never grants access; the web Worker passes only the user id of its own cookie session to `Internal`.
+- Background work is idempotent per step: a step may run again after a crash and must produce the same result.
