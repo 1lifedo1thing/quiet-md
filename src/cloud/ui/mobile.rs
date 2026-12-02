@@ -252,10 +252,11 @@ impl Workspace {
         let avatar = div().id("cloud-avatar").size(px(44.)).flex().items_center().justify_center().cursor_pointer().active(|s| s.opacity(0.6))
             .on_click(cx.listener(|w, _, _, cx| { haptic(Haptic::Light); w.open_settings(crate::settings::Page::Sync, cx); }))
             .child(Avatar::new(&who).picture(picture).sized(30.));
+        // A phone's drawer opens for the moment; a tablet's sidebar, hidden by hand, comes back the same way (and stays).
         let lead = crate::design::Button::ghost("open-sidebar").icon(crate::sidebar::toggle_glyph(false))
-            .on_click(cx.listener(|w, _, _, cx| { w.sidebar_open = true; cx.notify(); })).into_any_element();
+            .on_click(cx.listener(move |w, _, _, cx| if phone { w.sidebar_open = true; cx.notify(); } else { w.set_sidebar(true, cx) })).into_any_element();
         let bar = div().h(px(crate::phone::BAR_H)).flex_none().flex().items_center().pl(px(crate::sidebar::TOUCH_BUTTON_X)).pr(px(12.))
-            .when(phone, |d| d.child(lead)).child(div().flex_1()).child(avatar);
+            .when(phone || !self.sidebar_open, |d| d.child(lead)).child(div().flex_1()).child(avatar);
         let _ = vw;
         div().relative().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).font_family(crate::theme::ui_family())
             .child(bar).child(column).into_any_element()
