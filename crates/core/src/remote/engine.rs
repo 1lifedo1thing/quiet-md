@@ -357,7 +357,7 @@ pub struct Outcome {
     pub too_large: Vec<(String, u64)>,
     /// Past [`Options::large`]: uploaded, but worth a word (path, size).
     pub large: Vec<(String, u64)>,
-    /// On the remote under a name this device can't write (`a:b.xml` on Windows …).
+    /// Under a name some system can't write (`a:b.xml` on Windows …), here or on the remote: not synced.
     pub skipped: Vec<String>,
     /// The commit pushed; None when there was nothing to push.
     pub commit: Option<Sha>,
@@ -424,6 +424,11 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     out.skipped = theirs.keys().filter(|p| !safe_path(p)).cloned().collect();
     theirs.retain(|p, _| safe_path(p));
     let (mut ours, mut base) = (ours, base);
+    // A name some system can't write (`a:b.xml` on Windows) stays here and is
+    // listed, everywhere alike, so every device syncs the same files; the rest go on.
+    let bad: Vec<String> = ours.keys().filter(|p| !safe_path(p)).cloned().collect();
+    ours.retain(|p, _| safe_path(p));
+    out.skipped.extend(bad);
     // The remote as it is, for the base from here on (`theirs` is rewritten with the moves still to make there).
     let remote_files = theirs.clone();
     let remote_moves = follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?;

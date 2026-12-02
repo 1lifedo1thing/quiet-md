@@ -118,7 +118,7 @@ impl Runtime {
     }
 
     /// With the system proxy (found off the main thread; `scutil` can take a moment).
-    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = local::http_for(&self.home.base, proxy.as_deref()); }
+    pub fn set_proxy(&mut self, proxy: Option<String>) { self.http = local::http_for(&self.home.base, proxy.as_deref()); live::set_system_proxy(proxy); }
 
     pub fn ctx(&self) -> Option<Ctx> {
         let c = self.home.load();

@@ -286,6 +286,22 @@ fn an_addition_follows_its_folders_rename() {
     assert_eq!((a.files(), remote_text(&r)), (b.files(), b.files()));
 }
 
+/// A name Windows can't write, made here: it stays here and is listed; the other files sync.
+#[test]
+fn a_name_some_system_cant_write_stays_here() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("a:b.xml", "x");
+    a.write("好.xml", "1");
+    let out = a.sync(&r);
+    assert_eq!(out.skipped, ["a:b.xml"]);
+    assert_eq!(remote_text(&r), map(&[("好.xml", "1")]));
+    a.write("好.xml", "2");
+    assert_eq!(a.sync(&r).skipped, ["a:b.xml"]);
+    b.sync(&r);
+    assert_eq!(b.files(), map(&[("好.xml", "2")]));
+    assert_eq!(a.read("a:b.xml").as_deref(), Some("x"));
+}
+
 #[test]
 fn pushed_first_elsewhere_pulls_and_tries_again() {
     let (r, a) = (FakeRemote::new(), Device::new("MacBook"));

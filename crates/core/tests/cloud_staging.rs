@@ -64,6 +64,10 @@ fn temp(what: &str) -> PathBuf {
 
 struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
 
+impl Drop for Dev {
+    fn drop(&mut self) { for d in [&self.root, &self.state] { let _ = std::fs::remove_dir_all(d); } }
+}
+
 impl Dev {
     fn new(acct: &Account, lib: &str, name: &str) -> Dev { Dev::with(acct, lib, name, curl()) }
     fn with(acct: &Account, lib: &str, name: &str, http: Arc<dyn Http + Send + Sync>) -> Dev {
