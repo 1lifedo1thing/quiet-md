@@ -621,12 +621,14 @@ impl Workspace {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
             _ => None,
         };
-        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action);
+        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"));
         // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys.
+        // ↩ on one that deletes or empties is 取消 (Radix's AlertDialog focuses Cancel), so a stray
+        // ↩ never throws anything away; the others take ↩ as their action.
         let dialog = Dialog::alert("confirm-dialog")
             .key_context("Confirm")
             .track_focus(&self.confirm_focus)
-            .on_action(cx.listener(|w, _: &ConfirmOk, window, cx| w.confirm_ok(window, cx)))
+            .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_)) { 520. } else { 400. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
