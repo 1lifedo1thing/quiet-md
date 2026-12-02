@@ -2,7 +2,8 @@
 //! `fdl_core::editor::vim` — key dispatch, `j`/`k` by laid-out rows, Flash's
 //! labels, the mode badge and the which-key card. The state machine edits only
 //! through `Core`; each consumed key ends in `Editor::changed()` as other edits do.
-//! Ported from #286 by zhaohang1205.
+//! Ported from #286 by zhaohang1205. ⌘⇧J (Ctrl+Shift+J) turns it on and off (the 快捷键 drawer
+//! lists it; no "…" menu row), with a toast as ⌘⇧T's.
 
 use super::core::{Pos, Selection};
 use super::view::{Editor, EditorEvent};
@@ -12,6 +13,19 @@ use crate::settings::tr;
 use fdl_core::editor::vim::{FlashKeyResult, Operator, PendingPrefix, VimKey, VimMode, VimViewCmd};
 use gpui::*;
 use std::ops::Range;
+
+actions!(workspace, [ToggleVim]);
+
+pub fn bind_keys(cx: &mut App) { cx.bind_keys([KeyBinding::new("cmd-shift-j", ToggleVim, None)]); }
+
+impl crate::app::Workspace {
+    /// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did.
+    pub fn toggle_vim(&mut self, cx: &mut Context<Self>) {
+        let on = !crate::settings::vim();
+        self.set_pref(|p| p.vim = on, cx);
+        self.show_toast(if on { tr("Vim 编辑模式已打开", "Vim mode on") } else { tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
+    }
+}
 
 impl Editor {
     pub fn vim_enabled(&self) -> bool { crate::settings::vim() && !self.read_only }
