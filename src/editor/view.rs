@@ -2042,11 +2042,11 @@ impl Editor {
     /// 全文首行缩进 (文档 menu): every plain paragraph in one undo step.
     pub fn indent_all_paragraphs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
-            return;
+            return self.read_only_toast(cx);
         }
         let n = self.core.indent_all_paragraphs();
         if n > 0 {
-            self.changed(window, cx);
+            self.changed_preserving_viewport(window, cx);
             let msg = crate::localized_count!(n, "已为 {} 段正文添加首行缩进", "Indented {} paragraph", "Indented {} paragraphs", n);
             self.toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
         } else if self.core.para_indent_count() > 0 {
