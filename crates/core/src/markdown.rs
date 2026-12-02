@@ -612,8 +612,8 @@ const PICTURES: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 pub fn wiki_images(blocks: &mut [Block], page_dir: &Path, root: Option<&Path>) {
     let vault = page_dir.ancestors().find(|d| d.join(".obsidian").fs_is_dir()).or(root);
     let attachments = vault.and_then(|v| {
-        let app: serde_json::Value = serde_json::from_slice(&crate::vfs::read(v.join(".obsidian/app.json")).ok()?).ok()?;
-        let f = app.get("attachmentFolderPath")?.as_str()?.trim_end_matches('/');
+        let f = obsidian_setting(v, "attachmentFolderPath")?;
+        let f = f.as_str()?.trim_end_matches('/');
         Some(match f.strip_prefix("./") { Some(r) => page_dir.join(r), None if f == "." => page_dir.to_path_buf(), None => v.join(f.trim_start_matches('/')) })
     });
     let mut by_name: Option<std::sync::Arc<Names>> = None;
@@ -663,6 +663,72 @@ fn wiki_walk(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<PathBuf>
         b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, crop: None };
         b.text = RichText::default();
     }
+}
+
+/// One of the settings Obsidian keeps for `vault` (`.obsidian/app.json`), as written there;
+/// None when the vault has no such file or the file does not set it.
+pub fn obsidian_setting(vault: &Path, key: &str) -> Option<serde_json::Value> {
+    let app: serde_json::Value = serde_json::from_slice(&crate::vfs::read(vault.join(".obsidian").join("app.json")).ok()?).ok()?;
+    app.get(key).cloned()
+}
+
+static EMBED_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[\[([^\[\]\r\n]+)\]\]").unwrap());
+
+/// Visits each run of words a block holds (not code, a link or an object), in
+/// the blocks, their children and table cells; `f` gives a run's new words.
+fn walk_words(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>) -> bool {
+    let mut changed = false;
+    for b in blocks.iter_mut() {
+        changed |= walk_words(&mut b.children, f);
+        if let BlockKind::Table(t) = &mut b.kind {
+            for cell in t.rows.iter_mut().flatten() { changed |= walk_words(&mut cell.blocks, f); }
+        }
+        if matches!(b.kind, BlockKind::Code { .. }) || !b.text.text.contains("![[") { continue; }
+        let mut fresh = RichText::default();
+        let mut any = false;
+        for (r, m) in b.text.spans() {
+            let words = &b.text.text[r];
+            let new = if m.code || m.link.is_some() || m.inline.is_some() { None } else { f(words) };
+            match new {
+                Some(new) => { any = true; fresh.push(&new, m.clone()); }
+                None => fresh.push(words, m.clone()),
+            }
+        }
+        if any { b.text = fresh; changed = true; }
+    }
+    changed
+}
+
+/// The `![[…]]` embeds a Markdown file says in words (a page, part of one, a
+/// PDF, a picture not found; a found picture is an image block): each as written inside the brackets.
+pub fn wiki_embeds(blocks: &[Block]) -> Vec<String> {
+    fn walk(blocks: &[Block], out: &mut Vec<String>) {
+        for b in blocks {
+            walk(&b.children, out);
+            if let BlockKind::Table(t) = &b.kind { for cell in t.rows.iter().flatten() { walk(&cell.blocks, out); } }
+            if matches!(b.kind, BlockKind::Code { .. }) || !b.text.text.contains("![[") { continue; }
+            for (r, m) in b.text.spans().filter(|(_, m)| !m.code && m.link.is_none() && m.inline.is_none()) {
+                out.extend(EMBED_RE.captures_iter(&b.text.text[r]).map(|c| c[1].to_string()));
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(blocks, &mut out);
+    out
+}
+
+/// `retarget_wiki` for `![[…]]` embeds in words: `to` gives an embed's new
+/// target (before `#heading` or `|size`), which stay. True if any changed.
+pub fn retarget_embeds(blocks: &mut [Block], to: &mut dyn FnMut(&str) -> Option<String>) -> bool {
+    walk_words(blocks, &mut |w| {
+        let mut hit = false;
+        let out = EMBED_RE.replace_all(w, |c: &regex::Captures| {
+            let raw = &c[1];
+            let cut = raw.find(['#', '|']).unwrap_or(raw.len());
+            match to(&raw[..cut]) { Some(t) => { hit = true; format!("![[{t}{}]]", &raw[cut..]) } None => c[0].to_string() }
+        }).into_owned();
+        hit.then_some(out)
+    })
 }
 
 /// `[[…]]` links (`quiet-wiki:` as read) whose page moved or was renamed (#522): `to` gives a link's
