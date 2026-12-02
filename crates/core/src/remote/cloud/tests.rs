@@ -384,10 +384,62 @@ fn status_and_records_round_trip() {
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
 
     let data = temp("appdata");
-    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), regions: vec![conflict::Region { ours: vec!["b1".into()], theirs: vec!["b9".into()], after: None }], time: 5 };
-    let f = conflict::save(&data, "k2", "doc1", &c).unwrap();
+    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), regions: vec![], time: 5 };
+    let f = conflict::save(&data, "k2", &c).unwrap();
     assert_eq!(conflict::count(&data, "k2"), 1);
-    assert_eq!(conflict::load(&data, "k2", "doc1"), [(f.clone(), c)]);
+    assert_eq!(conflict::load(&data, "k2", "周报.xml"), [(f.clone(), c)]);
+    conflict::rename(&data, "k2", "周报.xml", "a/周报.xml").unwrap();
+    let (f, _) = conflict::load(&data, "k2", "a/周报.xml").pop().unwrap();
+    assert!(conflict::load(&data, "k2", "周报.xml").is_empty());
     conflict::resolve(&f).unwrap();
     assert_eq!(conflict::count(&data, "k2"), 0);
+}
+
+fn xml(ps: &[&str]) -> String { format!("<title>t</title>\n{}", ps.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>()) }
+
+/// Both devices change the same paragraph of a document: the file keeps
+/// ours, a record keeps theirs (no copy in the folder), and each pick works.
+#[test]
+fn conflicts_become_records() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    let data = temp("records");
+    let sync = |d: &Dev| {
+        if !d.state.join("github.json").exists() { State::new("", "main").save(&d.state).unwrap() }
+        let copy = |p: &str| format!("{p}.conflict");
+        let msg = |paths: &[String]| engine::titles(paths).join(", ");
+        let record = |f: &engine::Found| conflict::save(&data, "k", &conflict::from_found(f.path, f.merged, f.theirs, f.places, "Mac", 1)).map(|_| ());
+        let mut o = Options::new(&copy, &msg);
+        o.record_conflict = Some(&record);
+        engine::sync(&Dir(d.root.clone()), &d.remote, &d.state, &o).unwrap()
+    };
+    a.write("周报.xml", &xml(&["one", "two", "three"]));
+    sync(&a);
+    sync(&b);
+    a.write("周报.xml", &xml(&["one", "two (Mac)", "three", "four"]));
+    b.write("周报.xml", &xml(&["zero", "one", "two (PC)", "three"]));
+    sync(&a);
+    let out = sync(&b);
+    assert_eq!(out.conflicts.len(), 1);
+    assert_eq!(out.conflicts[0].1, "");
+    // B kept its paragraph and took A's other change; no copy in the folder.
+    let merged = b.files();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged["周报.xml"], xml(&["zero", "one", "two (PC)", "three", "four"]));
+    let recs = conflict::load(&data, "k", "周报.xml");
+    assert_eq!(recs.len(), 1);
+    let rec = &recs[0].1;
+    assert_eq!(rec.regions.len(), 1);
+    assert!(rec.regions[0].ours.contains("two (PC)") && rec.regions[0].theirs.contains("two (Mac)"), "{:?}", rec.regions);
+    let cur = merged["周报.xml"].as_bytes();
+    assert_eq!(conflict::apply(cur, rec, conflict::Pick::Mine), None);
+    assert_eq!(String::from_utf8(conflict::apply(cur, rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["zero", "one", "two (Mac)", "three", "four"]));
+    assert_eq!(String::from_utf8(conflict::apply(cur, rec, conflict::Pick::Both).unwrap()).unwrap(), xml(&["zero", "one", "two (PC)", "two (Mac)", "three", "four"]));
+    // After an edit elsewhere the region is found again; once edited away it is left.
+    let moved = xml(&["new first", "zero", "one", "two (PC)", "three", "four"]);
+    assert_eq!(String::from_utf8(conflict::apply(moved.as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["new first", "zero", "one", "two (Mac)", "three", "four"]));
+    assert_eq!(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Theirs), None);
+    // A finds nothing to do and keeps no record.
+    sync(&a);
+    assert_eq!(a.files(), b.files());
 }

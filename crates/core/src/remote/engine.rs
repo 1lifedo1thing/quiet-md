@@ -254,7 +254,17 @@ pub enum Merged {
     /// `merged` (ours plus whatever merged on its own) goes in place, `theirs`
     /// becomes a conflict copy; `regions` is how many places kept ours over
     /// theirs (1 when the whole file did), for the interface to say.
-    Conflict { merged: Vec<u8>, theirs: Vec<u8>, regions: usize },
+    Conflict { merged: Vec<u8>, theirs: Vec<u8>, regions: usize, places: Vec<crate::merge::Conflict> },
+}
+
+/// A conflict as [`Options::record_conflict`] gets it.
+pub struct Found<'a> {
+    pub path: &'a str,
+    /// What went in place: ours plus whatever merged on its own.
+    pub merged: &'a [u8],
+    pub theirs: &'a [u8],
+    /// Where `merged` kept ours (empty: the whole file).
+    pub places: &'a [crate::merge::Conflict],
 }
 
 /// How a file both sides changed comes together: [`DocMerger`] merges
@@ -271,7 +281,7 @@ pub struct KeepBoth;
 impl Merger for KeepBoth {
     fn mergeable(&self, _: &str) -> bool { false }
     fn merge(&self, _: &str, _: Option<&[u8]>, ours: &[u8], theirs: &[u8]) -> Merged {
-        if ours == theirs { Merged::Clean(ours.to_vec()) } else { Merged::Conflict { merged: ours.to_vec(), theirs: theirs.to_vec(), regions: 1 } }
+        if ours == theirs { Merged::Clean(ours.to_vec()) } else { Merged::Conflict { merged: ours.to_vec(), theirs: theirs.to_vec(), regions: 1, places: vec![] } }
     }
 }
 
@@ -286,7 +296,7 @@ impl Merger for DocMerger {
         if kind == Kind::Other { return KeepBoth.merge(path, base, ours, theirs) }
         match merge_file(base, ours, theirs, kind) {
             FileMerge::Clean(b) => Merged::Clean(b),
-            FileMerge::Conflicts { merged, regions, theirs } => Merged::Conflict { merged, theirs, regions: regions.len().max(1) },
+            FileMerge::Conflicts { merged, regions, theirs } => Merged::Conflict { merged, theirs, regions: regions.len().max(1), places: regions },
         }
     }
 }
@@ -318,13 +328,16 @@ pub struct Options<'a> {
     pub too_large: u64,
     /// Files past this are uploaded with a word ([`LARGE`]).
     pub large: u64,
+    /// Where theirs goes when set (cloud sync, cloud-sync.md §6.5): a record
+    /// kept off the folder, instead of a conflict copy next to the file.
+    pub record_conflict: Option<&'a dyn Fn(&Found) -> Result<()>>,
 }
 
 impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None }
     }
 }
 
@@ -338,7 +351,7 @@ pub struct Outcome {
     /// Changed on both sides and merged.
     pub merged: Vec<String>,
     /// Changed on both sides and not wholly merged: (the file, with ours where
-    /// they differ; the conflict copy, theirs; how many places differ).
+    /// they differ; the conflict copy, theirs, or "" when recorded; how many places differ).
     pub conflicts: Vec<(String, String, usize)>,
     /// Past [`Options::too_large`]: not uploaded (path, size).
     pub too_large: Vec<(String, u64)>,
@@ -457,12 +470,19 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                         if m != other { push.insert(p.clone(), Some(m)); }
                         out.merged.push(p);
                     }
-                    Merged::Conflict { merged: m, theirs: t, regions } => {
+                    Merged::Conflict { merged: m, theirs: t, regions, places } => {
                         if m != mine { folder.write(&p, &m)? }
-                        let copy = free_name(folder, &(o.conflict_copy)(&p), &taken_copies);
-                        folder.write(&copy, &t)?;
-                        taken_copies.insert(copy.clone());
-                        state.held.insert(copy.clone());
+                        // A record (cloud), or a copy next to the file (GitHub).
+                        let copy = match o.record_conflict {
+                            Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places })?; String::new() }
+                            None => {
+                                let copy = free_name(folder, &(o.conflict_copy)(&p), &taken_copies);
+                                folder.write(&copy, &t)?;
+                                taken_copies.insert(copy.clone());
+                                state.held.insert(copy.clone());
+                                copy
+                            }
+                        };
                         if m != other { push.insert(p.clone(), Some(m)); }
                         out.conflicts.push((p, copy, regions));
                     }
