@@ -614,7 +614,8 @@ impl R<'_> {
             _ => None,
         };
         let (lh, size, weight) = (spec.line_height, spec.size, spec.weight);
-        let mut el = self.text_el(b.id, &b.text, spec, b.align, placeholder);
+        let align = if b.align == Align::Justify && (env.cell || matches!(b.kind, BlockKind::Heading { .. })) { Align::Left } else { b.align };
+        let mut el = self.text_el(b.id, &b.text, spec, align, placeholder);
         // A doc whose only block is empty shows the "first-line placeholder"
         // instead: #8f959e (measured) and 2px in from the content edge.
         if matches!(b.kind, BlockKind::Text) && self.only_empty_block(b) {
@@ -2318,7 +2319,8 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
             _ => None,
         };
         let (lh, size, weight) = (spec.line_height, spec.size, spec.weight);
-        let mut el = self.text_el(b.id, &b.text, spec, b.align, placeholder);
+        let align = if b.align == Align::Justify && (env.cell || matches!(b.kind, BlockKind::Heading { .. })) { Align::Left } else { b.align };
+        let mut el = self.text_el(b.id, &b.text, spec, align, placeholder);
         // A doc whose only block is empty shows the "first-line placeholder"
         // instead: #8f959e (measured) and 2px in from the content edge.
         if matches!(b.kind, BlockKind::Text) && self.only_empty_block(b) {

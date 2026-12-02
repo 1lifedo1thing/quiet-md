@@ -74,6 +74,7 @@ actions!(
         AlignLeft,
         AlignCenter,
         AlignRight,
+        AlignJustify,
         MoveBlockUp,
         MoveBlockDown,
         VimCtrlR,
@@ -180,6 +181,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-l", AlignLeft, c),
         KeyBinding::new("cmd-shift-e", AlignCenter, c),
         KeyBinding::new("cmd-shift-r", AlignRight, c),
+        KeyBinding::new("cmd-shift-j", AlignJustify, c),
         KeyBinding::new("ctrl-shift-up", MoveBlockUp, c),
         KeyBinding::new("ctrl-shift-down", MoveBlockDown, c),
     ]);

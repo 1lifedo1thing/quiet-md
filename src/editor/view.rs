@@ -1464,17 +1464,31 @@ impl Editor {
     }
 
     pub fn align(&mut self, a: Align, window: &mut Window, cx: &mut Context<Self>) {
-        // A Markdown file keeps alignment only as a table column's.
+        // A Markdown file keeps alignment only as a table column's, which
+        // has no justified form.
         if self.markdown {
-            if self.core.cell_sel.is_some() || self.core.cell_of(self.core.sel.head.block).is_some() {
+            if a != Align::Justify && (self.core.cell_sel.is_some() || self.core.cell_of(self.core.sel.head.block).is_some()) {
                 self.core.table_align_columns(a);
                 self.changed(window, cx);
             }
             return;
         }
-        let ids = self.core.selected_blocks();
+        let mut ids = self.core.selected_blocks();
+        if a == Align::Justify {
+            ids.retain(|id| self.justify_allowed(*id));
+            if ids.is_empty() {
+                return;
+            }
+        }
         self.core.set_align(&ids, a);
         self.changed(window, cx);
+    }
+
+    /// 两端对齐只作用于正文段落：与「…」菜单里出现该入口的块型一致，
+    /// 标题、表格（含单元格）等其它块一律跳过。
+    fn justify_allowed(&self, id: BlockId) -> bool {
+        !self.core.is_in_table(id)
+            && self.core.kind_of(id).is_some_and(|k| !matches!(k, BlockKind::Heading { .. }) && menus::MenuShape::of(k) == menus::MenuShape::Text)
     }
 
     pub fn current_align(&self) -> Align {
@@ -2492,6 +2506,12 @@ impl Editor {
         }
     }
 
+    fn on_align_justify(&mut self, _: &k::AlignJustify, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) {
+            self.align(Align::Justify, window, cx);
+        }
+    }
+
     fn move_block_by(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.core.selected_blocks();
         let (Some(first), Some(last)) = (ids.first().copied(), ids.last().copied()) else { return };
@@ -2603,6 +2623,7 @@ impl Editor {
             .on_action(guard(cx, Self::on_align_left))
             .on_action(guard(cx, Self::on_align_center))
             .on_action(guard(cx, Self::on_align_right))
+            .on_action(guard(cx, Self::on_align_justify))
             .on_action(guard(cx, Self::on_move_block_up))
             .on_action(guard(cx, Self::on_move_block_down))
     }
@@ -3053,7 +3074,11 @@ impl Editor {
                 self.core.select_block(block);
                 self.core.outdent();
             }
-            BlockAct::Align(a) => self.core.set_align(&[block], a),
+            BlockAct::Align(a) => {
+                if a != Align::Justify || self.justify_allowed(block) {
+                    self.core.set_align(&[block], a);
+                }
+            }
             BlockAct::Turn(kind) => {
                 let kind = match kind {
                     BlockKind::Code { .. } => menus::code_block(&self.last_lang),
