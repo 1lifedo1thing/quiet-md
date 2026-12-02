@@ -16,9 +16,9 @@ Project-drawn icons that sit beside Nucleo ones (the shell, the block handle, th
 
 Each project-drawn file opens with a comment beginning 本项目绘制 that says what it shows.
 
-## `assets/icons/`: 82 Nucleo icons
+## `assets/icons/`: 85 Nucleo icons
 
-Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 82 files draw on 73 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
+Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 85 files draw on 76 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
 
 Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 and `nucleo-ui-essential-outline-18` 1.1.8 by comparing the drawn shapes.
 
@@ -38,6 +38,9 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `chevron-right.svg` | UI Outline 18 | ChevronRight | identical to the package |
 | `circle-filled.svg` | UI Outline 18 | ShapeCircle | identical to the package |
 | `circle-question.svg` | UI Outline 18 | CircleQuestion | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
+| `cloud.svg` | UI Outline 18 | Cloud | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); Settings › Sync, 同步到云端 |
+| `cloud-download.svg` | UI Outline 18 | CloudDownload | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); 下载到这台电脑… |
+| `cloud-slash.svg` | UI Outline 18 | CloudSlash | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); a folder offline, 停止同步 |
 | `code.svg` | UI Outline 18 | Code | identical to the package |
 | `copy.svg` | UI Outline 18 | Copy | identical to the package |
 | `divider.svg` | UI Outline 18 | Minus | identical to the package |
@@ -107,7 +110,7 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `whiteboard.svg` | UI Essential Outline 18 | Shapes | identical to the package |
 | `x.svg` | UI Outline 18 | Xmark | identical to the package |
 
-The 19 project-drawn icons in this folder (MIT; `diamond`, the board's diamond tool, as Nucleo has no diamond outline) are listed in THIRD_PARTY.md; each opens with a comment saying so.
+The 20 project-drawn icons in this folder (MIT; `diamond`, the board's diamond tool, as Nucleo has no diamond outline; `sync-ring`, the spinner of a syncing folder, as Nucleo's circular arrows read as "refresh", not as "in progress") are listed in THIRD_PARTY.md; each opens with a comment saying so.
 
 ## `assets/editor-icons/`: 170 icons
 
@@ -140,7 +143,7 @@ The 19 project-drawn icons in this folder (MIT; `diamond`, the board's diamond t
 | `todo.svg` | CheckboxChecked |
 | `type.svg` | Text |
 
-24 files, each a different Nucleo icon, 14 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, Paperclip, Stopwatch, Table, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 87 distinct Nucleo icons of the 100 its licence allows.
+24 files, each a different Nucleo icon, 14 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, Paperclip, Stopwatch, Table, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 90 distinct Nucleo icons of the 100 its licence allows.
 
 | File | Lucide icon |
 |---|---|

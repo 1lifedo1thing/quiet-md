@@ -1,0 +1,160 @@
+//! Settings › Sync: signed out, one sentence and 用 Google 登录; signing in, 请在浏览器中完成登录
+//! and 取消; signed in, who, the space, this computer's top-level folders each with its switch and
+//! state, the folders in the cloud that aren't here, then 退出登录 and 管理账号…. Drawn from a
+//! [`CloudStatus`] alone, so the 组件库 panel shows every state.
+
+use super::*;
+use crate::design::{Avatar, Button, ButtonSize, Card, Item, Notice, Progress, Separator, Spinner, alpha, color, geo, icon};
+use crate::settings::{caption, group};
+use fdl_core::remote::cloud::api::Library;
+use gpui::prelude::FluentBuilder;
+
+/// The page's body under its title.
+pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
+    let g = geo();
+    let body = div().w_full().flex().flex_col().gap(px(g.section_gap));
+    match &s.account {
+        AccountState::SignedOut => body.child(signed_out(on)),
+        AccountState::SigningIn => body.child(signing_in(on)),
+        AccountState::SignedIn { email, name, picture } => body
+            .child(account(name, email, picture.clone(), s, on))
+            .child(folders(s, on))
+            .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
+            .child(footer(on)),
+        AccountState::Expired { email } => body
+            .child(account("", email, None, s, on))
+            .child(folders(s, on))
+            .child(footer(on)),
+    }
+}
+
+fn text_sm(s: impl Into<SharedString>) -> Div { div().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(crate::ui::ui_para(s.into())) }
+
+/// A card that introduces: the cloud, a sentence or two, then its buttons.
+fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) -> Card {
+    Card::new("sync-hero").w_full().items_center().px(px(32.)).py(px(36.)).gap(px(12.))
+        .child(div().size(px(48.)).rounded_full().bg(color::muted()).flex().items_center().justify_center().child(icon_el))
+        .child(div().pt(px(4.)).text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(title.to_string()))
+        .child(text_sm(text.to_string()).max_w(px(420.)).text_center().text_color(color::muted_foreground()))
+        .child(div().pt(px(8.)).flex().gap(px(8.)).children(actions))
+}
+
+pub fn signed_out(on: &OnAct) -> Card {
+    hero(icon("cloud", 22., color::foreground()).into_any_element(),
+        tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
+        tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
+        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element()])
+}
+
+pub fn signing_in(on: &OnAct) -> Card {
+    hero(Spinner::new(22.).id("sync-signing-in").color(color::foreground()).into_any_element(),
+        tr("请在浏览器中完成登录", "Finish signing in in your browser"),
+        tr("登录完成后回到这里，会自动继续。", "Come back here when you’re done; Quiet carries on by itself."),
+        vec![Button::outline("sync-cancel").label(tr("取消", "Cancel")).on_click(send(on, Act::CancelSignIn)).into_any_element()])
+}
+
+/// Who is signed in and the account's space.
+pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus, on: &OnAct) -> Card {
+    let g = geo();
+    let expired = matches!(s.account, AccountState::Expired { .. });
+    let who = if name.is_empty() { email } else { name };
+    let mut card = Card::new("sync-account").w_full()
+        .child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(12.))
+            .child(Avatar::new(who).picture(picture).sized(40.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                .when(!name.is_empty(), |d| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).truncate().child(name.to_string())))
+                .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).truncate().child(email.to_string()))));
+    if expired {
+        card = card.child(Separator::new()).child(div().px(px(g.item_px)).py(px(g.item_py)).child(Notice::new(tr("登录已过期。文件夹照常在这台电脑上使用，重新登录后自动补传改动。", "Your sign-in has expired. Folders keep working on this computer, and changes upload once you sign in again.")).plain()
+            .action(Button::primary("sync-sign-in-again").sized(ButtonSize::Sm).label(tr("重新登录", "Sign in again")).on_click(send(on, Act::SignIn)))));
+    }
+    if let Some(u) = &s.usage {
+        let q = u.quota.max(1) as f32;
+        let full = u.current + u.history >= u.quota;
+        let legend = |c: Hsla, label: String| div().flex().items_center().gap(px(6.)).child(div().size(px(8.)).rounded_full().bg(c)).child(label);
+        card = card.child(Separator::new()).child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
+            .child(div().flex().items_baseline().justify_between().gap(px(12.))
+                .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("云空间", "Cloud storage")))
+                .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(if full { color::warning_foreground() } else { color::muted_foreground() })
+                    .child(crate::localized_format!("已用 {} / {}", "{} of {} used", size(u.current + u.history), size(u.quota)))))
+            .child(Progress::new(u.current as f32 / q).then(u.history as f32 / q))
+            .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
+                .child(legend(color::primary(), crate::localized_format!("当前文件 {}", "Current files {}", size(u.current))))
+                .child(legend(alpha(color::primary(), 0.45), crate::localized_format!("历史版本 {}", "Version history {}", size(u.history))))));
+    }
+    card
+}
+
+/// One of this computer's top-level folders: name, state, switch; under it what needs the person,
+/// or a first upload's progress with 暂停.
+pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAct) -> Div {
+    let g = geo();
+    let synced = f.library.is_some();
+    let attention = attention(f, quota);
+    let line = match &attention { Some((s, _)) => crate::localized_format!("需要处理：{}", "Needs attention: {}", s), None => state_line(f) };
+    let id = SharedString::from(format!("sync-folder-{}", f.key));
+    let (k, now) = (f.key.clone(), !synced);
+    let switch = crate::settings::switch(id.clone(), synced).when(signed_in, |d| d.on_click(send(on, Act::Toggle(k, now)))).when(!signed_in, |d| d.opacity(0.5).cursor_default());
+    let lead = match &f.state {
+        SyncState::Syncing { phase, .. } if *phase != Phase::Checking => Some(Spinner::new(14.).id(SharedString::from(format!("{id}-spin"))).into_any_element()),
+        SyncState::Offline => Some(icon("cloud-slash", 14., color::muted_foreground()).into_any_element()),
+        SyncState::Attention(_) => Some(crate::design::StatusDot::new().into_any_element()),
+        _ => None,
+    };
+    let progress = progress(&f.state);
+    let paused = matches!(f.state, SyncState::Paused { .. });
+    div().w_full().flex().flex_col()
+        .child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(14.))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).truncate().child(crate::ui::ui_text(f.name.clone())))
+                .child(div().flex().items_start().gap(px(6.)).text_size(px(g.text)).line_height(px(g.text * 1.5))
+                    .text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
+                    .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
+                    .child(div().flex_1().min_w_0().child(crate::ui::ui_para(line)))))
+            .child(switch))
+        .when_some(progress, |d, p| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().items_center().gap(px(12.))
+            .child(Progress::new(p).flex_1())
+            .child(Button::outline(SharedString::from(format!("{id}-pause"))).sized(ButtonSize::Sm).label(if paused { tr("继续", "Resume") } else { tr("暂停", "Pause") })
+                .on_click(send(on, Act::Pause(f.key.clone(), !paused))))))
+        .when_some(attention, |d, (_, fixes)| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().gap(px(8.)).children(fix_buttons(&id, fixes, on))))
+}
+
+pub fn folders(s: &CloudStatus, on: &OnAct) -> Div {
+    let signed_in = matches!(s.account, AccountState::SignedIn { .. });
+    let quota = s.usage.map(|u| u.quota);
+    let rows: Vec<AnyElement> = if s.folders.is_empty() {
+        vec![div().px(px(geo().item_px)).py(px(geo().item_py)).text_size(px(geo().text)).text_color(color::muted_foreground()).child(tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.")).into_any_element()]
+    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on).into_any_element()).collect() };
+    group("sync-folders", Some(tr("这台电脑上的文件夹", "Folders on this computer")), rows)
+}
+
+/// A library in the cloud with no folder here: name, size, when it last changed, and 下载到这台电脑….
+pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
+    let files = crate::localized_count!(l.files as usize, "{} 个文件", "{} file", "{} files", count(l.files));
+    let desc = format!("{} · {files} · {}", size(l.bytes), crate::localized_format!("更新于 {}", "Changed {}", ago(l.updated)));
+    div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
+        .child(Button::outline(SharedString::from(format!("sync-download-{}", l.id))).sized(ButtonSize::Sm).icon("cloud-download").label(tr("下载到这台电脑…", "Download to this computer…"))
+            .on_click(send(on, Act::Download(l.id.clone(), l.name.clone())))))
+}
+
+pub fn elsewhere(libs: &[Library], on: &OnAct) -> Div {
+    group("sync-elsewhere", Some(tr("云端的其他文件夹", "More folders in the cloud")), libs.iter().map(|l| elsewhere_row(l, on).into_any_element()).collect())
+}
+
+fn footer(on: &OnAct) -> Div {
+    let row = |title: &str, desc: &str, control: Button| div().w_full().child(Item::new(title.to_string()).description(Some(desc.to_string())).child(control)).into_any_element();
+    group("sync-footer", None, vec![
+        row(tr("账号", "Account"), tr("在 app.quiet.md 查看用量、导出数据或删除账号。", "Usage, exporting your data and deleting the account are on app.quiet.md."),
+            Button::outline("sync-manage").sized(ButtonSize::Sm).label(tr("管理账号…", "Manage account…")).on_click(send(on, Act::ManageAccount))),
+        row(tr("退出登录", "Sign out"), tr("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this computer stay as they are; they just stop syncing."),
+            Button::outline("sync-sign-out").sized(ButtonSize::Sm).label(tr("退出登录", "Sign out")).on_click(send(on, Act::SignOut))),
+    ])
+}
+
+
+impl Workspace {
+    pub(crate) fn sync_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.cloud_on(cx);
+        page(Cloud::status(cx), &on).into_any_element()
+    }
+}

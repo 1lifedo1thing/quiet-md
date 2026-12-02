@@ -1219,6 +1219,12 @@ impl Editor {
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
         nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)));
+        // Cloud sync's conflict bars ride on the rows they sit over (the title's on the header).
+        let bars = self.place_cloud_bars();
+        if bars != 0 {
+            nonces.extend(self.cloud_place.at.keys().map(|id| (*id, bars)));
+            if !self.cloud_place.head.is_empty() { keys[0] ^= bars; }
+        }
         // Walking a long document costs ~1.5ms (1M chars): skip it when
         // nothing the rows depend on changed, as on every scrolling frame.
         let mut fh = FxHasher::default();
@@ -1338,9 +1344,11 @@ impl Editor {
                 let tf = theme::title_font();
                 if tf != theme::body_font() { spec.font = Some(tf); }
                 cover = self.cover_el(window, cx);
+                let bars = self.cloud_bars_el(None, false, cx);
                 div()
                     .relative()
                     .group("doc-header")
+                    .children(bars.map(|b| div().pt(px(16.)).child(b)))
                     .pt(px(if crate::settings::feishu() { 48. } else { 52. }))
                     .pb(px(if crate::settings::feishu() { 22. } else { 24. }))
                     .children(self.header_entries(cx))
@@ -1418,7 +1426,11 @@ impl Editor {
                 if self.drag_fx_moving() {
                     window.request_animation_frame();
                 }
-                Shift::wrap(row, shift)
+                let (over, under) = (self.cloud_bars_el(Some(b.id), false, cx), self.cloud_bars_el(Some(b.id), true, cx));
+                if over.is_none() && under.is_none() { Shift::wrap(row, shift) } else {
+                    let left = 25. * depth as f32;
+                    div().w_full().children(over.map(|o| div().pt(px(gap)).pl(px(left)).child(o))).child(Shift::wrap(row, shift)).children(under.map(|u| div().pl(px(left)).child(u))).into_any_element()
+                }
             }
             Item::Below => div()
                 .id("below")

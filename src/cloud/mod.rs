@@ -23,6 +23,8 @@ mod desktop;
 #[cfg(not(target_family = "wasm"))]
 mod runtime;
 
+pub mod ui;
+
 use fdl_core::remote::cloud::api::{FileVersion, Library, Usage};
 use fdl_core::remote::cloud::conflict::Conflict;
 use fdl_core::remote::cloud::status::*;
@@ -170,6 +172,9 @@ impl Cloud {
         #[cfg(target_family = "wasm")]
         "https://app.quiet.md/account".into()
     }
+
+    /// One of `QUIET_CLOUD_FAKE`'s made-up states, for the 组件库 panel.
+    pub fn sample(state: &str) -> CloudStatus { fake_status(state) }
 }
 
 fn fake_status(state: &str) -> CloudStatus {
