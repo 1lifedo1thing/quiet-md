@@ -9,11 +9,11 @@
 
 ## 风险排序（修复顺序）
 
-1. **改过的块丢语法**（会改写用户内容）。修法原则：认不出的语法原样保留，不转义、不改写。2026-12-02 已修：改过的块只保留读回必需的转义（`least_escaped`，以 Quiet 自己的读法为准，作者原有的转义保留）、行首块标记转义、未知代码块标签原样、`~x~` 在文件里是原文、裸网址不变。剩：嵌套标注、`1)`、Tab 缩进、`~~~`/`js` 写法、标注标题行、惰性续行。
+1. **改过的块丢语法**（会改写用户内容）。修法原则：认不出的语法原样保留，不转义、不改写。2026-12-02 已修：改过的块只保留读回必需的转义（`least_escaped`，以 Quiet 自己的读法为准，作者原有的转义保留）、行首块标记转义、未知代码块标签原样、`~x~` 在文件里是原文、裸网址不变。同日又修：嵌套标注、`*`/`+`/`1)`/`[X]`/Tab 缩进/`~~~`/`js` 按文件原写法、待办与 `[/]` 同列表、`#######`。剩：惰性续行、列表项带缩进子段落的写法。
 2. **整篇回退**（`write_file_with`）：拼接结果读回不一致时整篇按标准形式重写。2026-12-02 已改：先试完整转义；标准形式本身也读不回时保留没动的行（随机 3000 个文件里，回退的 2 例都属于这种）。剩：标准形式能读回、拼接却读不回时仍整篇重写，随机测试里没出现，待改成逐块回退。
 3. **粘贴图片进隐藏的 `.assets/`**，不跟随 `attachmentFolderPath`，Obsidian 不索引点开头文件夹（#513，产品决定）。
 4. **新建默认 `.xml`**，Obsidian 看不到；`.quiet/`、`.assets/` 出现在 Git 和同步盘里（产品决定）。
-5. 笔记 / PDF 嵌入不渲染、改名不更新；块 ID 链接不跳转。
+5. 笔记 / PDF 嵌入不渲染、块 ID 链接不跳转（用户定：不做新功能）；改名更新 `![[…]]` 已修。
 6. 没有属性界面，不认 `aliases` / `tags`，没有标签索引。
 7. `.canvas`、`.base` 被忽略；`==高亮==`、`%%注释%%` 显示成原文。
 
@@ -55,28 +55,28 @@
 | `[[Note#标题]]`、`[[#标题]]` | 往返 | 链接；跳到标题 | 不变 | `heading_anchors`、`find_heading` | `heading_anchors_and_links` |
 | `[[Note#^块ID]]` | 往返（不跳转） | 链接，显示原文 `Note#^abc`，点击只打开笔记 | 不变 | `wiki_parts` | 探针 |
 | `[[别名]]`（front matter `aliases`） | 缺失 | 解析不到 | — | `resolve_wiki` | — |
-| 改名/移动后更新 `[[…]]` | 往返 | 改名时重写引用它的文件（类似 Obsidian「自动更新内部链接」，无开关）；**`![[Note]]` 嵌入不更新** | — | `store.rs:2579-2668`（#522）、`markdown::retarget_wiki` | `store::tests::moves_rewrite_wiki_links` |
+| 改名/移动后更新 `[[…]]` 和 `![[…]]` | 往返 | 改名时重写引用它的文件；Obsidian 库 `alwaysUpdateLinks: false` 时不重写（同 Obsidian） | — | `store.rs` 移动段、`markdown::retarget_wiki`、`retarget_embeds` | `store::tests::moves_rewrite_wiki_links`、`store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | 探针 |
 | `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | 探针 |
 | `![[pic.png]]`、`![[pic.png\|300]]` | 往返 | 图片（含宽度）；按 `attachmentFolderPath` 和隐藏目录都能找到 | 不变；**在 Quiet 里改图片宽度**：等价改写为 `![](路径)` 或 `<img width>` | `markdown::wiki_images` | `wiki_embeds_become_pictures_when_the_file_is_there`、`wiki_embeds_round_trip_in_place`、`wiki_embeds_reach_pictures_in_a_hidden_attachment_folder`、`obsidian_picture_queries_and_widths`、`store::tests::wiki_embeds_show_as_pictures_and_stay_written`、`transfer::tests::imported_vault_embeds_become_library_pictures` |
 | 粘贴/插入图片的位置 | 缺失 | 进根目录 `.assets/`，Obsidian 里看不到（#513） | — | FORMAT.md:84 | — |
-| `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | **显示为原文**，不展开 | 不变 | — | 探针 |
+| `![[Note]]`、`![[Note#标题]]`、`![[Note#^id]]` 笔记嵌入 | 保留 | **显示为原文**，不展开（用户定：不做嵌入渲染） | 不变；改名时跟着更新 | `markdown::wiki_embeds` | `store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | `![[doc.pdf#page=3]]` | 保留 | 原文 | 不变 | — | 探针 |
 
 ### 块
 
 | 特性 | 状态 | 显示 | 改这一块时 | 代码 | 测试 |
 |---|---|---|---|---|---|
-| 标注 `> [!note] 标题` | 往返 | 标注块，类型/图标/颜色，未知类型保留 | 改正文：不变；**改标题行：⚠ 改义**（标题被写成正文第一行 `**标题**`） | `paste::md_callout`、`markdown::callout_title` | `callouts_in_a_markdown_file_round_trip`；探针 |
+| 标注 `> [!note] 标题` | 往返 | 标注块，类型/图标/颜色，未知类型保留 | 不变（标题是整行加粗的第一段；把标题部分取消加粗，它会变成正文） | `paste::md_callout`、`markdown::callout_title` | `callouts_in_a_markdown_file_round_trip`、`markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | 折叠 `[!tip]-` / `[!tip]+` | 往返 | 折叠符号保留在 `md-type` | 同上 | 同上 | 同上 |
-| 嵌套标注 `> > [!tip]` | 缺失 | 外层是标注，内层显示成 `> [!tip] …` 文字 | **⚠ 改义**：改外层任意一行，内层不再被转义，但内层两行之间被插入 `>` 空行而拆开（待修：嵌套标注建模） | `md_callout` | 探针 |
-| 任务 `- [ ]` / `- [x]` | 往返 | 勾选框 | 不变；`[X]` 等价改写为 `[x]` | `paste::todo_prefix` | `random_edits_keep_files_readable` |
-| 自定义任务状态 `[/]` `[-]` `[>]` `[?]` | 保留 | 普通列表项，文字带 `[/]` | 改这一项：不变；改同一列表的其他项：中间插空行，列表拆成两段（待修） | `todo_prefix`、`least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
-| 列表嵌套（Tab 缩进，Obsidian 默认） | 往返 | — | 等价改写：改其中任一项，**整个列表**的 Tab 换成 4 个空格 | `Writer::block` 列表 | 探针 |
-| `1)` 有序列表 | 往返 | — | **⚠ 改义**：改了的项写成 `1.`，和没改的 `2)` 在 CommonMark 里成了两个列表 | 同上 | 探针 |
+| 嵌套标注 `> > [!tip]` | 保留 | 外层是标注，内层显示成 `> [!tip] …` 文字 | 不变 | `Writer::callout_body` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
+| 任务 `- [ ]` / `- [x]` / `- [X]` | 往返 | 勾选框 | 不变 | `paste::todo_prefix`、`as_written` | `random_edits_keep_files_readable`、`markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
+| 自定义任务状态 `[/]` `[-]` `[>]` `[?]` | 保留 | 普通列表项，文字带 `[/]` | 不变（和普通待办算同一个列表，不插空行） | `todo_prefix`、`least_escaped`、`Writer::pieces` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words`、`markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
+| 列表嵌套（Tab 缩进，Obsidian 默认）、`*` `+` 列表符号 | 往返 | — | 不变 | `as_written` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
+| `1)` 有序列表 | 往返 | — | 不变 | `as_written` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | 引用 `>`（多段） | 往返 | — | 不变 | — | 探针 |
 | 引用惰性续行 `> a⏎lazy` | 往返 | 两行在 Quiet 里都在引用内 | **⚠ 改义**：改后续行被移出引用 | `quote_line` | 探针 |
-| 代码块（反引号、波浪线） | 往返 | 高亮 | 等价改写：`~~~js` → ```` ```javascript ````（待修：保留原写法） | `lang::from_token` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
+| 代码块（反引号、波浪线） | 往返 | 高亮 | 不变：`~~~` 和语言的原写法（`js`）保留 | `lang::from_token`、`as_written` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | **未知语言代码块**：`dataview`、`dataviewjs`、`query`、`tasks`、插件代码块 | 保留 | 纯文本代码块，标签原样 | 不变（文件里的围栏标签只认精确别名，认不出就原样留着） | `paste::md_blocks`（`lang::from_token`）、`Writer::block` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | mermaid | 往返 | 渲染图（pele-rs） | 不变 | `pre lang="mermaid"` | `mermaid_fences_round_trip` |
 | 数学块 `$$…$$` | 往返 | 居中公式 | 改公式：待测；在公式段落后接着打字会变成行内 `$…$`（等价性待评估） | `paste::display_math` | `display_math_round_trips`、`display_math_export_keeps_surrounding_text` |
@@ -84,7 +84,7 @@
 | 分隔线 `***` / `---` | 往返 | — | 不变 | `divider` | 探针 |
 | Setext 标题 `Title⏎===` | 缺失 | **显示成段落 + `=====`** | 不变 | `md_blocks` | 探针 |
 | `## 标题 ##` | 往返 | — | 等价改写：去掉尾部 `##` | — | 探针 |
-| `####### 七级` | 缺失 | 读成 h7（Obsidian 里是普通段落） | ⚠ 改义：写成 `######` | — | 探针 |
+| `####### 七级` | 保留 | 普通段落（文件里标题最多六级） | 不变 | `paste::md_blocks` | `markdown::tests::edited_blocks_keep_how_the_file_wrote_them` |
 | 缩进代码块（4 空格） | 缺失 | 显示成带前导空格的段落 | 不变 | — | 探针 |
 | 脚注 `[^1]` + `[^1]: …` | 往返 | 引用是上标，定义是普通段落 | 不变 | `paste::footnote_ref` / `footnote_def` | `footnotes_are_written_back_as_they_are` |
 | 行内脚注 `^[…]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
