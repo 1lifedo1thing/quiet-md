@@ -460,7 +460,7 @@ impl Workspace {
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
-            Confirm::RemoveFromCloud(key, _) => crate::cloud::Cloud::remove_from_cloud(&key, cx),
+            Confirm::RemoveFromCloud(key, _) => self.remove_from_cloud(&key, cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
@@ -606,6 +606,12 @@ impl Workspace {
                 crate::settings::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶、历史版本和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins, history and Trash are still there.").to_string(),
                 crate::settings::tr("移除", "Remove"),
                 false,
+            ),
+            Confirm::RemoveFromCloud(_, name) if crate::cloud::sync_first() => (
+                crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
+                crate::settings::tr("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and stops syncing on all your devices; the copy on this device goes too, and files already on your other devices stay. You can restore it in Settings › Sync for 30 days.").to_string(),
+                crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
             ),
             Confirm::RemoveFromCloud(_, name) => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),

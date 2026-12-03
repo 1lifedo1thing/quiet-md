@@ -88,6 +88,10 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::AccountDeleted => { sign_out(cx); }
+        // A phone holds only the cloud's folders: one removed from the cloud leaves it too.
+        Event::RemovedFromCloud(key) => if super::sync_first() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |w, window, cx| w.drop_removed_folder(&key, window, cx));
+        },
         Event::Restored(lib) => if let Some(rt) = the(cx) {
             let keys: Vec<String> = rt.home.load().folders.iter().filter(|l| l.library == lib).map(|l| l.key.clone()).collect();
             for k in keys { rt.states.insert(k.clone(), SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }); rt.sync_now(Some(&k)) }
@@ -275,7 +279,11 @@ pub fn remove_from_cloud(key: &str, cx: &mut App) {
         let mut api = home.api(http, local::platform());
         api.token = Some(token);
         match api.remove(&link.library) {
-            Ok(()) => { let _ = local::turn_off(&home, &link.key); let _ = home.update(|c| { c.former.remove(&link.key); }); home.set_last_state(&link.key, &SyncState::Off); let _ = tx.send(Event::Folder(link.key.clone(), SyncState::Off)); }
+            Ok(()) => {
+                let _ = local::turn_off(&home, &link.key); let _ = home.update(|c| { c.former.remove(&link.key); }); home.set_last_state(&link.key, &SyncState::Off);
+                let _ = tx.send(Event::Folder(link.key.clone(), SyncState::Off));
+                let _ = tx.send(Event::RemovedFromCloud(link.key.clone()));
+            }
             Err(e) => { let _ = tx.send(Event::Folder(link.key.clone(), local::folder_state(&SyncState::Off, &Err(e)))); }
         }
     });

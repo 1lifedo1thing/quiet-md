@@ -1763,4 +1763,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("正在从云端下载…", "Buluttan indiriliyor…"),
     ("还没有文件夹。在「文件夹」里新建一个。", "Henüz klasör yok. Klasörler'de bir tane oluştur."),
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Klasörlerin bu cihaza kendiliğinden eşitlenir ve geldikçe burada görünür."),
+    ("这个文件夹还有改动没同步完，等同步好了再删除", "Bu klasörde henüz eşitlenmemiş değişiklikler var; eşitlendikten sonra sil"),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Klasör buluttan silinir ve hiçbir cihazında artık eşitlenmez; bu cihazdaki kopya da kaldırılır, diğer cihazlarındaki dosyalar kalır. 30 gün içinde Ayarlar › Eşitleme'den geri getirebilirsin."),
 ];

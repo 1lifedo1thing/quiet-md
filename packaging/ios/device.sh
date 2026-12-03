@@ -3,7 +3,7 @@
 # development, install it and launch it (docs/design/mobile.md). Not a
 # release path: no Xcode project, release unless PROFILE=debug.
 #
-#   packaging/ios/device.sh [device]
+#   [QUIET_CLOUD_API=https://staging.api.quiet.md] packaging/ios/device.sh [device]
 #
 # The device is a UDID (default: the one paired device that is not a
 # simulator). It needs Developer Mode on, and a team provisioning profile
@@ -38,8 +38,14 @@ for h in ${(f)"$(security find-identity -v -p codesigning | grep 'Apple Developm
 done
 [[ -n $ident ]] || { echo "no Apple Development identity for team $team in the keychain" >&2; exit 1 }
 
+# Cloud sync as simulator.sh: QUIET_CLOUD_API at build time names the service; the Google desktop
+# client's secret is built in from QUIET_GOOGLE_DESKTOP_SECRET, else the maintainer's keychain.
+if [[ -z $QUIET_GOOGLE_DESKTOP_SECRET ]]; then
+  QUIET_GOOGLE_DESKTOP_SECRET=$(security find-generic-password -s quiet-google-desktop-secret -w 2>/dev/null || true)
+  [[ -n $QUIET_GOOGLE_DESKTOP_SECRET ]] && export QUIET_GOOGLE_DESKTOP_SECRET
+fi
 # Only the app: the workspace's quiet CLI embeds QuickJS, which has no iOS bindings.
-IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build -p quiet_md --target aarch64-apple-ios $flag
+IPHONEOS_DEPLOYMENT_TARGET=17.0 nice -n 10 cargo build -p quiet_md --target aarch64-apple-ios $flag
 app=$out/Quiet.md.app
 rm -rf $app && mkdir -p $app
 cp target/aarch64-apple-ios/$profile/quiet_md $app/quiet_md

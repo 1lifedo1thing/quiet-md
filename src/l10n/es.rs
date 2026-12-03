@@ -1752,4 +1752,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("正在从云端下载…", "Descargando de la nube…"),
     ("还没有文件夹。在「文件夹」里新建一个。", "Aún no hay carpetas. Crea una en Carpetas."),
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Tus carpetas se sincronizan solas con este dispositivo y aparecen aquí en cuanto llegan."),
+    ("这个文件夹还有改动没同步完，等同步好了再删除", "Esta carpeta aún tiene cambios por sincronizar; elimínala cuando se hayan subido"),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "La carpeta se elimina de la nube y deja de sincronizarse en todos tus dispositivos; también se quita la copia de este dispositivo, y los archivos que ya están en tus otros dispositivos se conservan. Puedes restaurarla en Ajustes › Sincronización durante 30 días."),
 ];

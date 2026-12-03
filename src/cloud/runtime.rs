@@ -49,6 +49,8 @@ pub enum Event {
     ExportLink(Result<String, String>),
     /// The account is gone from the service: sign out here.
     AccountDeleted,
+    /// Folder `key`'s library was removed from the cloud at this device's asking (iOS: its copy here goes too).
+    RemovedFromCloud(String),
     /// A library removed from the cloud is back: its folders here sync again.
     Restored(String),
     /// An account action failed (restoring, exporting, deleting): logged and shown.

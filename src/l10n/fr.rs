@@ -1764,4 +1764,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("正在从云端下载…", "Téléchargement depuis le cloud…"),
     ("还没有文件夹。在「文件夹」里新建一个。", "Aucun dossier pour l’instant. Créez-en un dans Dossiers."),
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Vos dossiers se synchronisent d’eux-mêmes sur cet appareil et apparaissent ici dès leur arrivée."),
+    ("这个文件夹还有改动没同步完，等同步好了再删除", "Ce dossier a encore des modifications à synchroniser ; supprimez-le une fois qu’elles sont envoyées"),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Le dossier est supprimé du cloud et n’est plus synchronisé sur aucun de vos appareils ; la copie de cet appareil est retirée aussi, et les fichiers déjà présents sur vos autres appareils restent. Vous pouvez le restaurer dans Réglages › Synchronisation pendant 30 jours."),
 ];

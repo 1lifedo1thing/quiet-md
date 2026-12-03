@@ -1942,7 +1942,8 @@ impl Workspace {
             row(name, Some(sub), div().flex_none().flex().gap(px(8.))
                 .child(button(SharedString::from(format!("reveal-{key}")), reveal).on_click(move |_, _, cx| cx.reveal_path(&p)))
                 // A test run's one top-level folder (`QUIET_MD_HOME`) is fixed.
-                .when(std::env::var_os("QUIET_MD_HOME").is_none() || std::env::var_os("QUIET_MD_FOLDERS").is_some(), |d| d.child(button(SharedString::from(format!("remove-{key}")), tr("移除", "Remove")).on_click(cx.listener(move |w, _, _, cx| { w.confirm = Some(crate::app::Confirm::RemoveFolder(k.clone(), n.clone())); cx.notify(); }))))).into_any_element()
+                .when(std::env::var_os("QUIET_MD_HOME").is_none() || std::env::var_os("QUIET_MD_FOLDERS").is_some(), |d| d.child(button(SharedString::from(format!("remove-{key}")), tr("移除", "Remove")).on_click(cx.listener(move |w, _, _, cx| { // A phone's synced folder: 移除 removes it from the cloud, as its menu does.
+                    w.confirm = Some(if crate::cloud::sync_first() && crate::cloud::Cloud::folder(&k, cx).is_some() { crate::app::Confirm::RemoveFromCloud(k.clone(), n.clone()) } else { crate::app::Confirm::RemoveFolder(k.clone(), n.clone()) }); cx.notify(); }))))).into_any_element()
         }).collect();
         // 快速笔记保存到 (2.8): a choice once there is one to make.
         let open: Vec<(String, String)> = self.store.top_folders().into_iter().filter(|r| r.3.is_none()).map(|r| (r.0, r.1)).collect();
