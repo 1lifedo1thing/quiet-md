@@ -298,6 +298,11 @@ impl Style {
     }
     /// The named colour this style draws: its own, else its base's.
     pub fn named(&self, kind: &str, name: &str) -> Option<Hsla> { self.palette(kind, name).or_else(|| base_named(kind, name, self.feishu)) }
+    /// A callout's border: the theme names it by hue alone (`--border-red` for `light-red` too), the base by the full name.
+    pub fn callout_border(&self, name: &str) -> Option<Hsla> {
+        let hue = name.strip_prefix("light-").or_else(|| name.strip_prefix("medium-")).unwrap_or(name);
+        self.palette("border", hue).or_else(|| base_named("border", name, self.feishu))
+    }
 }
 
 pub struct Theme {
