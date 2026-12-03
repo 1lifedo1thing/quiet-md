@@ -35,18 +35,31 @@ export class Internal extends WorkerEntrypoint<Env> {
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    let r: Response;
     try {
-      return await route(req, env, ctx);
+      r = await route(req, env, ctx);
     } catch (e) {
-      if (e instanceof ApiError) return errorResponse(e);
-      console.error(e);
-      return errorResponse(new ApiError("internal", "something went wrong on our side"));
+      if (e instanceof ApiError) r = errorResponse(e);
+      else { console.error(e); r = errorResponse(new ApiError("internal", "something went wrong on our side")); }
     }
+    return hardened(r);
   },
   async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(ops.due(env));
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * Every answer is data, never a page: app.quiet.md serves these under its own origin (its /v1),
+ * so a file's bytes must not be sniffed into HTML or run there.
+ */
+function hardened(r: Response): Response {
+  if (r.status === 101 || r.webSocket) return r;
+  const h = new Headers(r.headers);
+  h.set("X-Content-Type-Options", "nosniff");
+  h.set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'");
+  return new Response(r.body, { status: r.status, statusText: r.statusText, headers: h });
+}
 
 async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
@@ -57,8 +70,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("GET", "v1", "status")) return json(ops.status(env));
   // Opened by a browser: no protocol header, no session.
   if (is("GET", "v1", "exports", "*", "*")) return ops.downloadExport(env, ctx, parts[2], parts[3]);
-  // A browser's WebSocket can't set headers: the web client says it in the query.
-  const protocol = Number(req.headers.get(P.headers.protocol) ?? url.searchParams.get("protocol"));
+  // A browser's WebSocket can't set headers: the web client says it in the query. Nothing else
+  // may: the header is also what no link or form of another site can send.
+  const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  const protocol = Number(req.headers.get(P.headers.protocol) ?? (ws ? url.searchParams.get("protocol") : null));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
@@ -69,6 +84,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   if (is("POST", "v1", "auth", "logout")) { await signOut(env, who); return json({}); }
   if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));
+  // The web deletes the account on its account page, which wants a recent sign-in (§10); not with the cookie alone.
+  if (is("DELETE", "v1", "me") && who.web) fail("forbidden", "delete the account on the account page");
   if (is("DELETE", "v1", "me")) { await ops.deleteAccount(env, who.user, (await body<DeleteAccount>(req)).confirm); return json({}, 202); }
   if (is("POST", "v1", "me", "export")) {
     const b = req.headers.get("Content-Length") === "0" ? {} : await body<NewExport>(req).catch(() => ({} as NewExport));

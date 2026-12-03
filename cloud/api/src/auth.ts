@@ -12,9 +12,13 @@ import { ApiError, body, fail, newId, now, sha256hex } from "./http";
 const GOOGLE_KEYS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const DAY = 86_400_000;
 /** How long a session lasts since last used, by kind (§4.2). */
+/** Where the `test:` sign-in may work (with TEST_AUTH_SECRET set); never prod. */
+export const TEST_ENVIRONMENTS = new Set(["staging", "dev"]);
+
 export const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
 
-export interface Who { user: string; session: string; device: string; device_name: string }
+/** `web`: the request came with app.quiet.md's cookie, not a bearer token. */
+export interface Who { user: string; session: string; device: string; device_name: string; web: boolean }
 
 interface Identity { subject: string; email: string; name: string; picture: string | null; quota?: number }
 
@@ -24,7 +28,8 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
     return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
   }
   const secret = env.TEST_AUTH_SECRET;
-  if (secret && secret.length >= 32 && env.ENVIRONMENT !== "prod" && token.startsWith("test:")) {
+  // Only where named: an environment without ENVIRONMENT set, or with a typo in it, never takes it.
+  if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
     const [, given, email] = token.split(":");
     if (email && /^[^@\s]+@[^@\s]+$/.test(email) && (await sha256hex(given ?? "")) === (await sha256hex(secret)))
       // `quota-<bytes>@…` gets that much space, for testing a full account.
@@ -97,7 +102,10 @@ function webToken(env: Env, req: Request): string | null {
   if (url.origin !== env.PUBLIC_WEB) return null;
   const origin = req.headers.get("Origin");
   const read = (req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket";
-  if (origin ? origin !== env.PUBLIC_WEB : !read && req.headers.get("Sec-Fetch-Site") !== "same-origin") return null;
+  // A read without an Origin (a same-origin GET carries none) is taken only when the browser
+  // doesn't say it came from elsewhere: a link or a form on another site is Sec-Fetch-Site cross-site.
+  const site = req.headers.get("Sec-Fetch-Site");
+  if (origin ? origin !== env.PUBLIC_WEB : read ? site !== null && site !== "same-origin" && site !== "none" : site !== "same-origin") return null;
   for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
     const i = part.indexOf("=");
     if (i > 0 && part.slice(0, i).trim() === WEB_COOKIE) return part.slice(i + 1).trim().match(/^qs_[a-z2-7]{20,80}$/)?.[0] ?? null;
@@ -124,7 +132,7 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   if (t - s.last_seen > 3_600_000) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
   }
-  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "" };
+  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
 }
 
 export async function signOut(env: Env, who: Who) {

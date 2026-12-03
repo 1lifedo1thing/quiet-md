@@ -39,6 +39,12 @@ const DAY = 86_400_000;
 const WEB_LIFETIME = 30 * DAY;
 /** Deleting the account wants a sign-in this recent (§10). */
 const RECENT = 10 * 60_000;
+/**
+ * Signing out (from the client or from a page) and deleting the account leave nothing of the
+ * account in this browser (a shared computer): the client's copies (OPFS), the sidebar's picture
+ * and the account row (localStorage), the service worker's and the HTTP cache's files.
+ */
+const CLEAR_SITE = '"cache", "storage"';
 
 interface Session { user: string; email: string; name: string; picture: string | null; created: number; hash: string }
 
@@ -74,7 +80,7 @@ async function route(req: Request, env: Env): Promise<Response> {
 
   if (p === "/auth/google" && m === "GET") return googleStart(url, env);
   if (p === "/auth/google/callback" && m === "GET") return googleCallback(req, url, env);
-  if (p === "/auth/test" && m === "POST" && env.ENVIRONMENT !== "prod") return testSignIn(req, env);
+  if (p === "/auth/test" && m === "POST" && (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "dev")) return testSignIn(req, env);
   if (p === "/auth/sign-out" && m === "POST") return signOut(req, env);
   if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
 
@@ -107,7 +113,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     const form = await req.formData();
     const res = await env.INTERNAL.deleteAccount(s.user, String(form.get("confirm") ?? ""));
     if (!res.ok) return redirect(`/settings/account?msg=${res.code === "bad_request" ? "confirm_mismatch" : "error"}#delete`);
-    return redirect("/settings/account/deleted", { "Set-Cookie": clear(SESSION) });
+    return redirect("/settings/account/deleted", { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
   }
   return page({ title: "Not found", narrow: true, status: 404, signedIn: true }, `<h1>Not found</h1>`);
 }
@@ -212,7 +218,7 @@ async function testSignIn(req: Request, env: Env): Promise<Response> {
 async function signOut(req: Request, env: Env): Promise<Response> {
   const token = cookie(req, SESSION);
   if (token) await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND kind = 'web' AND revoked_at IS NULL").bind(Date.now(), await sha256hex(token)).run();
-  return redirect("/?msg=signed_out", { "Set-Cookie": clear(SESSION) });
+  return redirect("/?msg=signed_out", { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
 }
 
 // ---- The web client ----

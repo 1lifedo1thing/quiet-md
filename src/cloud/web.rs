@@ -389,7 +389,9 @@ pub fn sign_out(_: &mut App) { post("sign_out", |_| {}) }
 
 fn sign_out_now() {
     let Some(w) = web_sys::window() else { return };
-    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); }
+    // The account row and the sidebar's picture (its folders' and files' names) go too; the
+    // sign-out's Clear-Site-Data takes the rest, and these where a browser doesn't honour it.
+    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); let _ = s.remove_item("quiet.snap"); }
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     let p = w.fetch_with_str_and_init("/auth/sign-out", &init);
