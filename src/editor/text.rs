@@ -384,6 +384,9 @@ pub struct RichTextElement {
     /// Unwrapped text as wide as its longest line (at least the parent), for
     /// a scroller around it: a code block that doesn't wrap (#161).
     pub fit_content: bool,
+    /// Drawn only (the outline's copy of a heading): inline objects neither
+    /// hover nor press, nor light up with the block's own when it is pressed.
+    pub inert: bool,
 }
 
 pub struct Prepared {
@@ -1303,8 +1306,8 @@ impl Element for RichTextElement {
         for eq in prepaint.placed.iter().filter(|e| e.geom.ext.is_none()) {
             let ix = eq.geom.ix;
             let selected = self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end);
-            let pressed = EQ_PRESSED.get() == Some((self.id, ix));
-            let hovered = eq.hitbox.is_hovered(window);
+            let pressed = self.pressed(ix);
+            let hovered = self.hovered(eq, window);
             let ph = eq.geom.placeholder;
             let bg = if selected {
                 Some(Theme::block_selected())
@@ -1395,6 +1398,10 @@ impl Element for RichTextElement {
 }
 
 impl RichTextElement {
+    fn pressed(&self, ix: usize) -> bool { !self.inert && EQ_PRESSED.get() == Some((self.id, ix)) }
+
+    fn hovered(&self, eq: &PlacedEq, window: &Window) -> bool { !self.inert && eq.hitbox.is_hovered(window) }
+
     fn paint_button(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Button { line, font, color, disabled, editing, bh, wrap_h, pad } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
@@ -1404,8 +1411,8 @@ impl RichTextElement {
             window.paint_quad(fill(Bounds::new(v.origin, size(v.size.width, px(*wrap_h))), Theme::selection()));
         }
         let pal = crate::editor::button::palette(color);
-        let pressed = EQ_PRESSED.get() == Some((self.id, ix));
-        let hovered = eq.hitbox.is_hovered(window);
+        let pressed = self.pressed(ix);
+        let hovered = self.hovered(eq, window);
         let (bg, tc) = if *disabled {
             (if color.starts_with("deep") { pal.disabled_bg } else { pal.bg }, Theme::text_disabled())
         } else if pressed {
@@ -1446,7 +1453,7 @@ impl RichTextElement {
         let o = eq.origin;
         let ib = Bounds::new(point(o.x + px(icon[0]), o.y + px(icon[1])), size(px(icon[2]), px(icon[2])));
         crate::editor::file::paint_type_icon(*kind, ib, window, cx);
-        let color = if eq.hitbox.is_hovered(window) { Theme::link_hover() } else { Theme::link() };
+        let color = if self.hovered(eq, window) { Theme::link_hover() } else { Theme::link() };
         let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);
         let clip = Bounds::new(point(o.x + px(*text_x), v.top()), size((v.size.width - px(text_x + 2.)).max(px(0.)), v.size.height));
@@ -1459,11 +1466,11 @@ impl RichTextElement {
         let EqBody::Doc { line, font, emoji, deleted, icon, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
         let v = eq.view;
-        let hovered = !deleted && eq.hitbox.is_hovered(window);
+        let hovered = !deleted && self.hovered(eq, window);
         if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
         } else if hovered {
-            let a = if EQ_PRESSED.get() == Some((self.id, ix)) { 0.2 } else { 0.1 };
+            let a = if self.pressed(ix) { 0.2 } else { 0.1 };
             window.paint_quad(fill(v, Theme::primary_500().opacity(a)).corner_radii(px(4.)));
         }
         let o = eq.origin;
@@ -1493,7 +1500,7 @@ impl RichTextElement {
         if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(eq.view, Theme::selection()));
         }
-        let color = if eq.hitbox.is_hovered(window) { Theme::link_hover() } else { Theme::link() };
+        let color = if self.hovered(eq, window) { Theme::link_hover() } else { Theme::link() };
         let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);
         let o = eq.origin;
@@ -1517,7 +1524,7 @@ impl RichTextElement {
 
     /// Pointer cursor, hover and `:active` repaints for equation views.
     fn listen_equations(&self, placed: &[PlacedEq], window: &mut Window) {
-        if placed.is_empty() {
+        if placed.is_empty() || self.inert {
             return;
         }
         let id = self.id;

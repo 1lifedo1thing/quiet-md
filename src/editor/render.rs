@@ -278,6 +278,7 @@ impl R<'_> {
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
             fit_content: false,
+            inert: false,
         }
     }
 
