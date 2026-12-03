@@ -141,7 +141,8 @@ pub fn rebuild(cx: &mut App) {
         FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
     }).collect();
     let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).cloned().collect() } else { vec![] };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere };
+    let sign_in_error = if signed_in { None } else { rt.sign_in_error.clone() };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, sign_in_error };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 

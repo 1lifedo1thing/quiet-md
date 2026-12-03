@@ -8,7 +8,7 @@ use std::path::Path;
 use fdl_core::remote::Error;
 use fdl_core::remote::cloud::api::{FileVersion, Library};
 use fdl_core::remote::cloud::local::{self, Api, Home, Link, Run};
-use fdl_core::remote::cloud::signin;
+use fdl_core::remote::cloud::{api, signin};
 use fdl_core::remote::cloud::status::{AccountState, CloudStatus, FolderSync, Phase, Reason, SyncState};
 use fdl_core::top_folders::{TopFolderEntry, TopFolders};
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ const PLATFORM: &str = "cli";
 
 fn err(e: Error) -> Fail {
     match e {
+        Error::Auth(m) if m == api::CLOSED_BETA => fail("closed_beta", m).hint("sign in with another Google account, or ask to join the beta"),
         Error::Auth(m) => fail("signed_out", format!("not signed in: {m}")).hint("`quiet sync login` signs in"),
         Error::Offline(m) => fail("offline", format!("can't reach Quiet's cloud: {m}")).hint("check the network; edits stay here and go up on the next sync"),
         Error::Quota(m) => fail("quota", format!("the cloud space is full: {m}")).hint("free some space at the account page (app.quiet.md/account)"),
@@ -361,6 +362,6 @@ pub fn status(home: &Home) -> CloudStatus {
         FolderSync { key: e.key.clone(), name: name_of(&e.path), library: link.map(|l| l.library.clone()), state, conflicts: home.conflicts(&e.key) }
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
-    CloudStatus { account, usage, folders, elsewhere }
+    CloudStatus { account, usage, folders, elsewhere, ..Default::default() }
 }
 

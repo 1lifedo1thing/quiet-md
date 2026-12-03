@@ -372,7 +372,7 @@ fn rebuild(cx: &mut App) {
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
-        CloudStatus { account, usage: p.usage, folders, elsewhere }
+        CloudStatus { account, usage: p.usage, folders, elsewhere, ..Default::default() }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }

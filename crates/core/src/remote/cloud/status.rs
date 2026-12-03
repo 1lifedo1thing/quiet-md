@@ -16,6 +16,9 @@ pub struct CloudStatus {
     pub folders: Vec<FolderSync>,
     /// Libraries in the cloud with no folder on this device (offered for download).
     pub elsewhere: Vec<Library>,
+    /// Why the last sign-in didn't go through (signed out); [`super::api::CLOSED_BETA`] for an account not on the beta's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

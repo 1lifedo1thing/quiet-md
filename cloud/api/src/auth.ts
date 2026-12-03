@@ -50,6 +50,15 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
   }
 }
 
+/** What every client says when the closed beta turns a sign-in away (each in its own words and languages, the same sentence). */
+export const CLOSED_BETA = "Quiet sync is in a closed beta, and this Google account isn't on the list yet.";
+
+/** Whether `email` (Google's, verified) is on the closed beta's list, itself or by its domain. */
+async function invited(env: Env, email: string): Promise<boolean> {
+  const e = email.trim().toLowerCase(), domain = e.slice(e.lastIndexOf("@"));
+  return !!(await env.DB.prepare("SELECT 1 FROM allowlist WHERE entry IN (?, ?) LIMIT 1").bind(e, domain).first());
+}
+
 export async function signIn(env: Env, req: Request): Promise<SignedIn> {
   const ip = clientIp(req);
   await limitSignIn(env, ip);
@@ -65,6 +74,8 @@ export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, 
   let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(id.subject).first<any>();
   if (row?.deleted_at) fail("forbidden", "this account is being deleted");
   if (!row) {
+    // The closed beta: a new account only for someone on the list (existing ones keep working).
+    if (env.SIGNUP !== "open" && !(await invited(env, id.email))) fail("closed_beta", CLOSED_BETA);
     const uid = newId("u_");
     const quota = id.quota ?? P.quota_bytes;
     if (quota !== P.quota_bytes) await env.ACCOUNT.get(env.ACCOUNT.idFromName(uid)).setQuota(quota);

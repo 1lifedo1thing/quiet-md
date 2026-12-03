@@ -11,7 +11,7 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 8] = [("signed-out", "未登录"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期")];
+const STATES: [(&str, &str); 9] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期")];
 
 fn sample(state: &str) -> CloudStatus {
     if state == "expired" {

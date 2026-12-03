@@ -7,7 +7,7 @@
 
 use super::runtime::{Event, background};
 use fdl_core::remote::cloud::local::{self, Home};
-use fdl_core::remote::cloud::signin;
+use fdl_core::remote::cloud::{api, signin};
 use fdl_core::remote::{Error, Http};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,8 @@ pub fn sign_in(home: Home, http: Arc<dyn Http + Send + Sync>, cancelled: Arc<Ato
             let user = local::sign_in(&home, http, &t, local::platform())?;
             Ok((user, home.token().unwrap_or_default()))
         });
-        let _ = tx.send(Event::SignedIn(r.map_err(|e| e.to_string())));
+        // The closed beta's sentence alone: the page puts it in the person's language.
+        let _ = tx.send(Event::SignedIn(r.map_err(|e| match e { Error::Auth(m) if m == api::CLOSED_BETA => m, e => e.to_string() })));
     };
     if let Some(t) = signin::test_id_token() {
         background("cloud-sign-in", move || finish(Ok(t), home, http, tx));

@@ -25,6 +25,8 @@ export interface Env {
   PUBLIC_API: string;
   /** app.quiet.md's origin: its `/v1/*` requests, passed on unchanged, carry the web client's session cookie (§12). */
   PUBLIC_WEB?: string;
+  /** `open`: anyone with a Google account may make one (dev). Otherwise only the allowlist's (the closed beta, staging and prod). */
+  SIGNUP?: string;
   /** Apps older than this are asked to update. */
   MIN_APP?: string;
 }

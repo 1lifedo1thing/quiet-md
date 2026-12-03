@@ -209,7 +209,7 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
 
 /** The start page's message for a sign-in the api Worker refused. */
 function signInError(code: string): string {
-  return code === "forbidden" ? "deleted" : code === "rate_limited" ? "rate_limited" : "google";
+  return code === "forbidden" ? "deleted" : code === "rate_limited" || code === "closed_beta" ? code : "google";
 }
 
 /** Staging only: the api Worker's `test:<secret>:<email>` sign-in, for automated checks of these pages. */
@@ -271,6 +271,7 @@ const ERRORS: Record<string, string> = {
   google: "Google couldn't confirm the sign-in. Please try again.",
   deleted: "This account is being deleted. You can sign up again once that's done, within 24 hours.",
   rate_limited: "Too many sign-ins from this network just now. Please wait a minute and try again.",
+  closed_beta: "Quiet sync is in a closed beta, and this Google account isn't on the list yet.",
 };
 const MESSAGES: Record<string, [string, string]> = {
   signed_out: ["ok", "You're signed out."],
@@ -292,6 +293,7 @@ function note(code: string | null): string {
 
 function home(url: URL, env: Env): Response {
   const err = url.searchParams.get("error");
+  if (err === "closed_beta") return closedBeta(env);
   const next = safeNext(url.searchParams.get("next"));
   const ok = configured(env);
   const button = ok
@@ -305,6 +307,15 @@ function home(url: URL, env: Env): Response {
     ${msg}
     <div class="card center"><p>${button}</p><p class="muted">By signing in you agree to the <a href="/terms">terms</a> and the <a href="/privacy">privacy policy</a>.</p></div>
     <p class="muted center">To sync, sign in from the Quiet app: Settings › Sync. <a href="https://quiet.md">Get Quiet</a></p>`);
+}
+
+/** A Google account the closed beta doesn't know yet: what that means, and another account to try. */
+function closedBeta(env: Env): Response {
+  const again = configured(env) ? `<a class="btn primary big" href="/auth/google">${GOOGLE}Use another Google account</a>` : "";
+  return page({ title: "Closed beta · Quiet", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></div>
+    <h1>Quiet sync is in a closed beta</h1>
+    <p class="lede">${h(ERRORS.closed_beta)} The Quiet app works fully without it: your notes are files on your computer.</p></div>
+    <div class="card center"><p>${again}</p><p class="muted"><a href="https://quiet.md">Get Quiet</a></p></div>`);
 }
 
 async function account(url: URL, env: Env, s: Session): Promise<Response> {

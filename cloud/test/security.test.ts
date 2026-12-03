@@ -137,3 +137,39 @@ describe("sign-in per address", () => {
     expect(await runInDurableObject(stub, async (_o: unknown, s: DurableObjectState) => (await s.storage.list()).size as number)).toBe(0);
   });
 });
+
+describe("closed beta", () => {
+  // staging and prod: no SIGNUP, so only the list's people make accounts.
+  const closed = { ...E, SIGNUP: undefined };
+  const signUp = (email: string, env: any = closed) => api.fetch(new Request("https://api.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id_token: `dev:${email}`, platform: "macos" }) }), env, ctx());
+  const allow = (entry: string) => E.DB.prepare("INSERT OR IGNORE INTO allowlist (entry, note, added_at) VALUES (?, '', ?)").bind(entry, Date.now()).run();
+
+  it("makes an account only for an email or a domain on the list, and says why not in the same words everywhere", async () => {
+    let r = await signUp("stranger@example.org");
+    expect(r.status).toBe(403);
+    expect(await r.json()).toEqual({ error: { code: "closed_beta", message: "Quiet sync is in a closed beta, and this Google account isn't on the list yet." } });
+    expect(await E.DB.prepare("SELECT 1 FROM users WHERE email = 'stranger@example.org'").first()).toBeNull();
+    await allow("friend@example.org");
+    expect((await signUp("Friend@Example.org")).status).toBe(200);
+    await allow("@beta.example");
+    expect((await signUp("anyone@beta.example")).status).toBe(200);
+    expect((await signUp("anyone@notbeta.example")).status).toBe(403);
+  });
+
+  it("keeps existing accounts working when they leave the list", async () => {
+    await allow("leaving@example.org");
+    expect((await signUp("leaving@example.org")).status).toBe(200);
+    await E.DB.prepare("DELETE FROM allowlist WHERE entry = 'leaving@example.org'").run();
+    expect((await signUp("leaving@example.org")).status).toBe(200);
+  });
+
+  it("shows the web a closed-beta page, with another account to try", async () => {
+    const env = webEnv({ INTERNAL: internalApi(closed), GOOGLE_WEB_CLIENT_ID: "id", GOOGLE_WEB_CLIENT_SECRET: "s" });
+    const r = await web.fetch(new Request(`${WEB}/auth/test`, { method: "POST", headers: { Origin: WEB, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ id_token: "dev:web-stranger@example.org" }), redirect: "manual" }), env);
+    expect(r.headers.get("Location")).toBe("/?error=closed_beta");
+    const html = await (await web.fetch(new Request(`${WEB}/?error=closed_beta`), env)).text();
+    expect(html).toContain("Quiet sync is in a closed beta");
+    expect(html).toContain("this Google account isn&#39;t on the list yet.");
+    expect(html).toContain('href="/auth/google"');
+  });
+});

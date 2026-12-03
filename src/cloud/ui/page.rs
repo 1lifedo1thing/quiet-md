@@ -14,7 +14,7 @@ pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
     let g = geo();
     let body = div().w_full().flex().flex_col().gap(px(g.section_gap));
     match &s.account {
-        AccountState::SignedOut => body.child(signed_out(on)),
+        AccountState::SignedOut => body.child(signed_out(s.sign_in_error.as_deref(), on)),
         AccountState::SigningIn => body.child(signing_in(on)),
         AccountState::SignedIn { email, name, picture } => body
             .child(account(name, email, picture.clone(), s, on))
@@ -39,11 +39,17 @@ fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) 
         .child(div().pt(px(8.)).flex().gap(px(8.)).children(actions))
 }
 
-pub fn signed_out(on: &OnAct) -> Card {
-    hero(icon("cloud", 22., color::foreground()).into_any_element(),
+/// `error`: why the last sign-in didn’t go through, under the button.
+pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
+    let card = hero(icon("cloud", 22., color::foreground()).into_any_element(),
         tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
         tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
-        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element()])
+        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element()]);
+    let Some(e) = error else { return card };
+    let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
+        tr("Quiet 云同步正在封闭测试，这个 Google 账号还不在测试名单里。可以换一个 Google 账号登录。", "Quiet sync is in a closed beta, and this Google account isn't on the list yet. You can sign in with another Google account.").to_string()
+    } else { format!("{}{e}", tr("没能登录：", "Couldn’t sign in: ")) };
+    card.child(div().w_full().max_w(px(420.)).child(Notice::new(text)))
 }
 
 pub fn signing_in(on: &OnAct) -> Card {

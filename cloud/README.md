@@ -38,6 +38,19 @@ npx wrangler deploy -c web/wrangler.jsonc --env staging
 
 Google sign-in needs, per environment: `GOOGLE_CLIENT_IDS` on the api Worker (the desktop and web client ids, comma-separated), `GOOGLE_WEB_CLIENT_ID` on the web Worker, and the web client's secret through `npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env <env>`. Until then the web sign-in page says sign-in isn't available yet.
 
+## Closed beta
+
+Until sign-up opens, a new account needs its address (or its `@domain`) on the `allowlist` table (migration `0003`); accounts that already exist sign in as before. Anyone else gets `403 closed_beta` with one sentence that the web page, the app's Settings › Sync and `quiet sync login` all show. Manage the list with:
+
+```sh
+cloud/scripts/allowlist.sh staging add someone@gmail.com "beta, Dec"
+cloud/scripts/allowlist.sh staging add @example.com "test sign-ins"   # staging: every test account
+cloud/scripts/allowlist.sh staging list
+cloud/scripts/allowlist.sh prod remove someone@gmail.com
+```
+
+The check is skipped only where the var `SIGNUP` is `open` (the `dev` environment); to open sign-up later, set it for that environment instead of emptying the list.
+
 ## Abuse limits at the edge
 
 Sign-ins are limited in the Worker to `auth_per_ip_per_minute` per address (`api/src/limiter.ts`: one small Durable Object per address hash, forgotten two minutes after the last attempt; the web Worker passes the browser's `CF-Connecting-IP` to `Internal.signIn`). Before opening a domain, also add a WAF rate-limiting rule in the dashboard (Security › WAF › Rate limiting rules; the free plan has one), which turns floods away before they cost a Worker invocation:

@@ -488,8 +488,10 @@ fn status_and_records_round_trip() {
             FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
         ],
         elsewhere: vec![],
+        sign_in_error: None,
     };
     let j = serde_json::to_string(&s).unwrap();
+    assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
 
@@ -596,6 +598,14 @@ fn print_requests_per_sync() {
     let k = cloud.requests().len();
     b.sync().unwrap();
     eprintln!("B idle: {:#?}", &cloud.requests()[k..]);
+}
+
+/// An account not on the closed beta's list: one fixed sentence whatever the service words it as, so every client can tell it apart.
+#[test]
+fn closed_beta_is_its_own_sign_in_error() {
+    let body = br#"{"error":{"code":"closed_beta","message":"anything"}}"#;
+    assert_eq!(api::error_from(403, body, 0), Error::Auth(api::CLOSED_BETA.into()));
+    assert!(matches!(api::error_from(403, br#"{"error":{"code":"forbidden","message":"no"}}"#, 0), Error::Auth(m) if m == "no"));
 }
 
 /// A file's history is asked for with the path in the body: the service's logs keep addresses, never file names.
