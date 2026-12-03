@@ -69,6 +69,8 @@ p { margin: 8px 0; }
 .btn.danger.solid { background: var(--destructive); color: #fff; }
 .btn.danger.solid:hover { background: color-mix(in srgb, var(--destructive) 90%, transparent); }
 .btn.big { height: 40px; padding: 0 16px; width: 100%; }
+.btn.lg { height: 40px; padding: 0 20px; }
+.center .actions { margin-top: 24px; }
 .btn[disabled], .btn.disabled { opacity: .5; pointer-events: none; }
 .btn svg { width: 16px; height: 16px; }
 @media (prefers-color-scheme: dark) { .btn:hover { background: var(--input); } nav .btn:hover { background: rgba(255, 255, 255, .06); } }
@@ -139,7 +141,7 @@ export function page(o: PageOpts, body: string, headers: Record<string, string> 
  * its sync worker, requests and the live feed to this origin only. No inline script.
  */
 export const APP_SECURITY: Record<string, string> = {
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",

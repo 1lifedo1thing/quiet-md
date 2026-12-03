@@ -12,8 +12,8 @@ function webEnv(over: Partial<WebEnv> = {}): WebEnv {
   return { ENVIRONMENT: "dev", API: "http://localhost:8787", DB: E.DB, INTERNAL: internalApi(E), GOOGLE_WEB_CLIENT_ID: "", API_WORKER: { fetch: (r: Request) => SELF.fetch(r) }, ASSETS: assets(), ...over } as WebEnv;
 }
 
-/** public/app/ as Workers static assets would serve it. */
-function assets(files: Record<string, string> = { "/app/index.html": "<!doctype html><title>Quiet</title>", "/app/quiet_md.js": "export default 1", "/app/quiet_md_bg.wasm.gz": "gz" }) {
+/** public/ as Workers static assets would serve it (web/build-cloud.sh). */
+function assets(files: Record<string, string> = { "/index.html": "<!doctype html><title>Quiet</title>", "/a/quiet_md.0123.js": "export default 1", "/z/quiet_md_bg.0123.wasm.br": "br", "/z/assets-late.0123.bin.br": "br" }) {
   return { fetch: async (r: Request) => {
     const f = files[new URL(r.url).pathname];
     if (f === undefined) return new Response("not found", { status: 404 });
@@ -45,7 +45,7 @@ async function webSignIn(email: string): Promise<string> {
 
 describe("web", () => {
   it("serves the public pages with a strict policy", async () => {
-    for (const p of ["/", "/privacy", "/terms", "/status", "/signed-in", "/auth/desktop-done"]) {
+    for (const p of ["/?next=%2F", "/privacy", "/terms", "/status", "/signed-in", "/auth/desktop-done"]) {
       const r = await get(p);
       expect(r.status, p).toBe(200);
       expect(r.headers.get("Content-Security-Policy"), p).toContain("default-src 'none'");
@@ -64,12 +64,12 @@ describe("web", () => {
   });
 
   it("says so while Google sign-in isn't set up, and starts it with PKCE once it is", async () => {
-    expect(await (await get("/")).text()).toContain("available yet");
+    expect(await (await get("/?next=%2Fsettings%2Faccount")).text()).toContain("available yet");
     let r = await get("/auth/google");
     expect(r.status).toBe(303);
     expect(r.headers.get("Location")).toBe("/?error=not_configured");
     const env = webEnv({ GOOGLE_WEB_CLIENT_ID: "web-client.apps.googleusercontent.com", GOOGLE_WEB_CLIENT_SECRET: "s" });
-    expect(await (await get("/", undefined, env)).text()).toContain('href="/auth/google?next=%2F"');
+    expect(await (await get("/?next=%2F", undefined, env)).text()).toContain('href="/auth/google?next=%2F"');
     r = await get("/auth/google?next=/settings/account", undefined, env);
     expect(r.status).toBe(302);
     const to = new URL(r.headers.get("Location")!);
@@ -178,16 +178,21 @@ describe("web", () => {
     expect((await get("/settings/account", `__Host-quiet_session=${app}`)).status).toBe(303);
   });
 
-  it("is the web client for a signed-in browser, under its own policy", async () => {
+  it("is the web client, signed in or not, under its own policy", async () => {
     // Addresses from before: the client's, the account page's.
     expect((await get("/app?library=x")).headers.get("Location")).toBe("/?library=x");
     expect((await get("/app/")).headers.get("Location")).toBe("/");
     expect((await get("/account?msg=deleted")).headers.get("Location")).toBe("/settings/account?msg=deleted");
     expect((await get("/account/export/x/download")).headers.get("Location")).toBe("/settings/account/export/x/download");
-    // Signed out, the start page; signing in comes back here.
+    // Signed out, the client too (it opens on this browser's folders); the start page is for a
+    // sign-in another page asked for, or one that went wrong. Signing in comes back here.
     let r = await get("/");
     expect(r.status).toBe(200);
-    expect(await r.text()).toContain("Sign in with Google");
+    expect(r.headers.get("X-Quiet-Shell")).toBe("1");
+    expect(await (await get("/?next=%2Fsettings%2Faccount")).text()).toContain("Sign in with Google");
+    expect(await (await get("/?error=cancelled")).text()).toContain("cancelled");
+    // Without the client built, the start page.
+    expect(await (await get("/", undefined, webEnv({ ASSETS: assets({}) as any }))).text()).toContain("Sign in with Google");
     expect((await post("/auth/test", { id_token: "dev:webnext@example.com", next: "/?library=l_x" })).headers.get("Location")).toBe("/?library=l_x");
     const cookie = await webSignIn("webapp@example.com");
     r = await get("/", cookie);
@@ -199,25 +204,28 @@ describe("web", () => {
     expect(csp).toContain("'wasm-unsafe-eval'");
     expect(csp).toContain("worker-src 'self'");
     expect(csp).toContain("connect-src 'self'");
-    // Its files at the root (and where a page cached from /app/ asks), to anyone (they hold nothing), revalidated each time.
-    for (const f of ["/quiet_md.js", "/app/quiet_md.js"]) {
-      const js = await get(f);
-      expect(js.status, f).toBe(200);
-      expect(js.headers.get("Cache-Control")).toBe("no-cache");
-    }
-    expect((await get("/nothing.js")).status).toBe(404);
-    // The site's own pages win over files of the same name.
+    // web/sw.js keeps it and knows it by this.
+    expect(r.headers.get("X-Quiet-Shell")).toBe("1");
+    // Its files in /a/ are the edge's (wrangler.jsonc: /a/* never reaches the Worker); the
+    // Worker has those in /z/, kept as brotli, sent as they are, kept a year.
+    expect((await get("/z/quiet_md.0123.js")).status).toBe(404);
+    expect((await get("/z/nothing.0123.wasm")).status).toBe(404);
+    expect((await get("/quiet_md.js")).status).toBe(404);
+    expect((await get("/index.html")).status).toBe(404);
+    // The site's own pages win.
     expect(await (await get("/privacy", cookie)).text()).toContain("Privacy policy");
-    // The wasm, from its gzipped copy, as it is.
-    const wasm = await get("/quiet_md_bg.wasm");
-    expect(wasm.status).toBe(200);
-    expect(wasm.headers.get("Content-Type")).toBe("application/wasm");
-    expect(wasm.headers.get("Content-Encoding")).toBe("gzip");
-    // Revalidated, not downloaded again.
-    const etag = wasm.headers.get("ETag")!;
-    expect(etag).toBeTruthy();
-    const again = await web.fetch(new Request(`${SITE}/quiet_md_bg.wasm`, { headers: { "If-None-Match": etag } }), webEnv());
-    expect(again.status).toBe(304);
+    for (const [f, type] of [["/z/quiet_md_bg.0123.wasm", "application/wasm"], ["/z/assets-late.0123.bin", "application/octet-stream"]]) {
+      const b = await get(f);
+      expect(b.status, f).toBe(200);
+      expect(b.headers.get("Content-Type")).toBe(type);
+      expect(b.headers.get("Content-Encoding")).toBe("br");
+      expect(b.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+      // Revalidated, not downloaded again.
+      const etag = b.headers.get("ETag")!;
+      expect(etag).toBeTruthy();
+      const again = await web.fetch(new Request(`${SITE}${f}`, { headers: { "If-None-Match": etag } }), webEnv());
+      expect(again.status).toBe(304);
+    }
     // Not built into this deployment: says so instead of a blank page.
     const none = await get("/", cookie, webEnv({ ASSETS: assets({}) as any }));
     expect(none.status).toBe(503);

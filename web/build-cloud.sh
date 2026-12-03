@@ -1,31 +1,35 @@
 #!/bin/zsh
-# Build the web client (docs/design/cloud-sync.md §12) into the web Worker's
-# static files (served at the site's root), cloud/web/public/app/ by default: the editor as for the demo
-# (web/build.sh) with cloud.html as its page, and the sync worker
-# (crates/web-sync, as quiet_sync.js) beside it.
+# Build the web client (docs/design/cloud-sync.md §12) into the web Worker's static files,
+# cloud/web/public/ by default: the editor as for the demo (web/build.sh), the sync worker
+# (crates/web-sync, as quiet_sync.js), and web/cloud.html as the page.
+#
+# Every file but the page and the service worker goes under a name by its content
+# (boot.<hash>.js), kept a year; only the page (from the Worker) and sw.js are asked for
+# again. In a/ the edge serves them itself (_headers). The wasm and the late assets are
+# kept as brotli at its highest level, in z/ (`<name>.br`), which the Worker sends as they
+# are (cloud/web/src/index.ts, compressed()).
 # usage: [FAST=1] web/build-cloud.sh [out dir]
 set -e
 here=${0:A:h}; repo=${here:h}
-final=${1:-$repo/cloud/web/public/app}
+final=${1:-$repo/cloud/web/public}
 mkdir -p "$final"; final=${final:A}
 # Built beside it and swapped in at the end (a running `wrangler dev` reloads on every change).
-out=$(mktemp -d "${TMPDIR:-/tmp}/quiet-web-client.XXXXXX")
-"$here/build.sh" "$out"
-rmdir "$out/libraries" 2>/dev/null || true
+raw=$(mktemp -d "${TMPDIR:-/tmp}/quiet-web-client.XXXXXX")
+"$here/build.sh" "$raw"
 ver=$(grep -A1 '^name = "wasm-bindgen"$' "$repo/Cargo.lock" | sed -n 's/version = "\(.*\)"/\1/p')
 wb=${WASM_BINDGEN:-$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen}
 cd "$repo"
 profile=${FAST:+release}; profile=${profile:-web}
 cargo build --profile $profile --target wasm32-unknown-unknown -p quiet_web_sync --lib
-"$wb" --target web --no-typescript --out-name quiet_sync --out-dir "$out" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/quiet_web_sync.wasm"
+"$wb" --target web --no-typescript --out-name quiet_sync --out-dir "$raw" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/quiet_web_sync.wasm"
 if [ -z "$FAST" ] && command -v wasm-opt > /dev/null; then
   wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
-    "$out/quiet_sync_bg.wasm" -o "$out/quiet_sync_bg.wasm.opt" && mv "$out/quiet_sync_bg.wasm.opt" "$out/quiet_sync_bg.wasm"
+    "$raw/quiet_sync_bg.wasm" -o "$raw/quiet_sync_bg.wasm.opt" && mv "$raw/quiet_sync_bg.wasm.opt" "$raw/quiet_sync_bg.wasm"
 fi
-# Kept compressed: the editor's wasm is near Workers' 25 MiB limit for one file, and the
-# web Worker serves *.wasm from *.wasm.gz as it is (cloud/web/src/index.ts, app()).
-for f in "$out"/*.wasm; do gzip -9 -n -c "$f" > "$f.gz"; rm "$f"; done
-cp "$here/cloud.html" "$out/index.html"
-cp "$here/cloud.css" "$here/boot.js" "$here/sync-worker.js" "$out/"
-rm -rf "$final"; mv "$out" "$final"
-ls -la "$final"/*.wasm.gz
+out="$raw/site"
+python3 "$here/hash-cloud.py" "$raw" "$here" "$out" ${FAST:+--fast}
+mkdir -p "$final"
+find "$final" -mindepth 1 -maxdepth 1 ! -name .gitignore -exec rm -rf {} +
+mv "$out"/* "$final/"
+rm -rf "$raw"
+ls -la "$final/z/"*.br

@@ -483,6 +483,15 @@ impl WebWindowInner {
         ImeMirror::schedule_sync(self);
     }
 
+    /// Puts the hidden mirror over the caret, where an IME opens its candidate window.
+    fn place_ime_mirror(self: &Rc<Self>) {
+        let caret = self.with_input_handler(|h| {
+            let sel = h.selected_text_range(false)?;
+            h.bounds_for_range(sel.range.end..sel.range.end)
+        }).flatten();
+        if let Some(b) = caret { self.ime_mirror.place(b); }
+    }
+
     /// Aligns the software keyboard with the text input targeted by a touch tap.
     ///
     /// Mobile browsers show the keyboard only when an editable element is
@@ -718,6 +727,16 @@ impl WebWindowInner {
             let key = dom_key_to_gpui_key(&event);
 
             if is_modifier_only_key(&key) {
+                return;
+            }
+
+            // An IME takes this key (keyCode 229, `isComposing`): its text comes through
+            // the composition events. Chrome reports the key that starts a composition
+            // (the first letter of pinyin) with its own `key` and `isComposing` still
+            // false, which would otherwise be typed as a letter. The candidate window
+            // opens at the mirror, so the mirror goes to the caret first.
+            if event.key_code() == 229 || event.is_composing() {
+                this.place_ime_mirror();
                 return;
             }
 
@@ -1131,6 +1150,7 @@ impl WebWindowInner {
         let this = Rc::clone(self);
         self.listen_input("compositionstart", move |_event: JsValue| {
             this.is_composing.set(true);
+            this.place_ime_mirror();
         })
     }
 

@@ -26,6 +26,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Folders that are only in this browser (signed out, the guides): kept in OPFS beside the
+/// libraries, never synced.
+pub const LOCAL: &str = "/Local";
+
 /// A library open in this browser, and its folder (in memory, and in OPFS).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened { pub id: String, pub name: String, pub path: PathBuf }
@@ -151,7 +155,7 @@ impl Worker {
 
     /// Whether the page has no use for `p`: it gets the folders and their conflict records,
     /// not the worker's own state (sync state, device, settings a library would write).
-    pub fn private(&self, p: &Path) -> bool { !(p.starts_with(&self.root) || p.starts_with(self.home.data.join("roots"))) }
+    pub fn private(&self, p: &Path) -> bool { !(p.starts_with(&self.root) || p.starts_with(LOCAL) || p.starts_with(self.home.data.join("roots"))) }
 
     fn folder_of(&self, p: &Path) -> Option<&Opened> { self.opened.iter().find(|o| p.starts_with(&o.path) && p != o.path) }
 

@@ -12,8 +12,10 @@
 //!   comes back with its generation and is put in unnoted; the app's own look
 //!   every two seconds takes it in as it takes in any outside change.
 //!
-//! Signing in is app.quiet.md's (its cookie goes with the worker's requests),
-//! so there's no sign-in here, only signing out.
+//! Signing in is app.quiet.md's (its cookie goes with the worker's requests).
+//! Signed out, the app opens all the same, on the folders only in this browser
+//! (`/Local`, kept in OPFS by the worker too; the guides on a first visit), and
+//! the sidebar's footer offers to sign in (src/sidebar.rs).
 
 use super::{Cloud, Keep};
 use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
@@ -51,6 +53,12 @@ struct Page {
     /// Files came since the last frame.
     arrived: bool,
     status_changed: bool,
+    /// Libraries coming down for the first time (the window opened before them), and whether
+    /// the loading layer (`crate::loading`) is up for them.
+    fetching: HashSet<String>,
+    loading: bool,
+    /// A first download under way (`fetching` seen); `loading`: shown with the layer.
+    waiting_fetch: bool,
 }
 
 struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
@@ -62,6 +70,8 @@ thread_local! {
 
 /// Where the worker opens libraries (crates/web-sync: `/Cloud/<name>`).
 const CLOUD_ROOT: &str = "/Cloud";
+/// Folders only in this browser (crates/web-sync `LOCAL`): kept, never synced.
+const LOCAL_ROOT: &str = "/Local";
 
 /// The page is the web client (web/cloud.html sets `QUIET_CLOUD`), not the site's demo.
 pub fn active() -> bool {
@@ -92,7 +102,8 @@ fn status_text(text: &str) {
 
 fn go(url: &str) { if let Some(w) = web_sys::window() { let _ = w.location().set_href(url); } }
 
-/// What the page starts with, once the worker has the libraries ready.
+/// What the page starts with, once the worker has the libraries ready: whether anything is
+/// here to open (cloud libraries or folders of this browser).
 pub struct Booted { pub folders: usize }
 
 /// Starts the worker and waits until the libraries are here (from OPFS, or downloaded):
@@ -101,10 +112,20 @@ pub async fn boot() -> Result<Booted, String> {
     use futures::StreamExt as _;
     // Before the app first reads its folders (src/web.rs starts it after this).
     fdl_core::top_folders::set_web_listed();
-    let opts = web_sys::WorkerOptions::new();
-    opts.set_type(web_sys::WorkerType::Module);
-    let worker = web_sys::Worker::new_with_options("sync-worker.js", &opts).map_err(|e| format!("{e:?}"))?;
+    // web/boot.js starts the worker before the editor downloads (it reads this browser's copies
+    // and asks who is signed in meanwhile) and keeps what it says until now; the demo's page doesn't.
+    let early = web_sys::window().and_then(|w| Reflect::get(&w, &"quietSync".into()).ok()).filter(|v| v.is_object());
+    let (worker, said) = match &early {
+        Some(e) => (get(e, "worker").unchecked_into::<web_sys::Worker>(), get(e, "early").unchecked_into::<Array>()),
+        None => {
+            let opts = web_sys::WorkerOptions::new();
+            opts.set_type(web_sys::WorkerType::Module);
+            (web_sys::Worker::new_with_options("sync-worker.js", &opts).map_err(|e| format!("{e:?}"))?, Array::new())
+        }
+    };
     let (tx, rx) = mpsc::unbounded();
+    // In the same task as taking over its messages: none comes in between.
+    for m in said.iter() { let _ = tx.unbounded_send(m); }
     let on = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
         // When files last came, for tests and debugging (`quietFilesAt`): messages arrive in a background tab too.
         if get(&e.data(), "t").as_string().as_deref() == Some("files") && let Some(w) = web_sys::window() { let _ = Reflect::set(&w, &"quietFilesAt".into(), &js_sys::Date::now().into()); }
@@ -112,8 +133,10 @@ pub async fn boot() -> Result<Booted, String> {
     });
     worker.set_onmessage(Some(on.as_ref().unchecked_ref()));
     BRIDGE.with(|b| *b.borrow_mut() = Some(Bridge { worker, _on: on, inbox: RefCell::new(rx) }));
-    let library = web_sys::window().and_then(|w| w.location().search().ok()).and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get("library"));
-    post("hello", |o| set(o, "library", &library.map(JsValue::from).unwrap_or(JsValue::NULL)));
+    if early.is_none() {
+        let library = web_sys::window().and_then(|w| w.location().search().ok()).and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get("library"));
+        post("hello", |o| set(o, "library", &library.map(JsValue::from).unwrap_or(JsValue::NULL)));
+    }
     loop {
         let next = futures::future::poll_fn(|cx| BRIDGE.with(|b| match b.borrow().as_ref() {
             Some(b) => b.inbox.borrow_mut().poll_next_unpin(cx),
@@ -124,7 +147,7 @@ pub async fn boot() -> Result<Booted, String> {
         match t.as_str() {
             "ready" => {
                 handle(&msg);
-                let n = PAGE.with(|p| p.borrow().opened.len());
+                let n = PAGE.with(|p| p.borrow().opened.len()) + local_folders().len();
                 return Ok(Booted { folders: n });
             }
             "progress" => status_text(&get(&msg, "text").as_string().unwrap_or_default()),
@@ -159,22 +182,31 @@ fn handle(msg: &JsValue) {
             PAGE.with(|p| {
                 let mut p = p.borrow_mut();
                 if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }
+                // Opened before asking who is signed in: who was, last time, until the answer.
+                else if get(msg, "early").is_truthy() && p.user.is_none() { p.user = cached_user() }
                 if let Some(u) = json(&get(msg, "usage")) { p.usage = Some(u) }
                 if let Some(l) = json(&get(msg, "libraries")) { p.libraries = l }
                 if let Some(s) = json(&get(msg, "states")) { p.states = s }
-                if let Some(o) = json::<Vec<Opened>>(&get(msg, "opened")) && o != p.opened {
+                if get(msg, "signed_out").is_truthy() { p.user = None }
+                if let Some(o) = json::<Vec<Opened>>(&get(msg, "opened")) && (o != p.opened || t == "ready") {
                     p.opened = o;
                     list_folders(&p.opened);
                 }
                 p.status_changed = true;
             });
         }
+        "fetching" => {
+            let ids: Array = get(msg, "ids").unchecked_into();
+            PAGE.with(|p| p.borrow_mut().fetching.extend(ids.iter().filter_map(|i| i.as_string())));
+        }
+        "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
             let r = if get(msg, "ok").is_truthy() { Ok(get(msg, "value")) } else { Err(get(msg, "error").as_string().unwrap_or_default()) };
             if let Some(tx) = PAGE.with(|p| p.borrow_mut().waiting.remove(&id)) { let _ = tx.send(r); }
         }
-        "signed_out" => go("/"),
+        // The session ended: the folders stay, nothing syncs, the footer offers to sign in again.
+        "signed_out" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.user = None; p.status_changed = true; }),
         // The copies here are gone: end the session and go.
         "forgotten" => sign_out_now(),
         "progress" => {}
@@ -182,12 +214,60 @@ fn handle(msg: &JsValue) {
     }
 }
 
-/// `folders.json` from the libraries open here (the app follows it).
+/// The folders only in this browser (`/Local/<name>`).
+fn local_folders() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = vfs::read_dir(LOCAL_ROOT).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.fs_is_dir()).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The guides, as a folder of this browser: what a first visit opens on when nothing else is
+/// here (signed out, or no cloud folders yet). Their bundle must have come (src/web.rs).
+pub fn seed_guides(chinese: bool) -> anyhow::Result<()> {
+    let name = fdl_core::guides::folder_name(chinese);
+    let root = Path::new(LOCAL_ROOT).join(name);
+    for n in [false, true].map(fdl_core::guides::folder_name) { let r = Path::new(LOCAL_ROOT).join(n); if r.fs_exists() && !guides_mark(n).fs_exists() { let _ = vfs::remove_dir_all(&r); } }
+    if guides_mark(name).fs_exists() { return Ok(()) }
+    crate::guides::initialize(&root, chinese)?;
+    // The worker keeps them in order: the mark, after every file, says the copy is whole.
+    send_edits();
+    vfs::write(guides_mark(name), b"")?;
+    send_edits();
+    let opened = PAGE.with(|p| p.borrow().opened.clone());
+    list_folders(&opened);
+    Ok(())
+}
+
+fn guides_mark(name: &str) -> PathBuf { Path::new(LOCAL_ROOT).join(format!(".whole-{name}")) }
+
+/// The guides here without their mark: a first visit closed before the worker had kept them
+/// all. They are put in again.
+pub fn guides_partial() -> bool {
+    [false, true].iter().map(|&zh| fdl_core::guides::folder_name(zh)).any(|n| Path::new(LOCAL_ROOT).join(n).fs_exists() && !guides_mark(n).fs_exists())
+}
+
+/// `folders.json` from the libraries open here and the folders of this browser (the app follows it).
 fn list_folders(opened: &[Opened]) {
-    let list = serde_json::json!({ "v": 1, "folders": opened.iter().map(|o| serde_json::json!({ "key": o.id, "path": o.path, "added": 0 })).collect::<Vec<_>>() });
+    let local = local_folders();
+    let list = serde_json::json!({ "v": 1, "folders": opened.iter().map(|o| serde_json::json!({ "key": o.id, "path": o.path, "added": 0 }))
+        .chain(local.iter().map(|p| serde_json::json!({ "key": format!("local-{}", p.file_name().unwrap_or_default().to_string_lossy()), "path": p, "added": 0 }))).collect::<Vec<_>>() });
     let f = fdl_core::top_folders::TopFolders::list_file();
     if let Some(d) = f.parent() { let _ = vfs::create_dir_all(d); }
     let _ = vfs::write(&f, serde_json::to_vec_pretty(&list).expect("encodes"));
+}
+
+/// What the next visit draws before the editor has downloaded (web/boot.js) and shows until
+/// the worker says who is signed in: the sidebar's folders, the account's name.
+fn save_shell(folders: Vec<String>, user: Option<&User>) {
+    let shell = serde_json::json!({ "folders": folders, "signin": crate::settings::tr("登录", "Sign in"), "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email, "picture": u.picture })) });
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) { let _ = s.set_item("quiet.shell", &shell.to_string()); }
+}
+
+fn cached_user() -> Option<User> {
+    let s = web_sys::window()?.local_storage().ok()??.get_item("quiet.shell").ok()??;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let u = v.get("user")?;
+    Some(User { id: String::new(), email: u.get("email")?.as_str()?.into(), name: u.get("name")?.as_str().unwrap_or_default().into(), picture: u.get("picture").and_then(|p| p.as_str()).map(Into::into), plan: String::new() })
 }
 
 pub fn init(cx: &mut App) {
@@ -196,7 +276,7 @@ pub fn init(cx: &mut App) {
     // all: what the editor holds goes to the worker (which isn't held back) as the tab goes.
     let app = cx.to_async();
     let away = Closure::<dyn FnMut()>::new(move || {
-        let _ = app.update(|cx| { flush_windows(cx); send_edits(); });
+        app.update(|cx| { flush_windows(cx); send_edits(); });
     });
     if let Some(w) = web_sys::window() {
         if let Some(d) = w.document() { let _ = d.add_event_listener_with_callback("visibilitychange", away.as_ref().unchecked_ref()); }
@@ -216,6 +296,24 @@ pub fn pump(cx: &mut App) {
     notice_closed(cx);
     let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
     if changed { rebuild(cx) }
+    // A library's first download: the loading layer while it comes (only over an empty window:
+    // other folders here stay in view), then the windows list what came, rather than at their
+    // next look, as it fades out.
+    let (fetching, waiting, layer, others) = PAGE.with(|p| { let p = p.borrow(); (!p.fetching.is_empty(), p.waiting_fetch, p.loading, p.opened.iter().any(|o| !p.fetching.contains(&o.id))) });
+    if fetching && !waiting {
+        let layer = !others && local_folders().is_empty();
+        PAGE.with(|p| { let mut p = p.borrow_mut(); p.waiting_fetch = true; p.loading = layer; });
+        if layer { crate::loading::begin_remote(cx) }
+    }
+    if !fetching && waiting {
+        PAGE.with(|p| { let mut p = p.borrow_mut(); p.waiting_fetch = false; p.loading = false; });
+        let entries = cx.global::<crate::shared_store::SharedStore>().clone().list();
+        if layer { crate::loading::end_remote(cx) }
+        for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let entries = entries.clone();
+            let _ = h.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
+        }
+    }
     if arrived { cx.refresh_windows() }
 }
 
@@ -223,7 +321,13 @@ pub fn pump(cx: &mut App) {
 fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
     let roots = fdl_core::store::local_data_dir().join("roots");
-    let journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(&roots)).collect();
+    let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
+    // A folder that came (a rename, as the guides are put in) goes with what is in it.
+    fn under(d: &Path, out: &mut Vec<PathBuf>) { for e in vfs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.fs_is_dir() { under(&p, out) } out.push(p) } }
+    let mut inner = Vec::new();
+    for d in journal.iter().filter(|p| p.fs_is_dir()) { under(d, &mut inner) }
+    journal.extend(inner);
+    journal.sort(); journal.dedup();
     if journal.is_empty() { return }
     let edits = Array::new();
     let transfer = Array::new();
@@ -260,13 +364,14 @@ fn rebuild(cx: &mut App) {
     let data = fdl_core::store::local_data_dir();
     let status = PAGE.with(|p| {
         let p = p.borrow();
-        let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: None }, None => AccountState::SignedOut };
+        let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
         let folders = tops.iter().map(|(key, name, _, _)| {
             let open = p.opened.iter().any(|o| &o.id == key);
             let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
             FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: if open { conflict::count(&data, key) } else { 0 } }
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
+        save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
         CloudStatus { account, usage: p.usage, folders, elsewhere, ..Default::default() }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
@@ -284,10 +389,11 @@ pub fn sign_out(_: &mut App) { post("sign_out", |_| {}) }
 
 fn sign_out_now() {
     let Some(w) = web_sys::window() else { return };
+    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); }
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     let p = w.fetch_with_str_and_init("/auth/sign-out", &init);
-    wasm_bindgen_futures::spawn_local(async move { let _ = wasm_bindgen_futures::JsFuture::from(p).await; go("/?msg=signed_out") });
+    wasm_bindgen_futures::spawn_local(async move { let _ = wasm_bindgen_futures::JsFuture::from(p).await; go("/") });
 }
 
 /// Off: the library closes in this browser (it stays in the cloud and on other computers).

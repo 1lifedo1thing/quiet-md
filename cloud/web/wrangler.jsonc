@@ -1,7 +1,8 @@
 // Worker "web": app.quiet.md (staging: staging.app.quiet.md). Pages for
 // people (sign-in, account, privacy, terms, status), Google's redirect for
 // the web client, and the web client (§12): its files are static assets in
-// public/app/ (built by web/build-cloud.sh, not in git), and its `/v1/*`
+// public/ (built by web/build-cloud.sh, not in git), those in a/ (named by
+// content) and sw.js served by the edge without the Worker, and its `/v1/*`
 // requests go on to the api Worker unchanged (the API_WORKER binding), so
 // they carry this site's session cookie.
 //
@@ -23,7 +24,7 @@
       "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-dev", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-dev" }],
-      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" }
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
     },
     "staging": {
       "name": "quiet-web-staging",
@@ -31,7 +32,7 @@
       "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-staging", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-staging" }],
-      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" }
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
     },
     "prod": {
       "name": "quiet-web",
@@ -39,7 +40,7 @@
       "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api" }],
-      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" }
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
     }
   }
 }

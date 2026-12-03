@@ -448,6 +448,8 @@ pub struct Workspace {
     pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
     /// The 新建 menu's keyboard and 导入 submenu.
     pub create_nav: crate::folders::CreateNav,
+    /// The account row's menu (web client, iOS), open: the row's bounds when it was pressed (`hang` places the menu).
+    pub account_menu: Option<Bounds<Pixels>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -849,6 +851,7 @@ impl Workspace {
             folder_current: None,
             create_menu: None,
             create_nav: Default::default(),
+            account_menu: None,
             crumb_menu: None,
             folder_drag: Default::default(),
             tree_writes: Default::default(),
@@ -2250,8 +2253,7 @@ impl Workspace {
             .title_bar()
             .when(!self.sidebar_open && !compact, |d| {
                 d.child(
-                    crate::design::Button::ghost("open-sidebar")
-                        .no_drag()
+                    crate::ui::sidebar_opener("open-sidebar")
                         .ml(px(4.))
                         .icon(crate::sidebar::toggle_glyph(false))
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
@@ -2556,14 +2558,18 @@ impl Render for Workspace {
         let vw_now = f32::from(window.viewport_size().width);
         // The first listing still running, or fading out (`loading`): its layer over the page.
         crate::loading::drawn(cx);
+        // The web page's skeleton goes once the sidebar is drawn as it will stay (not its loading rows).
+        #[cfg(target_family = "wasm")]
+        if !crate::loading::phase(cx).moving() || crate::loading::remote(cx) { crate::web::DRAWN.store(true, std::sync::atomic::Ordering::Relaxed); }
+        #[cfg(target_family = "wasm")] self.note_snap(window, cx);
         let load = crate::loading::phase(cx);
         if load.moving() { window.request_animation_frame(); }
         let cover = crate::loading::cover(cx);
         let covers = cover > 0. && if load.loading() { matches!(self.view, View::Default | View::Folder) } else { self.load_cover && load.moving() };
         let load_layer = covers.then(|| {
-            let counts = cx.try_global::<crate::loading::Load>().map(|l| l.counts()).unwrap_or_default();
+            let (counts, line) = cx.try_global::<crate::loading::Load>().map(|l| (l.counts(), l.line())).unwrap_or_default();
             // A Markdown file let go here opens where it is, as from the Finder.
-            crate::loading::note_layer(load, cover, crate::loading::t(cx), counts)
+            crate::loading::note_layer(load, cover, crate::loading::t(cx), counts, line)
                 .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| w.file_drop_paths(paths.paths().to_vec(), window, cx)))
         });
         let note = crate::regions::part(div().id("note"), &self.parts.page, &self.focus).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)

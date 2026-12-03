@@ -71,10 +71,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
             .child(div().ml(px(12.)).mr(px(16.)).child(crate::design::Separator::new().vertical().h(px(18.)))))
         .when(!ws.sidebar_open && ws.view != crate::app::View::Trash, |d| {
             d.child(
-                Button::ghost("open-sidebar")
-                    .no_drag()
-                    .when(!ios, |b| b.ml(px(4.)))
-                    .icon(crate::sidebar::toggle_glyph(false))
+                if ios { Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false)) } else { crate::ui::sidebar_opener("open-sidebar").ml(px(4.)) }
                     .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
             )

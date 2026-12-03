@@ -484,7 +484,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 ## 12. 网页客户端（app.quiet.md）
 
-已实现（`feat/cloud-web-client`）。在 app.quiet.md 登录后直接进笔记，浏览器里就是桌面版的界面，打开和编辑云端的文件夹；只编辑云端的库，不碰本机文件。
+已实现（`feat/cloud-web-client`）。打开 app.quiet.md 就是浏览器里的桌面版界面：登录后打开和编辑云端的文件夹；没登录也能用，开的是只在这个浏览器里的文件夹（第一次是开始指南），左下角提示登录。不碰本机文件。
 
 ### 12.1 结构
 
@@ -498,8 +498,8 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
                                                      WebSocket /v1/libraries/:id/live
 ```
 
-- **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 同步、侧栏图标、冲突提示条、版本历史都是桌面的代码。没有文件夹时显示提示。
-- **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`；`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
+- **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 同步、侧栏图标、冲突提示条、版本历史都是桌面的代码。侧栏左下角的「设置」换成账号行，照 shadcn 的 NavUser（sidebar-07）：头像（Google 头像，经浏览器 fetch 取，取不到显示首字母）、名字压在邮箱上、右边上下箭头；点开的菜单挂在这一行量得的边界上（上方、左对齐、间距 4，放不下翻面），和行一样宽、至少 224，顶部重复头像 / 名字 / 邮箱，下面是 设置 / 账号 / 退出登录，再点这一行收起。没登录时整行就是「登录」一个动作（人形图标 + 登录），点了去 Google 登录；两种状态行高相同，切换时不跳。
+- **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`。只在这个浏览器里的文件夹在 `/Local/<名字>`（key `local-<名字>`），Worker 一样存进 OPFS，从不同步；第一次打开时既没登录也没有云端文件夹，就在这里放一份开始指南（`seed_guides`）。`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
 - **Worker**：`crates/web-sync` 单独一个 crate（cdylib），绑定 `QuietSync`。`core.rs` 的 `Worker` 是不依赖浏览器的逻辑，有原生测试（假服务端 + 桌面同库互改）。
 
 ### 12.2 和原计划的出入
@@ -526,10 +526,10 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 - app.quiet.md 的 Worker 把 `/v1/*` 原样转给 api（service binding `API_WORKER`），请求保留 app.quiet.md 的地址和 HttpOnly 的 `__Host-quiet_session` cookie。
 - api 只在请求地址的 origin 等于 `PUBLIC_WEB`（staging.app.quiet.md / app.quiet.md）时认这个 cookie：写操作和 WebSocket 的 `Origin` 必须是它（或 `Sec-Fetch-Site: same-origin`），带了别的 `Origin` 一律拒绝；会话必须是网页登录的（`kind = web`），桌面的 token 放进 cookie 不认。设备取 `Quiet-Device` 头或 `device` 参数；协议版本可以放在 `protocol` 参数（WebSocket 设不了头）。
-- **app.quiet.md 就是网页客户端**（第 0.2 节的定法）：已登录时 `/` 是客户端的页面，没登录是登录页（登录后回到原来要去的地方）。客户端的文件来自 Workers Static Assets（`cloud/web/public/app/`，由 `web/build-cloud.sh` 生成，不进仓库），挂在站点根下，不会盖住站点自己的地址；CSP 是 `APP_SECURITY`：`script-src 'self' 'wasm-unsafe-eval'`、`connect-src 'self'`，没有内联脚本。
+- **app.quiet.md 就是网页客户端**（第 0.2 节的定法）：`/` 不论登没登录都是客户端的页面。登录页只在带 `error`（登录失败）或 `next`（别的页面要求登录，登录后回去）时出现，客户端没部署时也是它。客户端的文件来自 Workers Static Assets（`cloud/web/public/`，由 `web/build-cloud.sh` 生成，不进仓库），页面以外都在 `/a/` 下，不会盖住站点自己的地址（见 12.7「打开速度」）；CSP 是 `APP_SECURITY`：`script-src 'self' 'wasm-unsafe-eval'`、`connect-src 'self'`，没有内联脚本。
 - 账号页是兜底（导出、注销、最近删除），挂在 `/settings/account`；`/privacy`、`/terms`、`/status` 网址不变。旧地址 `/account…` 和 `/app/` 跳到新地址。客户端 设置 › 同步 的「管理账号…」打开它。
 - 账号页每个库有「打开」（`/?library=<id>`，只开这个）；页头有「打开 Quiet」（第一次打开全部库，之后打开上次开着的）。
-- 会话过期时页面回到登录页。
+- 会话过期或没登录：Worker 照样开 OPFS 里的副本，不同步；左下角变成「登录」。退出登录清掉 OPFS 后回到 `/`（没登录的状态）。
 
 ### 12.6 推送和同步时机
 
@@ -537,7 +537,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 ### 12.7 字体和性能
 
-中文用浏览器的 canvas 字体回退（`CanvasFontFallback::EmojiAndCjk`），不额外下载字体。长文档实测见下，暂不需要按需加载思源黑体子集。
+中文用浏览器的 canvas 字体回退（`CanvasFontFallback::EmojiAndCjk`），不额外下载字体。中文输入法：输入法接管的按键（keyCode 229 或 `isComposing`）不当作字母输入（Chrome 拼音的第一个字母报的是普通 `key`，否则会多打一个字母），隐藏的输入框移到光标处，候选框跟着光标走（vendor 补丁 0097）。长文档实测见下，暂不需要按需加载思源黑体子集。
 
 2026-12-02 在 staging 上实测（M5 Pro，内置浏览器）：2000 段、25.5 万字的中文文档，打开时最长一次主线程任务 133 ms，跳到文末 99 ms，在文末连续输入时最长 53 ms（保存那一下），滚动 10 格 102 ms。
 
@@ -548,15 +548,41 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 | 桌面推送完成 → 浏览器收到 | 0.5 s（WebSocket） |
 | 桌面应用里改文件 → 浏览器收到 | 4.0 s（含桌面的 1.5 s 静默期） |
 | 浏览器里打字 → 桌面应用的文件写盘 | 3.5 s（含网页的 1.5 s 静默期） |
-| 刷新页面 → 文件到齐 | 2.0 s（从 OPFS，wasm 走 304） |
-| 首次打开（无缓存）→ 窗口出现 | 约 15 s（11 MB wasm 下载约 5–7 s，再下载库） |
+| 刷新页面 → 文件到齐 | 2.0 s（从 OPFS，wasm 走 304；下面「打开速度」之后是 0.4 s） |
 
 两边同时改同一段，浏览器里出现冲突提示条；选「用另一台的」后两边一致。
+
+#### 打开速度
+
+`web/build-cloud.sh` + `web/hash-cloud.py` 的布局，`web/README.md` 有细节：
+
+- **文件名带内容哈希**（`/a/boot.<hash>.js`），缓存一年（immutable），边缘节点直接给，不经过 Worker（`wrangler.jsonc` 的 `run_worker_first` 排除 `/a/*`、`/sw.js`，头在 `public/_headers`）。只有页面本身每次都问（Worker 给，`no-store`）。
+- **wasm 和晚到的资源只存 brotli 11 级**（`/z/<名>.br`，Worker 原样发，`Content-Encoding: br`）。不放 `/a/`：边缘对 `/a/` 下没有的文件直接回 404，不会转给 Worker。
+- **wasm 变小**：首屏用不到的资源（画板和公式字体、封面图、大应用图标、开始指南，build.rs 的 `LATE`）移出 wasm，放进 `assets-late.bin`，首帧之后再取；没登录的第一次打开要开指南，就等它到了再开窗口（和 wasm 并行下载）。
+- **边下边编译**：`boot.js` 自己 fetch wasm，按真实下载量走进度条，再包成 `application/wasm` 交给 `instantiateStreaming`。
+- **骨架首屏**：`boot.js` 先画窗口的样子，`src/web.rs` 画出侧栏的正式样子（不是加载中的灰行）后去掉。侧栏优先用上次的截图（`localStorage["quiet.snap"]`）：侧栏静止一秒（没有菜单、拖拽、改名，鼠标不在侧栏上）且内容变了，或距上次截图满一分钟，`snap_tick` 让下一帧截图，`boot.js` 在画这一帧的同一个任务里从 canvas 读出侧栏（GPU canvas 只在这时还留着画面），存成 WebP；行从顶部排，账号行贴底，窗口高度变了也对得上。窗口宽度放不下原侧栏宽、像素比或深浅色变了、或者没有截图时，按 src/sidebar.rs 的尺寸用 HTML 画（顶部两个按钮、文件夹标题行、账号行，位置在 1280×800 下实测对齐；文件夹名来自 `localStorage["quiet.shell"]`，src/cloud/web.rs 每次列文件夹时写）。
+- **同步 Worker 提前起**：`boot.js` 一开始就起 Worker 并发 `hello`，wasm 还在下载时它已经在读 OPFS、问登录状态；`src/cloud/web.rs` 接手后先补收它这期间发的消息。
+- **先开窗口，再等网络**：Worker 读完 OPFS 只要有东西就先发 `ready`（`early`，用户名取 `localStorage["quiet.user"]`），窗口直接画出本地副本，不等登录检查和同步。第一次打开某个库时（OPFS 里没有），Worker 问完登录就开窗口，发 `fetching`（库 id），每下完一个发 `fetched`；这期间文件夹位置是加载层（`crate::loading::begin_remote`，和桌面版打开大文件夹同一套动画），下完淡出、文件出现。
+- **过渡动画**：骨架屏淡入（`sk-in`），侧栏行上有一道缓慢移动的光（`sk-light`），wasm 下载时顶部是进度条，下完转成流动条（`.starting`，编译和起窗口这一段）；交接时（`window.quietDrawn`）骨架侧栏立刻撤掉、不淡出（它不透明，交接前盖住 wasm 画的侧栏；两层文字交叉淡出会叠成重影），笔记区的灰行淡出 320 ms。系统开了「减少动态效果」时都不动。
+- **开始指南完整才算数**：没登录的第一次打开在 `/Local` 里铺指南，铺完写 `/Local/.whole-<文件夹名>`；没有这个标记的指南文件夹（上次中途关了页面）下次删掉重铺。
+- **Service Worker**（`/sw.js`）：页面和本次构建的文件都存在 Cache Storage，再次打开直接从这里出，离线也能开；页面在背后重新取，新构建的文件后台下载，下次打开生效（旧标签页关掉后新 SW 才接管，旧缓存这时才删）。
+- 字体：首屏只等 Inter 四个直体和 JetBrains Mono Regular（GPUI 没有代码字体不肯排版），其余斜体、粗体等首帧后再取。ttf 由边缘 brotli 压缩，每个约 200 KB，和 woff2 差不多大，所以没改格式。
+
+2026-12-03 在 staging 实测（M5 Pro，内置浏览器，本机代理下每条新 TLS 连接 0.5–1.5 s）：
+
+| | 之前 | 之后 |
+|---|---|---|
+| 编辑器 wasm（原始） | 25.5 MB | 20.9 MB |
+| 编辑器 wasm（传输） | 11.3 MB（gzip） | 5.56 MB（brotli 11） |
+| 首次打开：wasm 下载完 | 约 5–7 s | 4.4 s（下载本身 3.3 s） |
+| 首次打开 → 窗口画出 | 约 15 s | 4.8 s（骨架屏在 1.1 s 出现） |
+| 再次打开 → 窗口画出 | 2.0 s | 0.4 s（页面 2 ms、wasm 39 ms 从 Service Worker 出） |
+
+晚到包 2.75 MB（brotli）在窗口画出后才下载，不挡登录后的首屏。剩下的大头是 wasm 代码本身（twiggy：quiet_md 3.9 MB、gpui 2.2 MB、fdl_core 2.2 MB、naga/wgpu 约 1.3 MB、图片解码约 1.2 MB）；再往下要拆 wasm（画板、数据表、导入按需加载），wasm-bindgen 目前不支持，暂不做。
 
 ### 12.8 限制和后续
 
 - 两个线程各在内存里放一份全部文件，很大的库（几百 MB）受浏览器内存限制。后续：大文件和图片只放 OPFS，按需读（`vfs::add_lazy`）。
-- 编辑器 wasm 24.3 MiB（gzip 后 11 MB），离 Workers 单个静态文件 25 MiB 的上限很近：`build-cloud.sh` 把 wasm 压成 `.wasm.gz` 存放，`/app/` 原样带 `Content-Encoding: gzip` 发出（`encodeBody: "manual"`），带 ETag，刷新时 304。
 - 后台标签页的定时器会被浏览器压到约每分钟一次：页面里的改动在标签页切走或关闭时（`visibilitychange` / `pagehide`）立即保存并交给 Worker（Worker 的定时器不受影响）；后台时收到的改动等回到前台再显示。关标签页的那一刻，正在写 OPFS 或等静默期的改动可能来不及传上去，下次打开时从 OPFS 补传（已写进去的不会丢）。
 - 网页版没有的桌面功能照旧（全局快捷键、打印、在访达中显示等）；数据表不可用（网页版没有 SQLite）。
 
