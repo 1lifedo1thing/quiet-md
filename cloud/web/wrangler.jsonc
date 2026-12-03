@@ -38,7 +38,7 @@
       "name": "quiet-web",
       "routes": [{ "pattern": "app.quiet.md", "custom_domain": true }],
       "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
-      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "2938eafe-1a50-4443-ad9a-808a9e66668c", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api" }],
       "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
     }

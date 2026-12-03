@@ -36,7 +36,7 @@
       "routes": [{ "pattern": "api.quiet.md", "custom_domain": true }],
       "vars": { "ENVIRONMENT": "prod", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "https://api.quiet.md", "PUBLIC_WEB": "https://app.quiet.md" },
       "triggers": { "crons": ["23 * * * *"] },
-      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "TO-BE-CREATED", "migrations_dir": "../migrations" }],
+      "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "2938eafe-1a50-4443-ad9a-808a9e66668c", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects" }],
       "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
     }
