@@ -1644,4 +1644,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("左侧", "Izquierda"),
     ("右侧", "Derecha"),
     ("在正文旁显示标题目录。", "Muestra los títulos junto al texto."),
+    ("显示 / 隐藏 Quiet", "Mostrar / ocultar Quiet"),
+    ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Cambia primero el atajo global para mostrar y ocultar Quiet"),
 ];

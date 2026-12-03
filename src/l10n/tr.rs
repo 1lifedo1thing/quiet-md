@@ -1655,4 +1655,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("左侧", "Sol"),
     ("右侧", "Sağ"),
     ("在正文旁显示标题目录。", "Başlıkları metnin yanında gösterir."),
+    ("显示 / 隐藏 Quiet", "Quiet'i göster / gizle"),
+    ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Önce Quiet'i göster / gizle genel kısayolunu değiştirin"),
 ];

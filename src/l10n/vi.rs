@@ -1655,4 +1655,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("左侧", "Trái"),
     ("右侧", "Phải"),
     ("在正文旁显示标题目录。", "Hiển thị các tiêu đề bên cạnh văn bản."),
+    ("显示 / 隐藏 Quiet", "Hiện / ẩn Quiet"),
+    ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Hãy đổi phím tắt toàn cục Hiện / ẩn Quiet trước"),
 ];
