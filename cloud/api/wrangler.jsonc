@@ -26,7 +26,9 @@
       "name": "quiet-api-staging",
       "routes": [{ "pattern": "staging.api.quiet.md", "custom_domain": true }],
       "vars": { "ENVIRONMENT": "staging", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "https://staging.api.quiet.md", "PUBLIC_WEB": "https://staging.app.quiet.md" },
-      "triggers": { "crons": ["23 * * * *"] },
+      // No Cron in staging: Workers Free allows five per account and prod's purge needs one, so staging
+      // doesn't run due work (purges, exports, retention) on its own. On Workers Paid give it back "23 * * * *".
+      "triggers": { "crons": [] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-staging" }],
       "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }] }
