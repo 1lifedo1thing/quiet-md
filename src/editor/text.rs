@@ -1665,9 +1665,10 @@ fn justify_gaps(text: &str, glyphs: &[(usize, Pixels)], start: usize, end: usize
     if extra <= px(0.) {
         return vec![];
     }
+    // Gaps up to the last visible glyph: trailing spaces hang past the edge.
     let mut offsets = vec![];
-    for k in start + 1..end {
-        let ix = glyphs[k].0;
+    for g in &glyphs[start + 1..k] {
+        let ix = g.0;
         let cur = text[ix..].chars().next().unwrap_or('\0');
         let prev = text[..ix].chars().next_back().unwrap_or('\0');
         if prev == ' ' || is_cjk(prev) && is_cjk(cur) {

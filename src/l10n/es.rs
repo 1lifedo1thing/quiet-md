@@ -156,6 +156,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("左对齐", "Alinear a la izquierda"),
     ("居中对齐", "Centrar"),
     ("右对齐", "Alinear a la derecha"),
+    ("两端对齐", "Justificar"),
     ("正文", "Texto"),
     ("一级标题", "Título 1"),
     ("二级标题", "Título 2"),

@@ -131,6 +131,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("底端对齐", "Căn dưới"),
     ("左对齐", "Căn trái"),
     ("右对齐", "Căn phải"),
+    ("两端对齐", "Căn đều hai bên"),
     ("锁定/解锁", "Khóa/mở khóa"),
     ("缩小字体大小", "Giảm cỡ chữ"),
     ("放大字体大小", "Tăng cỡ chữ"),
