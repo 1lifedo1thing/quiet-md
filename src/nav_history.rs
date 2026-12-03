@@ -14,6 +14,10 @@ const MAX: usize = 100;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dir { Back, Forward }
 
+/// Focus contexts of the layers that hold the keyboard while open (a dialog, a menu, a popover with
+/// keys of its own): 后退 / 前进 wait for them to close rather than change the page behind.
+const LAYERS: [&str; 7] = ["Dialog", "Menu", "Confirm", "CountdownDialog", "ReminderPopover", "ButtonPanel", "Lightbox"];
+
 /// The direction a navigation mouse button stands for: the back / forward side
 /// buttons, as a browser treats them. Any other button (a click, the wheel's
 /// middle) means nothing to the history.
@@ -90,8 +94,16 @@ pub fn menu() -> Menu {
 }
 
 impl Workspace {
+    /// A dialog is open, or a layer holds the keyboard: 后退 / 前进 (keys, menu or mouse) leave the
+    /// page behind it alone.
+    pub(crate) fn layer_open(&self, window: &Window) -> bool {
+        self.search_open || self.move_dlg.is_some() || self.confirm.is_some() || self.dialog_focus.is_open()
+            || window.context_stack().iter().any(|c| LAYERS.iter().any(|l| c.contains(l)))
+    }
+
     /// 后退 / 前进: a document gone from the library (or now a folder) is skipped.
     pub(crate) fn go(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layer_open(window) { return }
         let entries = &self.entries;
         let Some(id) = self.nav.target(dir, |id| entries.iter().any(|e| e.id == id && e.meta.folder.is_none())) else { return };
         self.open(&id, window, cx);

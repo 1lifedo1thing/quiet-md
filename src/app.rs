@@ -2376,20 +2376,23 @@ impl Render for Workspace {
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
         let history = self.render_history(cx);
-        // The mouse's back / forward side buttons: the same 后退 / 前进 as the
-        // 前往 menu and ⌘[ / ⌘]. A window listener rather than a mouse handler
-        // on the root, whose `is_hovered` a child over the pointer (the board's
-        // canvas, a toolbar) would hide: the buttons work wherever the pointer
-        // is, over a page or a board alike. `dir_for` leaves every other button
-        // alone, so plain clicks are untouched. A fixed input, as in a browser:
-        // the keys stay customizable in Settings.
-        let nav_mouse = canvas(|_, _, _| {}, {
+        // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
+        // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
+        // A window listener rather than a mouse handler on the root, whose `is_hovered` a child over
+        // the pointer (the board's canvas, a toolbar) would hide; its own hitbox, drawn over the page
+        // and under the menus and dialogs, is hidden only by a layer that takes the pointer (a
+        // dialog's scrim, a menu), so a press there leaves the page behind alone, as does any press
+        // while a layer holds the keys (`layer_open`: that one only closes a menu). A fixed input,
+        // as in a browser: the keys stay customizable in Settings.
+        let nav_mouse = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), {
             let view = cx.entity().downgrade();
-            move |_, _, window, _| {
+            move |_, hitbox: Hitbox, window, _| {
                 window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
+                    if phase == DispatchPhase::Capture && hitbox.is_hovered(window)
                         && let Some(dir) = crate::nav_history::dir_for(ev.button) {
-                        let _ = view.update(cx, |w, cx| w.go(dir, window, cx));
+                        // taken whole: the press would otherwise go on to focus the page it
+                        // was over, which `go` just replaced, leaving the keys with nobody
+                        let _ = view.update(cx, |w, cx| if !w.layer_open(window) { w.go(dir, window, cx); window.prevent_default(); cx.stop_propagation(); });
                     }
                 });
             }

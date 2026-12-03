@@ -2,7 +2,9 @@
 
 Opens Alpha, then Bravo: the side button "back" shows Alpha again and "forward"
 Bravo. Going back and opening a new page (Charlie) drops what was ahead, as in a
-browser: "forward" then changes nothing. A board opened after Alpha still lets
+browser: "forward" then changes nothing. With the search or 移动到 dialog open,
+neither the buttons nor ⌘[ change the page behind it; with a row's menu open,
+the press closes the menu and only the next one goes back. A board opened after Alpha still lets
 the buttons walk back to it — they act on the document history the way the 前往
 menu and Alt+←/→ do, leaving the board's own ⌘[ / ⌘] to their block moves.
 
@@ -68,6 +70,40 @@ nav forward
 wait 500
 showing Charlie
 # and back down the new path, forward up it again
+nav back
+wait 500
+showing Alpha
+nav forward
+wait 500
+showing Charlie
+# a dialog over the page: neither the buttons nor ⌘[ change the page behind it
+# (⌘J: the keys still reach the window after the buttons changed the page)
+key cmd-j
+wait 600
+nav back
+wait 400
+key cmd-[
+wait 400
+key escape
+wait 500
+showing Charlie
+rrow Alpha
+wait 500
+row Move to
+wait 600
+nav back
+wait 400
+key cmd-[
+wait 400
+click 20 830
+wait 500
+showing Charlie
+# a menu holding the keys: the press closes it, the next one goes back
+rrow Bravo
+wait 500
+nav back
+wait 500
+showing Charlie
 nav back
 wait 500
 showing Alpha
