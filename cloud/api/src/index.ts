@@ -6,9 +6,9 @@
 // accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
+import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
-import { authenticate, signIn, signOut, type Who } from "./auth";
+import { authenticate, signIn, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { blobKey } from "./jobs";
@@ -17,15 +17,18 @@ import * as ops from "./ops";
 
 export { Account } from "./account";
 export { Library } from "./library";
+export { Limiter } from "./limiter";
 
 /** The web Worker's way in (a service binding with `entrypoint: "Internal"`); not reachable from the Internet. */
 export class Internal extends WorkerEntrypoint<Env> {
   private api = ops.internalApi(this.env);
-  signIn(idToken: string, nonce: string | null, deviceName: string) { return this.api.signIn(idToken, nonce, deviceName); }
+  signIn(idToken: string, nonce: string | null, deviceName: string, ip: string | null = null) { return this.api.signIn(idToken, nonce, deviceName, ip); }
   me(user: string) { return this.api.me(user); }
   libraries(user: string) { return this.api.libraries(user); }
   deleteLibrary(user: string, id: string) { return this.api.deleteLibrary(user, id); }
   undeleteLibrary(user: string, id: string) { return this.api.undeleteLibrary(user, id); }
+  sessions(user: string, current: string | null) { return this.api.sessions(user, current); }
+  revokeSessions(user: string, id: string | null, current: string | null) { return this.api.revokeSessions(user, id, current); }
   deleteAccount(user: string, confirm: string) { return this.api.deleteAccount(user, confirm); }
   startExport(user: string, history: boolean) { return this.api.startExport(user, history); }
   exports(user: string) { return this.api.exports(user); }
@@ -35,18 +38,31 @@ export class Internal extends WorkerEntrypoint<Env> {
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    let r: Response;
     try {
-      return await route(req, env, ctx);
+      r = await route(req, env, ctx);
     } catch (e) {
-      if (e instanceof ApiError) return errorResponse(e);
-      console.error(e);
-      return errorResponse(new ApiError("internal", "something went wrong on our side"));
+      if (e instanceof ApiError) r = errorResponse(e);
+      else { console.error(e); r = errorResponse(new ApiError("internal", "something went wrong on our side")); }
     }
+    return hardened(r);
   },
   async scheduled(_c: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(ops.due(env));
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * Every answer is data, never a page: app.quiet.md serves these under its own origin (its /v1),
+ * so a file's bytes must not be sniffed into HTML or run there.
+ */
+function hardened(r: Response): Response {
+  if (r.status === 101 || r.webSocket) return r;
+  const h = new Headers(r.headers);
+  h.set("X-Content-Type-Options", "nosniff");
+  h.set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'");
+  return new Response(r.body, { status: r.status, statusText: r.statusText, headers: h });
+}
 
 async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
@@ -57,8 +73,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("GET", "v1", "status")) return json(ops.status(env));
   // Opened by a browser: no protocol header, no session.
   if (is("GET", "v1", "exports", "*", "*")) return ops.downloadExport(env, ctx, parts[2], parts[3]);
-  // A browser's WebSocket can't set headers: the web client says it in the query.
-  const protocol = Number(req.headers.get(P.headers.protocol) ?? url.searchParams.get("protocol"));
+  // A browser's WebSocket can't set headers: the web client says it in the query. Nothing else
+  // may: the header is also what no link or form of another site can send.
+  const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
+  const protocol = Number(req.headers.get(P.headers.protocol) ?? (ws ? url.searchParams.get("protocol") : null));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
@@ -67,8 +85,13 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   if (!(await account.take("requests", 1, P.requests_per_minute, 60_000))) fail("rate_limited", "too many requests", { retry_after: 10 });
 
-  if (is("POST", "v1", "auth", "logout")) { await signOut(env, who); return json({}); }
+  if (is("POST", "v1", "auth", "logout")) { await ops.revokeSessions(env, who.user, ops.sessionId(who.session)); return json({}); }
+  if (is("GET", "v1", "sessions")) return json({ sessions: await ops.sessionsOf(env, who.user, who.session) });
+  if (is("DELETE", "v1", "sessions")) return json(await ops.revokeSessions(env, who.user, null, who.session));
+  if (is("DELETE", "v1", "sessions", "*")) return json(await ops.revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));
+  // The web deletes the account on its account page, which wants a recent sign-in (§10); not with the cookie alone.
+  if (is("DELETE", "v1", "me") && who.web) fail("forbidden", "delete the account on the account page");
   if (is("DELETE", "v1", "me")) { await ops.deleteAccount(env, who.user, (await body<DeleteAccount>(req)).confirm); return json({}, 202); }
   if (is("POST", "v1", "me", "export")) {
     const b = req.headers.get("Content-Length") === "0" ? {} : await body<NewExport>(req).catch(() => ({} as NewExport));
@@ -162,9 +185,11 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 100)));
     return json({ commits: await lib.log(before, limit) });
   }
-  if (m === "GET" && r === "history") {
-    const path = url.searchParams.get("path");
-    if (!path) fail("bad_request", "path");
+  // The path in the body, not the address: addresses go into the Workers logs, file names mustn't (§9).
+  // `GET …/history?path=` is gone rather than kept for a while: no released app ever called it.
+  if (m === "POST" && r === "history") {
+    const path = (await body<HistoryOf>(req)).path;
+    if (typeof path !== "string" || !path || path.length > 4096) fail("bad_request", "path");
     const rows = await env.DB.prepare("SELECT commit_sha, sha, size, time, device_name FROM file_versions WHERE library_id = ? AND path = ? ORDER BY seq DESC LIMIT 500").bind(id, path).all<any>();
     return json({ versions: rows.results.map((v) => ({ commit: v.commit_sha, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name })) });
   }
@@ -172,6 +197,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     if (req.headers.get("Upgrade") !== "websocket") fail("bad_request", "expected a WebSocket");
     const u = new URL(req.url);
     u.searchParams.set("device", who.device);
+    u.searchParams.set("session", ops.sessionId(who.session));
     return lib.fetch(new Request(u, req));
   }
   return fail("not_found", `no route ${m} ${url.pathname}`);

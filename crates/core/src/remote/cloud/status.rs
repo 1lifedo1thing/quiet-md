@@ -4,7 +4,7 @@
 //! sidebar's icons and `quiet sync status --json` only read it. Plain data,
 //! so the interface can be built against made-up states.
 
-use super::api::{Library, Usage};
+use super::api::{Library, Session, Usage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,12 @@ pub struct CloudStatus {
     pub folders: Vec<FolderSync>,
     /// Libraries in the cloud with no folder on this device (offered for download).
     pub elsewhere: Vec<Library>,
+    /// Where the account is signed in (signed in, desktop only; the web client links to the account page).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<Session>,
+    /// Why the last sign-in didn't go through (signed out); [`super::api::CLOSED_BETA`] for an account not on the beta's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

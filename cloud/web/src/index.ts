@@ -13,7 +13,7 @@
 // through Internal with the session's user id, never an id from the request.
 
 import type { InternalApi } from "../../api/src/ops";
-import type { DeletedLibrary, Export, Library, Me } from "../../shared/api";
+import type { DeletedLibrary, Export, Library, Me, Session as Signin } from "../../shared/api";
 import { APP_SECURITY, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
 import { PRIVACY, TERMS } from "./legal";
 
@@ -39,6 +39,12 @@ const DAY = 86_400_000;
 const WEB_LIFETIME = 30 * DAY;
 /** Deleting the account wants a sign-in this recent (§10). */
 const RECENT = 10 * 60_000;
+/**
+ * Signing out (from the client or from a page) and deleting the account leave nothing of the
+ * account in this browser (a shared computer): the client's copies (OPFS), the sidebar's picture
+ * and the account row (localStorage), the service worker's and the HTTP cache's files.
+ */
+const CLEAR_SITE = '"cache", "storage"';
 
 interface Session { user: string; email: string; name: string; picture: string | null; created: number; hash: string }
 
@@ -74,7 +80,7 @@ async function route(req: Request, env: Env): Promise<Response> {
 
   if (p === "/auth/google" && m === "GET") return googleStart(url, env);
   if (p === "/auth/google/callback" && m === "GET") return googleCallback(req, url, env);
-  if (p === "/auth/test" && m === "POST" && env.ENVIRONMENT !== "prod") return testSignIn(req, env);
+  if (p === "/auth/test" && m === "POST" && (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "dev")) return testSignIn(req, env);
   if (p === "/auth/sign-out" && m === "POST") return signOut(req, env);
   if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
 
@@ -102,12 +108,19 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (!res.ok || !res.value.url) return redirect("/settings/account?msg=export_gone#export");
     return new Response(null, { status: 302, headers: { Location: res.value.url, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" } });
   }
+  // Ending sign-ins (§4.2): one device's, or every one. When this browser's own ends with them, its
+  // copies go too, as on signing out.
+  if (m === "POST" && (r = p.match(/^\/settings\/account\/sessions\/(all|[0-9a-f]{16})\/sign-out$/))) {
+    const res = await env.INTERNAL.revokeSessions(s.user, r[1] === "all" ? null : r[1], s.hash);
+    if (res.ok && res.value.current) return redirect(`/?msg=${r[1] === "all" ? "signed_out_everywhere" : "signed_out"}`, { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
+    return redirect(`/settings/account?msg=${res.ok ? "session_ended" : res.code === "not_found" ? "session_gone" : "error"}#devices`);
+  }
   if (m === "POST" && p === "/settings/account/delete") {
     if (Date.now() - s.created > RECENT) return redirect("/settings/account?msg=reauth#delete");
     const form = await req.formData();
     const res = await env.INTERNAL.deleteAccount(s.user, String(form.get("confirm") ?? ""));
     if (!res.ok) return redirect(`/settings/account?msg=${res.code === "bad_request" ? "confirm_mismatch" : "error"}#delete`);
-    return redirect("/settings/account/deleted", { "Set-Cookie": clear(SESSION) });
+    return redirect("/settings/account/deleted", { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
   }
   return page({ title: "Not found", narrow: true, status: 404, signedIn: true }, `<h1>Not found</h1>`);
 }
@@ -194,25 +207,30 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
   });
   const tok = await r.json().catch(() => ({})) as { id_token?: string };
   if (!r.ok || !tok.id_token) return fail("google");
-  const signed = await env.INTERNAL.signIn(tok.id_token, nonce, deviceName(req));
-  if (!signed.ok) return fail(signed.code === "forbidden" ? "deleted" : "google");
+  const signed = await env.INTERNAL.signIn(tok.id_token, nonce, deviceName(req), req.headers.get("CF-Connecting-IP"));
+  if (!signed.ok) return fail(signInError(signed.code));
   let next = "/";
   try { next = safeNext(new TextDecoder().decode(Uint8Array.from(atob(next64.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))); } catch { /* default */ }
   return new Response(null, { status: 303, headers: [["Location", next], ["Set-Cookie", setCookie(SESSION, signed.value.token, WEB_LIFETIME)], ["Set-Cookie", clear(OAUTH)], ["Cache-Control", "no-store"]] });
 }
 
+/** The start page's message for a sign-in the api Worker refused. */
+function signInError(code: string): string {
+  return code === "forbidden" ? "deleted" : code === "rate_limited" || code === "closed_beta" ? code : "google";
+}
+
 /** Staging only: the api Worker's `test:<secret>:<email>` sign-in, for automated checks of these pages. */
 async function testSignIn(req: Request, env: Env): Promise<Response> {
   const form = await req.formData();
-  const signed = await env.INTERNAL.signIn(String(form.get("id_token") ?? ""), null, deviceName(req));
-  if (!signed.ok) return redirect(`/?error=${signed.code === "forbidden" ? "deleted" : "google"}`);
+  const signed = await env.INTERNAL.signIn(String(form.get("id_token") ?? ""), null, deviceName(req), req.headers.get("CF-Connecting-IP"));
+  if (!signed.ok) return redirect(`/?error=${signInError(signed.code)}`);
   return redirect(safeNext(String(form.get("next") ?? "")), { "Set-Cookie": setCookie(SESSION, signed.value.token, WEB_LIFETIME) });
 }
 
 async function signOut(req: Request, env: Env): Promise<Response> {
   const token = cookie(req, SESSION);
   if (token) await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND kind = 'web' AND revoked_at IS NULL").bind(Date.now(), await sha256hex(token)).run();
-  return redirect("/?msg=signed_out", { "Set-Cookie": clear(SESSION) });
+  return redirect("/?msg=signed_out", { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
 }
 
 // ---- The web client ----
@@ -259,9 +277,14 @@ const ERRORS: Record<string, string> = {
   state: "That sign-in link expired or was opened in another browser. Please try again.",
   google: "Google couldn't confirm the sign-in. Please try again.",
   deleted: "This account is being deleted. You can sign up again once that's done, within 24 hours.",
+  rate_limited: "Too many sign-ins from this network just now. Please wait a minute and try again.",
+  closed_beta: "Quiet sync is in a closed beta, and this Google account isn't on the list yet.",
 };
 const MESSAGES: Record<string, [string, string]> = {
   signed_out: ["ok", "You're signed out."],
+  signed_out_everywhere: ["ok", "You're signed out on every device. Folders stay on each computer; sign in there to sync again."],
+  session_ended: ["ok", "That device is signed out. Its folders stay on it; it syncs again once someone signs in there."],
+  session_gone: ["err", "That device was signed out already."],
   deleted: ["ok", "The folder was deleted from the cloud. You can bring it back for 30 days; copies on your computers stay."],
   undeleted: ["ok", "The folder is back."],
   not_found: ["err", "That folder isn't there any more."],
@@ -280,6 +303,7 @@ function note(code: string | null): string {
 
 function home(url: URL, env: Env): Response {
   const err = url.searchParams.get("error");
+  if (err === "closed_beta") return closedBeta(env);
   const next = safeNext(url.searchParams.get("next"));
   const ok = configured(env);
   const button = ok
@@ -295,9 +319,18 @@ function home(url: URL, env: Env): Response {
     <p class="muted center">To sync, sign in from the Quiet app: Settings › Sync. <a href="https://quiet.md">Get Quiet</a></p>`);
 }
 
+/** A Google account the closed beta doesn't know yet: what that means, and another account to try. */
+function closedBeta(env: Env): Response {
+  const again = configured(env) ? `<a class="btn primary big" href="/auth/google">${GOOGLE}Use another Google account</a>` : "";
+  return page({ title: "Closed beta · Quiet", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></div>
+    <h1>Quiet sync is in a closed beta</h1>
+    <p class="lede">${h(ERRORS.closed_beta)} The Quiet app works fully without it: your notes are files on your computer.</p></div>
+    <div class="card center"><p>${again}</p><p class="muted"><a href="https://quiet.md">Get Quiet</a></p></div>`);
+}
+
 async function account(url: URL, env: Env, s: Session): Promise<Response> {
-  const [me, libs, exps] = await Promise.all([env.INTERNAL.me(s.user), env.INTERNAL.libraries(s.user), env.INTERNAL.exports(s.user)]);
-  if (!me.ok || !libs.ok || !exps.ok) return page({ title: "Account", signedIn: true, status: 503 }, `<h1>Account</h1><p class="note err">Your account couldn't be loaded. Please try again in a moment.</p>`);
+  const [me, libs, exps, sess] = await Promise.all([env.INTERNAL.me(s.user), env.INTERNAL.libraries(s.user), env.INTERNAL.exports(s.user), env.INTERNAL.sessions(s.user, s.hash)]);
+  if (!me.ok || !libs.ok || !exps.ok || !sess.ok) return page({ title: "Account", signedIn: true, status: 503 }, `<h1>Account</h1><p class="note err">Your account couldn't be loaded. Please try again in a moment.</p>`);
   const m: Me = me.value, { libraries, deleted } = libs.value as { libraries: Library[]; deleted: DeletedLibrary[] }, exports: Export[] = exps.value;
   const t = Date.now();
   const u = m.usage, pct = (n: number) => `${Math.min(100, (n / Math.max(1, u.quota)) * 100).toFixed(2)}%`;
@@ -314,6 +347,11 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
   const delList = deleted.length ? `<h2 style="margin-top:20px">Recently deleted</h2><ul class="list">${deleted.map((l) => `
       <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">Deleted ${date(l.deleted)} · removed for good on ${date(l.purge_at)}</div></div>
       <form method="post" action="/settings/account/libraries/${h(l.id)}/undelete"><button class="btn">Bring back</button></form></li>`).join("")}</ul>` : "";
+  const signins: Signin[] = sess.value;
+  const kind = { app: "Quiet app", cli: "Command line", web: "Web" } as Record<string, string>;
+  const devList = `<ul class="list">${signins.map((d) => `
+      <li><div class="grow"><div class="name">${h(d.device_name || kind[d.kind] || d.kind)}${d.current ? ` <span class="badge">This browser</span>` : ""}</div><div class="muted">${h([kind[d.kind] ?? d.kind, d.app_version && `Quiet ${d.app_version}`].filter(Boolean).join(" · "))} · signed in ${date(d.created)} · last used ${ago(d.last_seen, t)}</div></div>
+      <form method="post" action="/settings/account/sessions/${h(d.id)}/sign-out"><button class="btn">Sign out</button></form></li>`).join("")}</ul>`;
   const expList = exports.length ? `<ul class="list">${exports.slice(0, 5).map((e) => {
     const what = `${e.history ? "All files and history" : "Current files"} · started ${ago(e.created, t)}`;
     const state = e.status === "running" ? `<span class="badge warn">Preparing…</span>`
@@ -334,6 +372,12 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
     </section>
 
     <section class="card"><h2>Folders in the cloud</h2>${libList}${delList}</section>
+
+    <section class="card" id="devices"><h2>Where you're signed in</h2>
+      <p class="muted">Signing a device out stops it syncing until someone signs in there again. Its folders stay on it.</p>
+      ${devList}
+      <form method="post" action="/settings/account/sessions/all/sign-out" style="margin-top:12px"><button class="btn danger">Sign out everywhere</button></form>
+    </section>
 
     <section class="card" id="export"><h2>Export your data</h2>
       <p class="muted">A zip of every folder as it is now, optionally with every older version. You get one download, for 24 hours.</p>

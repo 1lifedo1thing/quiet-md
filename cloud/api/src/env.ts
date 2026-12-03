@@ -1,5 +1,6 @@
 import type { Account } from "./account";
 import type { Library } from "./library";
+import type { Limiter } from "./limiter";
 
 export interface Env {
   DB: D1Database;
@@ -7,6 +8,8 @@ export interface Env {
   OBJECTS: R2Bucket;
   LIBRARY: DurableObjectNamespace<Library>;
   ACCOUNT: DurableObjectNamespace<Account>;
+  /** Sign-in attempts per address (limiter.ts). */
+  LIMITER: DurableObjectNamespace<Limiter>;
   /** `dev` | `staging` | `prod`. */
   ENVIRONMENT: string;
   /** Google OAuth client ids accepted as `aud`, comma-separated (desktop, web). */
@@ -22,6 +25,8 @@ export interface Env {
   PUBLIC_API: string;
   /** app.quiet.md's origin: its `/v1/*` requests, passed on unchanged, carry the web client's session cookie (§12). */
   PUBLIC_WEB?: string;
+  /** `open`: anyone with a Google account may make one (dev). Otherwise only the allowlist's (the closed beta, staging and prod). */
+  SIGNUP?: string;
   /** Apps older than this are asked to update. */
   MIN_APP?: string;
 }

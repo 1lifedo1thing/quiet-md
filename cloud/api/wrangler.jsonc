@@ -12,15 +12,15 @@
   "compatibility_date": "2026-08-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Account"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Account"] }, { "tag": "v2", "new_sqlite_classes": ["Limiter"] }],
   "env": {
     "dev": {
       "name": "quiet-api-dev",
-      "vars": { "ENVIRONMENT": "dev", "DEV_AUTH": "1", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "http://localhost:8787", "PUBLIC_WEB": "http://localhost:8788" },
+      "vars": { "ENVIRONMENT": "dev", "DEV_AUTH": "1", "SIGNUP": "open", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "PUBLIC_API": "http://localhost:8787", "PUBLIC_WEB": "http://localhost:8788" },
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-dev" }],
-      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
+      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }] }
     },
     "staging": {
       "name": "quiet-api-staging",
@@ -29,7 +29,7 @@
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-staging" }],
-      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
+      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }] }
     },
     "prod": {
       "name": "quiet-api",
@@ -38,7 +38,7 @@
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "2938eafe-1a50-4443-ad9a-808a9e66668c", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects" }],
-      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }] }
+      "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }] }
     }
   }
 }

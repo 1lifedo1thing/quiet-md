@@ -2,10 +2,11 @@
 // web Worker, which reaches them over a service binding (Internal) with the
 // user id of its own cookie session. Every query is scoped by that user id.
 
-import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type Me, type SignedIn, type Status } from "../../shared/api";
+import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type Me, type Revoked, type Session, type SignedIn, type Status } from "../../shared/api";
 import { signInWith } from "./auth";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
+import { limitSignIn } from "./limiter";
 
 const DAY = 86_400_000;
 /** How long a deleted library can be brought back (§0.2). */
@@ -66,6 +67,41 @@ export async function deleteAccount(env: Env, user: string, confirm: unknown) {
     env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user),
   ]);
   await account(env, user).startPurge(user);
+}
+
+/** A session's id outside the service: the start of its token's hash, enough to tell a person's sessions apart. */
+export const sessionId = (hash: string) => hash.slice(0, 16);
+
+/** The account's sessions that still work, most recently used first; `current`: the asking session's hash. */
+export async function sessionsOf(env: Env, user: string, current: string | null): Promise<Session[]> {
+  const rows = await env.DB.prepare("SELECT token_hash, kind, device_name, platform, app_version, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen DESC LIMIT 200").bind(user, now()).all<any>();
+  return rows.results.map((r) => ({ id: sessionId(r.token_hash), kind: r.kind, device_name: r.device_name, platform: r.platform, app_version: r.app_version, created: r.created_at, last_seen: r.last_seen, current: r.token_hash === current }));
+}
+
+/**
+ * Ends one of the account's sessions (`id`), or all of them (null), and closes their live feeds:
+ * that device's next request gets 401 and it asks to sign in again; its folders stay on it.
+ */
+export async function revokeSessions(env: Env, user: string, id: string | null, current: string | null = null): Promise<Revoked> {
+  if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
+  const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
+  const args = id === null ? [user] : [user, id];
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(...args).all<{ token_hash: string }>()).results;
+  if (id !== null && !rows.length) fail("not_found", "no such session");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t),
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
+}
+
+/** Closes the live feeds those sessions have open, in each of the account's libraries. */
+async function closeFeeds(env: Env, user: string, ids: string[]) {
+  if (!ids.length) return;
+  const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all<{ id: string }>()).results;
+  await Promise.all(libs.map((l) => env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).signedOut(ids).catch(() => {})));
 }
 
 function exportBody(r: any, url: string | null = null): Export {
@@ -177,12 +213,17 @@ async function wrap<T>(f: () => Promise<T>): Promise<Result<T>> {
  */
 export function internalApi(env: Env) {
   return {
-    signIn: (idToken: string, nonce: string | null, deviceName: string): Promise<Result<SignedIn>> =>
-      wrap(() => signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined)),
+    /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
+    signIn: (idToken: string, nonce: string | null, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
+      wrap(async () => { await limitSignIn(env, ip); return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined, ip); }),
     me: (user: string) => wrap(() => me(env, user)),
     libraries: (user: string) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })),
     deleteLibrary: (user: string, id: string) => wrap(() => deleteLibrary(env, user, id)),
     undeleteLibrary: (user: string, id: string) => wrap(() => undeleteLibrary(env, user, id)),
+    /** `current`: the web session's token hash, to mark it in the list. */
+    sessions: (user: string, current: string | null) => wrap(() => sessionsOf(env, user, current)),
+    /** `id` null: every session of the account, the web one asking too. */
+    revokeSessions: (user: string, id: string | null, current: string | null) => wrap(() => revokeSessions(env, user, id, current)),
     deleteAccount: (user: string, confirm: string) => wrap(() => deleteAccount(env, user, confirm)),
     startExport: (user: string, history: boolean) => wrap(() => startExport(env, user, history)),
     exports: (user: string) => wrap(() => exportsOf(env, user)),

@@ -488,8 +488,11 @@ fn status_and_records_round_trip() {
             FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
         ],
         elsewhere: vec![],
+        devices: vec![],
+        sign_in_error: None,
     };
     let j = serde_json::to_string(&s).unwrap();
+    assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
 
@@ -596,4 +599,51 @@ fn print_requests_per_sync() {
     let k = cloud.requests().len();
     b.sync().unwrap();
     eprintln!("B idle: {:#?}", &cloud.requests()[k..]);
+}
+
+/// An account not on the closed beta's list: one fixed sentence whatever the service words it as, so every client can tell it apart.
+#[test]
+fn closed_beta_is_its_own_sign_in_error() {
+    let body = br#"{"error":{"code":"closed_beta","message":"anything"}}"#;
+    assert_eq!(api::error_from(403, body, 0), Error::Auth(api::CLOSED_BETA.into()));
+    assert!(matches!(api::error_from(403, br#"{"error":{"code":"forbidden","message":"no"}}"#, 0), Error::Auth(m) if m == "no"));
+}
+
+/// A file's history is asked for with the path in the body: the service's logs keep addresses, never file names.
+#[test]
+fn history_keeps_the_path_out_of_the_address() {
+    struct Seen(std::sync::Mutex<Vec<crate::remote::Request>>);
+    impl crate::remote::Http for Seen {
+        fn send(&self, req: crate::remote::Request) -> crate::remote::Result<crate::remote::Response> {
+            self.0.lock().unwrap().push(req);
+            Ok(crate::remote::Response { status: 200, headers: vec![], body: br#"{"versions":[]}"#.to_vec() })
+        }
+    }
+    let http = Arc::new(Seen(Default::default()));
+    let api = local::Api { http: http.clone(), base: "https://api.test".into(), token: Some("qs_x".into()), app: "t".into() };
+    assert_eq!(api.history("l_1", "工作/周报 2026.xml").unwrap(), vec![]);
+    let req = http.0.lock().unwrap().pop().unwrap();
+    assert_eq!((req.method.as_str(), req.url.as_str()), ("POST", "https://api.test/v1/libraries/l_1/history"));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&req.body.unwrap()).unwrap(), serde_json::json!({ "path": "工作/周报 2026.xml" }));
+}
+
+/// Where the account is signed in, and signing devices out: the routes and bodies the service answers (cloud/test/security.test.ts).
+#[test]
+fn sessions_list_and_sign_out() {
+    struct Canned(std::sync::Mutex<Vec<crate::remote::Request>>);
+    impl crate::remote::Http for Canned {
+        fn send(&self, req: crate::remote::Request) -> crate::remote::Result<crate::remote::Response> {
+            let body: &[u8] = if req.method == "GET" { br#"{"sessions":[{"id":"0123456789abcdef","kind":"app","device_name":"Mac","platform":"macos","app_version":"0.2.1","created":1,"last_seen":2,"current":true}]}"# } else { br#"{"revoked":1,"current":false}"# };
+            self.0.lock().unwrap().push(req);
+            Ok(crate::remote::Response { status: 200, headers: vec![], body: body.to_vec() })
+        }
+    }
+    let http = Arc::new(Canned(Default::default()));
+    let api = local::Api { http: http.clone(), base: "https://api.test".into(), token: Some("qs_x".into()), app: "t".into() };
+    let s = api.sessions().unwrap();
+    assert_eq!((s.len(), s[0].id.as_str(), s[0].current), (1, "0123456789abcdef", true));
+    assert_eq!(api.revoke(Some("fedcba9876543210")).unwrap(), api::Revoked { revoked: 1, current: false });
+    api.revoke(None).unwrap();
+    let seen: Vec<(String, String)> = http.0.lock().unwrap().iter().map(|r| (r.method.clone(), r.url.clone())).collect();
+    assert_eq!(seen, [("GET", "https://api.test/v1/sessions"), ("DELETE", "https://api.test/v1/sessions/fedcba9876543210"), ("DELETE", "https://api.test/v1/sessions")].map(|(m, u)| (m.to_string(), u.to_string())));
 }

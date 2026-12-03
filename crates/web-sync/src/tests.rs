@@ -163,3 +163,42 @@ fn a_session_that_ran_out_says_so() {
     let mut web = Worker::new(&temp("lapsed-data"), &temp("lapsed-root"), BASE, Arc::new(Cookie { cloud, token: "qs_gone".into() }), "Chrome").unwrap();
     assert!(matches!(web.boot(), Err(Error::Auth(_))));
 }
+
+/// The session ended (cloud-security-review.md D1): before the copies go, the worker can say
+/// which files haven't reached the cloud, without the service, and zip them to download.
+#[test]
+fn what_would_be_lost_is_known_offline_and_zipped() {
+    let mut s = setup();
+    let local = temp("local");
+    assert!(s.web.unsynced_in(&local).is_empty(), "all synced");
+    s.edit(1, Some(&doc(&["one", "two", "three", "mine"])));
+    let new = s.web.opened[0].path.join("new.md");
+    s.web.apply(vec![Edit { path: new.clone(), ver: 0, bytes: Some(b"# new".to_vec()), dir: false }]).unwrap();
+    // The browser's own folders count, the guides don't.
+    Dir(local.join("Drafts")).write("a.md", b"draft").unwrap();
+    Dir(local.join(fdl_core::guides::folder_name(false))).write("Welcome.xml", b"guide").unwrap();
+    // Signed out elsewhere: the service says no, the list is the same.
+    s.web.http = Arc::new(Cookie { cloud: s.cloud.clone(), token: "qs_revoked".into() });
+    assert!(s.web.sync(&s.lib.id, true).signed_out);
+    let left = s.web.unsynced_in(&local);
+    let mut want = vec![s.path(), new, local.join("Drafts").join("a.md")];
+    want.sort();
+    assert_eq!(left, want);
+    let z = s.web.zip_of(&left);
+    assert_eq!(&z[..4], b"PK\x03\x04");
+    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 3, "three entries");
+    // Synced again (signed in again), nothing is left.
+    let token = s.cloud.sign_in("a@example.com");
+    s.web.http = Arc::new(Cookie { cloud: s.cloud.clone(), token });
+    assert!(!s.web.sync(&s.lib.id, false).signed_out);
+    assert_eq!(s.web.unsynced_in(Path::new("/nowhere")), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_stored_zip_has_the_names_and_checksums() {
+    let z = zip_stored(&[("Cloud/笔记/a.md".into(), b"123456789".to_vec()), ("Local/b.md".into(), vec![])]);
+    // The first entry's CRC-32 of "123456789" is the standard check value.
+    assert_eq!(u32::from_le_bytes(z[14..18].try_into().unwrap()), 0xCBF4_3926);
+    assert_eq!(&z[30..30 + "Cloud/笔记/a.md".len()], "Cloud/笔记/a.md".as_bytes());
+    if let Ok(dir) = std::env::var("QUIET_ZIP_OUT") { std::fs::write(format!("{dir}/t.zip"), &z).unwrap() }
+}

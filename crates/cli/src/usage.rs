@@ -23,7 +23,7 @@ const KEEP: usize = 31;
 /// The commands counted by name; anything else counts as `other`.
 const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set",
     "rename", "mv", "rm", "table", "table add", "table update", "table delete", "table import", "table field", "table view", "table new", "table rename", "table remove", "board", "board add", "board rm", "history", "restore", "trash",
-    "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import", "sync", "sync login", "sync logout", "sync status", "sync on", "sync off", "sync now", "sync list-remote", "sync clone", "sync history", "sync restore", "sync export"];
+    "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import", "sync", "sync login", "sync logout", "sync devices", "sync status", "sync on", "sync off", "sync now", "sync list-remote", "sync clone", "sync history", "sync restore", "sync export"];
 
 const NOTICE: &str = "quiet counts how often its commands run (which ones and how many, under a random id; never your notes or arguments) and sends those counts once a day to telemetry.quiet.md. Turn it off with `quiet telemetry off` or in Quiet's Settings › General › Anonymous usage statistics; `quiet telemetry status` shows what is sent.";
 

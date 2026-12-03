@@ -271,9 +271,10 @@ describe("web client session", () => {
     expect(r.status).toBe(201);
     // An app session's token in the cookie isn't a web session.
     expect((await v1("/v1/libraries", { headers: { ...P1, Cookie: `__Host-quiet_session=${t}` } })).status).toBe(401);
-    // Each browser is a device of its own; the protocol may come in the query (a WebSocket can't set headers).
-    r = await v1("/v1/me?protocol=1", { headers: { Cookie: cookie, "Quiet-Device": "browser-abcdef12" } });
+    // Each browser is a device of its own; the protocol comes in the query only on a WebSocket (which can't set headers).
+    r = await v1("/v1/me", { headers: { ...P1, Cookie: cookie, "Quiet-Device": "browser-abcdef12" } });
     expect(r.status).toBe(200);
+    expect((await v1("/v1/me?protocol=1", { headers: { Cookie: cookie } })).status).toBe(426);
     expect((await v1("/v1/me", { headers: { Cookie: cookie } })).status).toBe(426);
   });
 });

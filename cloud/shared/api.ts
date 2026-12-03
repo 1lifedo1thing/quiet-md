@@ -18,6 +18,15 @@ export interface SignedIn { token: string; user: User }
 export interface Usage { current: number; history: number; quota: number }
 export interface Limits { max_file_bytes: number; max_files_per_library: number; upload_bytes_per_hour: number }
 export interface Me { user: User; usage: Usage; limits: Limits }
+/**
+ * `GET /v1/sessions`: the account's sign-ins that still work, most recently used first. `id` is the
+ * first 16 hex digits of the token's hash (the token itself is never kept); `current`: the one asking.
+ * `DELETE /v1/sessions/:id` ends one, `DELETE /v1/sessions` all of them (this one too).
+ */
+export interface Session { id: string; kind: "app" | "cli" | "web"; device_name: string; platform: string; app_version: string; created: number; last_seen: number; current: boolean }
+export interface Sessions { sessions: Session[] }
+/** What ending sessions did: how many ended, and whether the asking one was among them. */
+export interface Revoked { revoked: number; current: boolean }
 export interface Library { id: string; name: string; format: number; head: string | null; created: number; updated: number; bytes: number; files: number }
 /** `GET /v1/libraries?deleted=1`: libraries deleted in the last 30 days, which can still be brought back. */
 export interface DeletedLibrary extends Library { deleted: number; purge_at: number }
@@ -56,6 +65,9 @@ export interface Restore { commit: string }
 /** `DELETE /v1/me`: the account's email, typed by the person, as a guard against accidents. */
 export interface DeleteAccount { confirm: string }
 /** `POST /v1/me/export`. */
+/** `POST /v1/libraries/:id/history`: one file's versions (the path never goes in the address). */
+export interface HistoryOf { path: string }
+
 export interface NewExport { history?: boolean }
 /** `POST /v1/me/export`, `GET /v1/me/export[/:id]`; `url` is a one-time download link, only while `ready`. */
 export interface Export {

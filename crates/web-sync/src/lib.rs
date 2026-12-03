@@ -95,6 +95,13 @@ mod bind {
 
         pub fn close(&mut self, id: &str) -> String { match self.w.close(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
         pub fn forget_all(&mut self) { let _ = self.w.forget_all(); }
+        /// Whether an account was signed in here (its copies, or its name in the page's shell, are here).
+        #[wasm_bindgen(getter)]
+        pub fn had_account(&self) -> bool { self.w.user.is_some() || !self.w.opened.is_empty() }
+        /// What would be lost with the copies here: `[path]` (see `Worker::unsynced`).
+        pub fn unsynced(&self) -> String { serde_json::to_string(&self.w.unsynced()).expect("encodes") }
+        /// Those files, as a zip to download.
+        pub fn unsynced_zip(&self) -> Uint8Array { Uint8Array::from(&self.w.zip_of(&self.w.unsynced())[..]) }
         pub fn remove(&mut self, id: &str) -> String { match self.w.remove(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
 
         /// The page's edits: `[{path, ver, bytes, dir}]`.

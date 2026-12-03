@@ -8,13 +8,18 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { P, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
 import type { Env } from "./env";
 import { ApiError, body, fail, newId, now, sha256hex } from "./http";
+import { clientIp, ipHash, limitSignIn } from "./limiter";
 
 const GOOGLE_KEYS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const DAY = 86_400_000;
 /** How long a session lasts since last used, by kind (§4.2). */
+/** Where the `test:` sign-in may work (with TEST_AUTH_SECRET set); never prod. */
+export const TEST_ENVIRONMENTS = new Set(["staging", "dev"]);
+
 export const LIFETIME: Record<string, number> = { app: 365 * DAY, cli: 90 * DAY, web: 30 * DAY };
 
-export interface Who { user: string; session: string; device: string; device_name: string }
+/** `web`: the request came with app.quiet.md's cookie, not a bearer token. */
+export interface Who { user: string; session: string; device: string; device_name: string; web: boolean }
 
 interface Identity { subject: string; email: string; name: string; picture: string | null; quota?: number }
 
@@ -24,7 +29,8 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
     return { subject: `dev-${email}`, email, name: email.split("@")[0], picture: null };
   }
   const secret = env.TEST_AUTH_SECRET;
-  if (secret && secret.length >= 32 && env.ENVIRONMENT !== "prod" && token.startsWith("test:")) {
+  // Only where named: an environment without ENVIRONMENT set, or with a typo in it, never takes it.
+  if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
     const [, given, email] = token.split(":");
     if (email && /^[^@\s]+@[^@\s]+$/.test(email) && (await sha256hex(given ?? "")) === (await sha256hex(secret)))
       // `quota-<bytes>@…` gets that much space, for testing a full account.
@@ -44,19 +50,32 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
   }
 }
 
+/** What every client says when the closed beta turns a sign-in away (each in its own words and languages, the same sentence). */
+export const CLOSED_BETA = "Quiet sync is in a closed beta, and this Google account isn't on the list yet.";
+
+/** Whether `email` (Google's, verified) is on the closed beta's list, itself or by its domain. */
+async function invited(env: Env, email: string): Promise<boolean> {
+  const e = email.trim().toLowerCase(), domain = e.slice(e.lastIndexOf("@"));
+  return !!(await env.DB.prepare("SELECT 1 FROM allowlist WHERE entry IN (?, ?) LIMIT 1").bind(e, domain).first());
+}
+
 export async function signIn(env: Env, req: Request): Promise<SignedIn> {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
   const b = await body<GoogleSignIn>(req);
   if (typeof b.id_token !== "string") fail("bad_request", "id_token");
-  return signInWith(env, b, req.headers.get(P.headers.app) ?? "");
+  return signInWith(env, b, req.headers.get(P.headers.app) ?? "", undefined, ip);
 }
 
 /** Finds or makes the account behind a Google id_token and opens a session of the platform's kind. */
-export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, nonce?: string): Promise<SignedIn> {
+export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, nonce?: string, ip: string | null = null): Promise<SignedIn> {
   const id = await google(env, b.id_token, nonce);
   const t = now();
   let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(id.subject).first<any>();
   if (row?.deleted_at) fail("forbidden", "this account is being deleted");
   if (!row) {
+    // The closed beta: a new account only for someone on the list (existing ones keep working).
+    if (env.SIGNUP !== "open" && !(await invited(env, id.email))) fail("closed_beta", CLOSED_BETA);
     const uid = newId("u_");
     const quota = id.quota ?? P.quota_bytes;
     if (quota !== P.quota_bytes) await env.ACCOUNT.get(env.ACCOUNT.idFromName(uid)).setQuota(quota);
@@ -73,7 +92,7 @@ export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, 
   await env.DB.batch([
     env.DB.prepare("INSERT INTO sessions (token_hash, user_id, kind, device_id, device_name, platform, app_version, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? "").slice(0, 200), String(b.platform ?? ""), appVersion.slice(0, 100), t, t, t + LIFETIME[kind]),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sign_in', ?, ?)").bind(row.id, kind, t),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'sign_in', ?, ?, ?)").bind(row.id, kind, ip ? await ipHash(ip) : null, t),
   ]);
   const user: User = { id: row.id, email: id.email, name: id.name, picture: id.picture, plan: row.plan ?? "beta" };
   return { token, user };
@@ -97,7 +116,10 @@ function webToken(env: Env, req: Request): string | null {
   if (url.origin !== env.PUBLIC_WEB) return null;
   const origin = req.headers.get("Origin");
   const read = (req.method === "GET" || req.method === "HEAD") && req.headers.get("Upgrade")?.toLowerCase() !== "websocket";
-  if (origin ? origin !== env.PUBLIC_WEB : !read && req.headers.get("Sec-Fetch-Site") !== "same-origin") return null;
+  // A read without an Origin (a same-origin GET carries none) is taken only when the browser
+  // doesn't say it came from elsewhere: a link or a form on another site is Sec-Fetch-Site cross-site.
+  const site = req.headers.get("Sec-Fetch-Site");
+  if (origin ? origin !== env.PUBLIC_WEB : read ? site !== null && site !== "same-origin" && site !== "none" : site !== "same-origin") return null;
   for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
     const i = part.indexOf("=");
     if (i > 0 && part.slice(0, i).trim() === WEB_COOKIE) return part.slice(i + 1).trim().match(/^qs_[a-z2-7]{20,80}$/)?.[0] ?? null;
@@ -124,9 +146,5 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   if (t - s.last_seen > 3_600_000) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
   }
-  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "" };
-}
-
-export async function signOut(env: Env, who: Who) {
-  await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?").bind(now(), who.session).run();
+  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
 }

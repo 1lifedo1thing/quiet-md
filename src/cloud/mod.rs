@@ -104,7 +104,25 @@ impl Cloud {
     /// Forgets the session here; folders stay as they are on disk.
     pub fn sign_out(cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| { *s = CloudStatus { folders: s.folders.iter().cloned().map(|mut f| { f.library = None; f.state = SyncState::Off; f }).collect(), ..Default::default() } }); return }
-        real!(cx, backend::sign_out(cx));
+        real!(cx, backend::sign_out(false, cx));
+    }
+    /// Signs every device of the account out, this one too; folders stay on each.
+    pub fn sign_out_everywhere(cx: &mut App) {
+        if cx.global::<Cloud>().fake { return Self::sign_out(cx) }
+        real!(cx, backend::sign_out(true, cx));
+    }
+    /// The web client, its session over: the files that hadn't reached the cloud, downloaded as a zip.
+    pub fn export_unsynced(_cx: &mut App) {
+        #[cfg(target_family = "wasm")] web::export_unsynced();
+    }
+    /// The web client, its session over: this browser's copies go, then it starts over signed out.
+    pub fn forget_browser(_cx: &mut App) {
+        #[cfg(target_family = "wasm")] web::sign_out(false, _cx);
+    }
+    /// Signs another device out (Settings › Sync's list of where the account is signed in).
+    pub fn revoke_session(id: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.devices.retain(|d| d.id != id)); return }
+        real!(cx, backend::revoke_session(id, cx));
     }
 
     /// Turns sync on (a first upload into a new library named like the folder) or off (files stay).
@@ -178,24 +196,30 @@ fn fake_status(state: &str) -> CloudStatus {
     let usage = Some(Usage { current: 312 << 20, history: 41 << 20, quota: 2 << 30 });
     let folder = |key: &str, name: &str, state: SyncState, on: bool| FolderSync { key: key.into(), name: name.into(), library: on.then(|| format!("lib-{key}")), state, conflicts: 0 };
     let now = fdl_core::remote::cloud::now();
+    let device = |id: &str, kind: &str, name: &str, version: &str, last_seen: u64, current: bool| fdl_core::remote::cloud::api::Session { id: id.into(), kind: kind.into(), device_name: name.into(), platform: String::new(), app_version: version.into(), created: last_seen, last_seen, current };
     let elsewhere = vec![Library { id: "lib-x".into(), name: "Work".into(), format: 6, head: None, created: now, updated: now - 3_600_000, bytes: 120 << 20, files: 860 }];
     match state {
         "signed-out" => CloudStatus::default(),
+        "closed-beta" => CloudStatus { sign_in_error: Some(fdl_core::remote::cloud::api::CLOSED_BETA.into()), ..Default::default() },
         "signing-in" => CloudStatus { account: AccountState::SigningIn, ..Default::default() },
         "syncing" => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Syncing { phase: Phase::FirstUpload, done: 312, total: 2048, bytes: None }, true),
             folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
-        ], elsewhere },
+        ], elsewhere, ..Default::default() },
         "attention" => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Attention(Reason::TooLarge { files: vec![("videos/demo.mov".into(), 3 << 30)] }), true),
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
             folder("k3", "Archive", SyncState::Off, false),
-        ], elsewhere },
-        "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![] },
-        "full" => CloudStatus { account, usage: Some(Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 }), folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::QuotaFull), true)], elsewhere: vec![] },
+        ], elsewhere, ..Default::default() },
+        "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
+        "full" => CloudStatus { account, usage: Some(Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 }), folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::QuotaFull), true)], elsewhere: vec![], ..Default::default() },
         _ => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Synced { at: now - 120_000 }, true),
             folder("k2", "Notes", SyncState::Off, false),
-        ], elsewhere },
+        ], elsewhere, devices: vec![
+            device("d1", "app", "Han’s MacBook Pro", "0.2.1", now - 60_000, true),
+            device("d2", "app", "Office PC", "0.2.1", now - 26 * 3_600_000, false),
+            device("d3", "web", "Chrome on macOS", "", now - 3 * 86_400_000, false),
+        ], ..Default::default() },
     }
 }

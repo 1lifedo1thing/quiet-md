@@ -12,7 +12,7 @@
 //! what they hold, so a download never meets an unsaved edit of the same
 //! file (and if one comes in between, the save refuses to write over it).
 
-use fdl_core::remote::cloud::api::{Library, Usage, User};
+use fdl_core::remote::cloud::api::{self, Library, Usage, User};
 use fdl_core::remote::cloud::live;
 use fdl_core::remote::cloud::local::{self, Device, Done, Home, Link, Run};
 use fdl_core::remote::cloud::status::{Phase, SyncState};
@@ -44,7 +44,9 @@ pub enum Event {
     Folder(String, SyncState),
     /// The service refused the session.
     Expired,
-    Account { usage: Option<Usage>, libraries: Option<Vec<Library>> },
+    Account { usage: Option<Usage>, libraries: Option<Vec<Library>>, sessions: Option<Vec<api::Session>> },
+    /// A device was signed out from here (Settings › Sync); Err: why not.
+    Revoked(Result<(), String>),
     SignedIn(Result<(User, String), String>),
     /// A folder linked (turning sync on), or why not.
     Linked(String, Result<Link, Error>),
@@ -95,6 +97,8 @@ pub struct Runtime {
     pub states: HashMap<String, SyncState>,
     pub usage: Option<Usage>,
     pub libraries: Vec<Library>,
+    /// Where the account is signed in, as last asked.
+    pub sessions: Vec<api::Session>,
     pub signing_in: Option<Arc<AtomicBool>>,
     pub sign_in_error: Option<String>,
     /// Downloads waiting for their folder to be added: (stand-in key, folder, library).
@@ -111,7 +115,7 @@ impl Runtime {
         let home = Home::new();
         let rt = Runtime {
             http: local::http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], signing_in: None, sign_in_error: None, downloads: vec![], linking: Default::default(), last_account: None,
+            usage: None, libraries: vec![], sessions: vec![], signing_in: None, sign_in_error: None, downloads: vec![], linking: Default::default(), last_account: None,
         };
         std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
             let token = home.token();
@@ -163,7 +167,7 @@ impl Runtime {
             let me = api.me();
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
-            let _ = tx.send(Event::Account { usage: me.ok().map(|m| m.usage), libraries: api.libraries().ok() });
+            let _ = tx.send(Event::Account { usage: me.ok().map(|m| m.usage), libraries: api.libraries().ok(), sessions: api.sessions().ok() });
         });
     }
 

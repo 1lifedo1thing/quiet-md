@@ -59,6 +59,8 @@ struct Page {
     loading: bool,
     /// A first download under way (`fetching` seen); `loading`: shown with the layer.
     waiting_fetch: bool,
+    /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
+    stale: Option<Vec<String>>,
 }
 
 struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
@@ -209,6 +211,11 @@ fn handle(msg: &JsValue) {
         "signed_out" => PAGE.with(|p| { let mut p = p.borrow_mut(); p.user = None; p.status_changed = true; }),
         // The copies here are gone: end the session and go.
         "forgotten" => sign_out_now(),
+        "stale" => {
+            let files: Vec<String> = Array::from(&get(msg, "files")).iter().filter_map(|f| f.as_string()).collect();
+            PAGE.with(|p| p.borrow_mut().stale = Some(files));
+        }
+        "download" => if let (Some(url), Some(name)) = (get(msg, "url").as_string(), get(msg, "name").as_string()) { save_as(&url, &name) },
         "progress" => {}
         _ => log::warn!("cloud: unknown message {t}"),
     }
@@ -294,6 +301,13 @@ pub fn pump(cx: &mut App) {
     }
     send_edits();
     notice_closed(cx);
+    // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
+    if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
+        let shown: Vec<String> = files.iter().map(|f| f.trim_start_matches(CLOUD_ROOT).trim_start_matches(LOCAL_ROOT).trim_start_matches('/').to_string()).collect();
+        if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |ws, _, cx| { ws.confirm = Some(crate::app::Confirm::ClearBrowser(shown)); cx.notify() });
+        }
+    }
     let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
     if changed { rebuild(cx) }
     // A library's first download: the loading layer while it comes (only over an empty window:
@@ -372,7 +386,7 @@ fn rebuild(cx: &mut App) {
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
-        CloudStatus { account, usage: p.usage, folders, elsewhere }
+        CloudStatus { account, usage: p.usage, folders, elsewhere, ..Default::default() }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
@@ -385,11 +399,26 @@ pub fn sign_in_error(_: &App) -> Option<String> { None }
 pub fn cancel_sign_in(_: &mut App) {}
 
 /// The copies in this browser go first (a shared computer), then the session.
-pub fn sign_out(_: &mut App) { post("sign_out", |_| {}) }
+pub fn sign_out(everywhere: bool, _: &mut App) { if everywhere { go("/settings/account#devices") } else { post("sign_out", |_| {}) } }
+/// The account page lists the devices here, with their buttons.
+pub fn revoke_session(_: &str, _: &mut App) {}
+
+/// The worker's zip of what didn't reach the cloud, saved by the browser.
+pub fn export_unsynced() { post("export_unsynced", |_| {}) }
+
+fn save_as(url: &str, name: &str) {
+    let Some(d) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Ok(a) = d.create_element("a") else { return };
+    let _ = a.set_attribute("href", url);
+    let _ = a.set_attribute("download", name);
+    if let Ok(click) = Reflect::get(&a, &"click".into()) && let Ok(f) = click.dyn_into::<js_sys::Function>() { let _ = f.call0(&a); }
+}
 
 fn sign_out_now() {
     let Some(w) = web_sys::window() else { return };
-    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); }
+    // The account row and the sidebar's picture (its folders' and files' names) go too; the
+    // sign-out's Clear-Site-Data takes the rest, and these where a browser doesn't honour it.
+    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); let _ = s.remove_item("quiet.snap"); }
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     let p = w.fetch_with_str_and_init("/auth/sign-out", &init);

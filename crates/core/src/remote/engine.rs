@@ -257,6 +257,15 @@ impl State {
     }
 }
 
+/// Files here that differ from what the folder was last synced with (changed or new; one
+/// removed here leaves nothing to keep), without asking the remote: what would be lost with
+/// the folder. `dir` holds the state, as for [`sync`].
+pub fn unsynced(folder: &dyn Folder, dir: &Path) -> Result<Vec<String>> {
+    let mut state = State::load(dir)?;
+    let ours = scan(folder, &mut state)?;
+    Ok(ours.into_iter().filter(|(p, s)| state.files.get(p) != Some(s)).map(|(p, _)| p).collect())
+}
+
 /// The person dealt with a conflict copy by keeping it as a document of its
 /// own: from the next sync on it is uploaded like any other.
 pub fn release(dir: &Path, path: &str) -> Result<()> {

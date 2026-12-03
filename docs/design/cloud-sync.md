@@ -122,6 +122,8 @@
 |---|---|---|
 | POST | `/v1/auth/google` | `{id_token, device_name, platform}` → `{token, user}`（第 4 节） |
 | POST | `/v1/auth/logout` | 作废当前会话 |
+| GET | `/v1/sessions` | 账号仍有效的登录 `[{id, kind, device_name, platform, app_version, created, last_seen, current}]`，按最近使用排；`id` 是 token 哈希的前 16 位 |
+| DELETE | `/v1/sessions/:id`、`/v1/sessions` | 退出一台设备 / 全部设备（含当前）→ `{revoked, current}`；同时关掉这些会话开着的实时通道（4401） |
 | GET | `/v1/me` | 账号、用量、配额、plan、各项限制 |
 | DELETE | `/v1/me` | 删除账号：立即作废全部会话、标记删除，后台在 24 小时内删完数据 |
 | POST / GET | `/v1/me/export`、`/v1/me/export/:id` | 生成导出包（全部库的最新状态打成 zip，可选带历史），完成后给一个一次性的下载链接，24 小时有效 |
@@ -134,7 +136,7 @@
 | POST | `/v1/libraries/:id/commit` | 一次请求推送：请求体第一行是 `{expect, commit}` 的 JSON，换行后是新对象（`/objects/batch` 的分帧，最多 `max_upload_objects` 个、`max_request_bytes`）。先像 `/objects/upload` 一样存对象（服务端已有的只刷新宽限，配额全有或全无、上传限流照旧），再像 `POST .../head` 一样校验并比较后交换；回答也一样（`{commit, seq}`，或 409 `head_moved` 附 head、409 `missing_objects` 附缺的） |
 | POST | `/v1/libraries/:id/changes` | `{from, to?, budget?}`：两次提交之间变了的文件 `[{path, before, sha, size, chunks?}]`（`to` 省略 = 当前 head；`from` 为 null = 全部）。回答第一行是 `{head, to, changes}` 的 JSON，换行后按分帧依次是：`to` 的 commit 和它比 `from` 多出来的 tree（最多 1 MB，设备不用再取就能在上面提交），然后是变了的小文件内容，从小到大，最多 `budget`（上限 `max_inline_bytes`，8 MB）且最多 32 个，分块的大文件不带。`changes` 为 null：`from` 不在、或差异太大（超过 400 个 tree 或 2000 个文件），由设备自己比较 tree |
 | GET | `/v1/libraries/:id/log?before=&limit=` | 提交日志（版本历史用） |
-| GET | `/v1/libraries/:id/history?path=` | 一个文件的历次版本 `[{commit, sha, time, device_name}]` |
+| POST | `/v1/libraries/:id/history` | `{path}` → 一个文件的历次版本 `[{commit, sha, time, device_name}]`。路径放请求体：地址会进 Workers 日志，文件名不能进 |
 | POST | `/v1/libraries/:id/restore` | `{commit}` 把整个库恢复到某次提交：服务端写一个新提交，不改写历史 |
 | POST | `/v1/objects/missing` | `{shas: [...]}`（每次最多 1000 个）→ 缺的那些 |
 | PUT / GET | `/v1/objects/:sha` | 上传（服务端重新算 sha，对不上就拒）/ 下载；单个请求最多 32 MB |
@@ -448,6 +450,8 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 ## 10. 安全评审
 
 做法：上线前由一个独立会话按下表逐项审查、写报告，修完再进封闭测试。
+
+2026-12-03 的审查报告和上线前必须修的项：[cloud-security-review.md](cloud-security-review.md)。
 
 | 面 | 措施 |
 |---|---|

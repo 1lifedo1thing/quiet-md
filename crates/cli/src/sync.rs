@@ -8,7 +8,7 @@ use std::path::Path;
 use fdl_core::remote::Error;
 use fdl_core::remote::cloud::api::{FileVersion, Library};
 use fdl_core::remote::cloud::local::{self, Api, Home, Link, Run};
-use fdl_core::remote::cloud::signin;
+use fdl_core::remote::cloud::{api, signin};
 use fdl_core::remote::cloud::status::{AccountState, CloudStatus, FolderSync, Phase, Reason, SyncState};
 use fdl_core::top_folders::{TopFolderEntry, TopFolders};
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ const PLATFORM: &str = "cli";
 
 fn err(e: Error) -> Fail {
     match e {
+        Error::Auth(m) if m == api::CLOSED_BETA => fail("closed_beta", m).hint("sign in with another Google account, or ask to join the beta"),
         Error::Auth(m) => fail("signed_out", format!("not signed in: {m}")).hint("`quiet sync login` signs in"),
         Error::Offline(m) => fail("offline", format!("can't reach Quiet's cloud: {m}")).hint("check the network; edits stay here and go up on the next sync"),
         Error::Quota(m) => fail("quota", format!("the cloud space is full: {m}")).hint("free some space at the account page (app.quiet.md/account)"),
@@ -152,6 +153,7 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             Ok(())
         }
         "logout" => {
+            if a.has("everywhere") { api(&home).revoke(None).map_err(err)?; }
             local::sign_out(&home, http(&home), PLATFORM).map_err(err)?;
             *out += &if json_out { "{\"signed_out\":true}\n".into() } else { "signed out; the folders stay as they are on this computer\n".to_string() };
             Ok(())
@@ -230,6 +232,24 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             if fixed { return Err(fail("fixed", "this run's folder list is fixed (QUIET_MD_HOME is set)").hint("set QUIET_MD_FOLDERS too, or unset QUIET_MD_HOME")) }
             let key = clone(&run, &lib, &dest, entries).map_err(|e| noting(&home, e))?;
             *out += &if json_out { format!("{}\n", json!({ "library": lib.id, "path": dest, "key": key })) } else { format!("{} downloaded to {} and added to Quiet's folders; it syncs from now on\n", lib.name, dest.display()) };
+            Ok(())
+        }
+        "devices" => {
+            run(&home)?;
+            if a.pos.get(1).map(String::as_str) == Some("sign-out") {
+                let id = arg(2, "a device's id (from `quiet sync devices`)")?;
+                let ds = api(&home).sessions().map_err(|e| noting(&home, e))?;
+                let d = ds.iter().find(|d| d.id.starts_with(id) && !id.is_empty()).ok_or_else(|| fail("not_found", format!("no device {id:?}")).hint("`quiet sync devices` lists them"))?;
+                if d.current { return Err(fail("usage", "that is this computer").hint("`quiet sync logout` signs it out")) }
+                api(&home).revoke(Some(&d.id)).map_err(|e| noting(&home, e))?;
+                *out += &if json_out { format!("{}\n", json!({ "signed_out": d.id })) } else { format!("signed out {}; its folders stay on it\n", d.device_name) };
+                return Ok(());
+            }
+            let ds = api(&home).sessions().map_err(|e| noting(&home, e))?;
+            if json_out { *out += &format!("{}\n", json!({ "devices": ds })); return Ok(()) }
+            for d in &ds {
+                *out += &format!("{}\t{}\t{}\t{}{}\n", &d.id[..8.min(d.id.len())], d.kind, d.device_name, fmt_time(d.last_seen), if d.current { "\t(this computer)" } else { "" });
+            }
             Ok(())
         }
         "history" => {
@@ -361,6 +381,6 @@ pub fn status(home: &Home) -> CloudStatus {
         FolderSync { key: e.key.clone(), name: name_of(&e.path), library: link.map(|l| l.library.clone()), state, conflicts: home.conflicts(&e.key) }
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
-    CloudStatus { account, usage, folders, elsewhere }
+    CloudStatus { account, usage, folders, elsewhere, ..Default::default() }
 }
 

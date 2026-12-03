@@ -155,12 +155,20 @@ export class Library extends DurableObject<Env> {
     return true;
   }
 
-  /** The live feed: a WebSocket tagged with the device, so its own moves aren't echoed back. */
+  /** Those sessions were ended (ops.revokeSessions): their feeds close, and coming back takes a sign-in. */
+  signedOut(sessions: string[]) {
+    const tags = new Set(sessions.map((s) => `session:${s}`));
+    for (const ws of this.ctx.getWebSockets()) {
+      if (this.ctx.getTags(ws).some((t) => tags.has(t))) try { ws.close(4401, "signed out"); } catch { /* closed */ }
+    }
+  }
+
+  /** The live feed: a WebSocket tagged with the device and the session, so its own moves aren't echoed back. */
   async fetch(req: Request): Promise<Response> {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket", { status: 426 });
-    const device = new URL(req.url).searchParams.get("device") ?? "";
+    const q = new URL(req.url).searchParams;
     const [client, server] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(server, [`device:${device}`]);
+    this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`]);
     server.send(JSON.stringify({ type: "head", ...this.head() } satisfies Live));
     return new Response(null, { status: 101, webSocket: client });
   }

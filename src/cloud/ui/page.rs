@@ -6,7 +6,7 @@
 use super::*;
 use crate::design::{Avatar, Button, ButtonSize, Card, Item, Notice, Progress, Separator, Spinner, alpha, color, geo, icon};
 use crate::settings::group;
-use fdl_core::remote::cloud::api::Library;
+use fdl_core::remote::cloud::api::{Library, Session};
 use gpui::prelude::FluentBuilder;
 
 /// The page's body under its title.
@@ -14,12 +14,13 @@ pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
     let g = geo();
     let body = div().w_full().flex().flex_col().gap(px(g.section_gap));
     match &s.account {
-        AccountState::SignedOut => body.child(signed_out(on)),
+        AccountState::SignedOut => body.child(signed_out(s.sign_in_error.as_deref(), on)),
         AccountState::SigningIn => body.child(signing_in(on)),
         AccountState::SignedIn { email, name, picture } => body
             .child(account(name, email, picture.clone(), s, on))
             .child(folders(s, on))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
+            .children((!web() && !s.devices.is_empty()).then(|| devices(&s.devices, on)))
             .child(footer(on)),
         AccountState::Expired { email } => body
             .child(account("", email, None, s, on))
@@ -39,11 +40,17 @@ fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) 
         .child(div().pt(px(8.)).flex().gap(px(8.)).children(actions))
 }
 
-pub fn signed_out(on: &OnAct) -> Card {
-    hero(icon("cloud", 22., color::foreground()).into_any_element(),
+/// `error`: why the last sign-in didn’t go through, under the button.
+pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
+    let card = hero(icon("cloud", 22., color::foreground()).into_any_element(),
         tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
         tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
-        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element()])
+        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element()]);
+    let Some(e) = error else { return card };
+    let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
+        tr("Quiet 云同步正在封闭测试，这个 Google 账号还不在测试名单里。可以换一个 Google 账号登录。", "Quiet sync is in a closed beta, and this Google account isn't on the list yet. You can sign in with another Google account.").to_string()
+    } else { format!("{}{e}", tr("没能登录：", "Couldn’t sign in: ")) };
+    card.child(div().w_full().max_w(px(420.)).child(Notice::new(text)))
 }
 
 pub fn signing_in(on: &OnAct) -> Card {
@@ -142,6 +149,24 @@ pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
 
 pub fn elsewhere(libs: &[Library], on: &OnAct) -> Div {
     group("sync-elsewhere", Some(tr("云端的其他文件夹", "More folders in the cloud")), libs.iter().map(|l| elsewhere_row(l, on).into_any_element()).collect())
+}
+
+/// Where the account is signed in: each other device with 退出, then 退出所有设备 (this computer too).
+pub fn devices(list: &[Session], on: &OnAct) -> Div {
+    let mut rows: Vec<AnyElement> = list.iter().map(|d| {
+        let kind = match d.kind.as_str() { "app" => tr("Quiet 应用", "Quiet app"), "cli" => tr("命令行", "Command line"), "web" => tr("网页", "Web"), k => k };
+        let name = if d.device_name.is_empty() { kind.to_string() } else { d.device_name.clone() };
+        let used = if d.current { tr("这台电脑", "This computer").to_string() } else { crate::localized_format!("上次使用 {}", "Last used {}", ago(d.last_seen)) };
+        let desc = [kind.to_string(), d.app_version.clone(), used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let item = Item::new(name).description(Some(desc));
+        div().w_full().child(if d.current { item } else {
+            item.child(Button::outline(SharedString::from(format!("sync-device-{}", d.id))).sized(ButtonSize::Sm).label(tr("退出", "Sign out")).on_click(send(on, Act::SignOutDevice(d.id.clone()))))
+        }).into_any_element()
+    }).collect();
+    rows.push(div().w_full().child(Item::new(tr("退出所有设备", "Sign out everywhere").to_string())
+        .description(Some(tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.").to_string()))
+        .child(Button::destructive("sync-sign-out-everywhere").sized(ButtonSize::Sm).label(tr("全部退出", "Sign out all")).on_click(send(on, Act::SignOutEverywhere)))).into_any_element());
+    group("sync-devices", Some(tr("登录的设备", "Where you’re signed in")), rows)
 }
 
 fn footer(on: &OnAct) -> Div {

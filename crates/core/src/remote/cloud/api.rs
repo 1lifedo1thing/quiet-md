@@ -45,6 +45,7 @@ pub const ERRORS: &[(&str, u16)] = &[
     ("bad_object", 400),
     ("unauthorized", 401),
     ("forbidden", 403),
+    ("closed_beta", 403),
     ("not_found", 404),
     ("head_moved", 409),
     ("missing_objects", 409),
@@ -80,6 +81,9 @@ impl ErrorBody {
     pub fn status(&self) -> u16 { ERRORS.iter().find(|(c, _)| *c == self.error.code).map_or(500, |(_, s)| *s) }
 }
 
+/// `closed_beta`'s message: a new account whose address isn't on the beta's list. Every client shows this sentence.
+pub const CLOSED_BETA: &str = "Quiet sync is in a closed beta, and this Google account isn't on the list yet.";
+
 /// What a failed response means for sync; `now` is Unix seconds.
 pub fn error_from(status: u16, body: &[u8], now: u64) -> Error {
     let b: Option<ErrorBody> = serde_json::from_slice(body).ok();
@@ -87,6 +91,7 @@ pub fn error_from(status: u16, body: &[u8], now: u64) -> Error {
     let code = b.as_ref().map(|b| b.error.code.as_str()).unwrap_or("");
     let retry = b.as_ref().and_then(|b| b.error.retry_after);
     match (code, status) {
+        ("closed_beta", _) => Error::Auth(CLOSED_BETA.into()),
         ("unauthorized" | "forbidden", _) | (_, 401 | 403) => Error::Auth(msg),
         ("not_found" | "gone", _) | (_, 404 | 410) => Error::NotFound(msg),
         ("head_moved", _) => Error::Rejected,
@@ -127,6 +132,29 @@ pub struct User {
 /// `GET /v1/me`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Me { pub user: User, pub usage: Usage, pub limits: Limits }
+
+/// `GET /v1/sessions`: one of the account's sign-ins that still work. `id` is the start of the
+/// token's hash; `current`, the session asking. `DELETE /v1/sessions/:id` ends one, `DELETE /v1/sessions` all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    /// `app`, `cli` or `web`.
+    pub kind: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub app_version: String,
+    pub created: u64,
+    pub last_seen: u64,
+    #[serde(default)]
+    pub current: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions { pub sessions: Vec<Session> }
+/// What ending sessions did: how many, and whether the asking one was among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked { pub revoked: u32, pub current: bool }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
@@ -227,7 +255,7 @@ pub struct LogEntry {
     pub message: String,
 }
 
-/// `GET /v1/libraries/:id/history?path=`, newest first.
+/// `POST /v1/libraries/:id/history` with `{"path": …}`, newest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History { pub versions: Vec<FileVersion> }
 

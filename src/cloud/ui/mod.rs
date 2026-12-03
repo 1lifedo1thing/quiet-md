@@ -27,6 +27,10 @@ pub enum Act {
     SignIn,
     CancelSignIn,
     SignOut,
+    /// Every device of the account, this one too.
+    SignOutEverywhere,
+    /// Another device (its session id).
+    SignOutDevice(String),
     /// app.quiet.md/settings/account in the browser (space, restoring a removed folder).
     ManageAccount,
     /// Sync on or off for a top-level folder (key).
@@ -194,6 +198,8 @@ impl Workspace {
             Act::SignIn => Cloud::sign_in(cx),
             Act::CancelSignIn => Cloud::cancel_sign_in(cx),
             Act::SignOut => Cloud::sign_out(cx),
+            Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),
+            Act::SignOutDevice(id) => Cloud::revoke_session(&id, cx),
             Act::ManageAccount => {
                 if crate::devtools::scripted() { eprintln!("devtools: open {}", Cloud::account_url()) } else { crate::editor::open_link(cx, &Cloud::account_url()); }
             }
