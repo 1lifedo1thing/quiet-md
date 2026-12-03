@@ -69,6 +69,8 @@ p { margin: 8px 0; }
 .btn.danger.solid { background: var(--destructive); color: #fff; }
 .btn.danger.solid:hover { background: color-mix(in srgb, var(--destructive) 90%, transparent); }
 .btn.big { height: 40px; padding: 0 16px; width: 100%; }
+.btn.lg { height: 40px; padding: 0 20px; }
+.center .actions { margin-top: 24px; }
 .btn[disabled], .btn.disabled { opacity: .5; pointer-events: none; }
 .btn svg { width: 16px; height: 16px; }
 @media (prefers-color-scheme: dark) { .btn:hover { background: var(--input); } nav .btn:hover { background: rgba(255, 255, 255, .06); } }

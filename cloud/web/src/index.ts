@@ -375,6 +375,7 @@ async function statusPage(req: Request, env: Env): Promise<Response> {
     { "Cache-Control": "no-store" });
 }
 
+/** After the desktop's sign-in: Open Quiet (`quietmd://open`, crates/core/src/app_url.rs) brings the app forward. */
 function desktopDone(url: URL): Response {
   const err = url.searchParams.get("error");
   if (err) {
@@ -383,5 +384,6 @@ function desktopDone(url: URL): Response {
       <h1>Sign-in didn't finish</h1><p class="lede">${h(known[err] ?? "Something went wrong. Go back to Quiet and try again.")}</p></div>`);
   }
   return page({ title: "Signed in · Quiet", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div>
-    <h1>You're signed in</h1><p class="lede">You can close this tab and go back to Quiet.</p></div>`);
+    <h1>You're signed in</h1><p class="lede">You can close this tab and go back to Quiet.</p>
+    <p class="actions"><a class="btn primary lg" href="quietmd://open">Open Quiet</a></p></div>`);
 }
