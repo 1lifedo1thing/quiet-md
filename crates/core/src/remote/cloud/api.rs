@@ -227,7 +227,7 @@ pub struct LogEntry {
     pub message: String,
 }
 
-/// `GET /v1/libraries/:id/history?path=`, newest first.
+/// `POST /v1/libraries/:id/history` with `{"path": …}`, newest first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History { pub versions: Vec<FileVersion> }
 

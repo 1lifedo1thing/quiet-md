@@ -82,8 +82,21 @@ describe("security review", () => {
     const sha = await put(a, "blob", new TextEncoder().encode("A's secret"));
     expect((await call(b, "GET", `/v1/objects/${sha}`)).status).toBe(404);
     expect((await call(b, "GET", `/v1/objects/${sha}`, undefined, { "Quiet-Object": "blob" })).status).toBe(404);
-    for (const [m, p] of [["GET", ""], ["GET", "/head"], ["GET", "/log"], ["GET", "/history?path=a.md"], ["PATCH", ""], ["DELETE", ""], ["POST", "/changes"], ["POST", "/restore"], ["GET", "/live"]] as const)
-      expect((await call(b, m, `/v1/libraries/${lib}${p}`, m === "GET" || m === "DELETE" ? undefined : { name: "x", from: null, commit: sha })).status, `${m} ${p}`).toBe(404);
+    for (const [m, p] of [["GET", ""], ["GET", "/head"], ["GET", "/log"], ["POST", "/history"], ["PATCH", ""], ["DELETE", ""], ["POST", "/changes"], ["POST", "/restore"], ["GET", "/live"]] as const)
+      expect((await call(b, m, `/v1/libraries/${lib}${p}`, m === "GET" || m === "DELETE" ? undefined : { name: "x", from: null, commit: sha, path: "a.md" })).status, `${m} ${p}`).toBe(404);
     expect((await call(b, "POST", `/v1/libraries/${lib}/undelete`)).status).toBe(404);
+  });
+});
+
+describe("logs", () => {
+  it("asks for a file's history with the path in the body, never in the address", async () => {
+    const t = await signIn("history-body@example.com");
+    const lib = await newLibrary(t, "H");
+    const r = await call(t, "POST", `/v1/libraries/${lib}/history`, { path: "工作/周报.xml" });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ versions: [] });
+    expect((await call(t, "POST", `/v1/libraries/${lib}/history`, {})).status).toBe(400);
+    // The old address is gone, so no client can keep putting names in it.
+    expect((await call(t, "GET", `/v1/libraries/${lib}/history?path=a.md`)).status).toBe(404);
   });
 });

@@ -286,7 +286,8 @@ impl Api {
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
     /// A file's versions, newest first.
     pub fn history(&self, library: &str, path: &str) -> Result<Vec<FileVersion>> {
-        self.call::<api::History>("GET", &format!("/v1/libraries/{library}/history?path={}", query(path)), None).map(|h| h.versions)
+        // In the body: addresses end up in the service's logs, file names mustn't.
+        self.call::<api::History>("POST", &format!("/v1/libraries/{library}/history"), Some(serde_json::json!({ "path": path }))).map(|h| h.versions)
     }
     pub fn log(&self, library: &str, limit: usize) -> Result<Log> { self.call("GET", &format!("/v1/libraries/{library}/log?limit={limit}"), None) }
 }

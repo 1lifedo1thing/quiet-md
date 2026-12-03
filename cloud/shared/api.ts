@@ -56,6 +56,9 @@ export interface Restore { commit: string }
 /** `DELETE /v1/me`: the account's email, typed by the person, as a guard against accidents. */
 export interface DeleteAccount { confirm: string }
 /** `POST /v1/me/export`. */
+/** `POST /v1/libraries/:id/history`: one file's versions (the path never goes in the address). */
+export interface HistoryOf { path: string }
+
 export interface NewExport { history?: boolean }
 /** `POST /v1/me/export`, `GET /v1/me/export[/:id]`; `url` is a one-time download link, only while `ready`. */
 export interface Export {

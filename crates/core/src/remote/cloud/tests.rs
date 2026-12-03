@@ -597,3 +597,21 @@ fn print_requests_per_sync() {
     b.sync().unwrap();
     eprintln!("B idle: {:#?}", &cloud.requests()[k..]);
 }
+
+/// A file's history is asked for with the path in the body: the service's logs keep addresses, never file names.
+#[test]
+fn history_keeps_the_path_out_of_the_address() {
+    struct Seen(std::sync::Mutex<Vec<crate::remote::Request>>);
+    impl crate::remote::Http for Seen {
+        fn send(&self, req: crate::remote::Request) -> crate::remote::Result<crate::remote::Response> {
+            self.0.lock().unwrap().push(req);
+            Ok(crate::remote::Response { status: 200, headers: vec![], body: br#"{"versions":[]}"#.to_vec() })
+        }
+    }
+    let http = Arc::new(Seen(Default::default()));
+    let api = local::Api { http: http.clone(), base: "https://api.test".into(), token: Some("qs_x".into()), app: "t".into() };
+    assert_eq!(api.history("l_1", "工作/周报 2026.xml").unwrap(), vec![]);
+    let req = http.0.lock().unwrap().pop().unwrap();
+    assert_eq!((req.method.as_str(), req.url.as_str()), ("POST", "https://api.test/v1/libraries/l_1/history"));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&req.body.unwrap()).unwrap(), serde_json::json!({ "path": "工作/周报 2026.xml" }));
+}

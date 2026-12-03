@@ -44,7 +44,7 @@ describe("restore", () => {
     // The index and the library's size follow.
     const row = await eventually(async () => (await call(t, "GET", `/v1/libraries/${lib}`)).json() as Promise<any>, (l) => l.head === head.commit);
     expect(row).toMatchObject({ head: head.commit, bytes: 6, files: 2 });
-    const hist = await eventually(async () => (await call(t, "GET", `/v1/libraries/${lib}/history?path=b.md`)).json() as Promise<any>, (h) => h.versions.length === 3);
+    const hist = await eventually(async () => (await call(t, "POST", `/v1/libraries/${lib}/history`, { path: "b.md" })).json() as Promise<any>, (h) => h.versions.length === 3);
     expect(hist.versions.map((v: any) => v.sha === null)).toEqual([false, true, false]);
     // Restoring to what the head already is changes nothing.
     expect(await (await call(t, "POST", `/v1/libraries/${lib}/restore`, { commit: c1 })).json()).toEqual(head);

@@ -6,7 +6,7 @@
 // accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
+import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
 import { authenticate, signIn, signOut, type Who } from "./auth";
 import type { Env } from "./env";
@@ -179,9 +179,11 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 100)));
     return json({ commits: await lib.log(before, limit) });
   }
-  if (m === "GET" && r === "history") {
-    const path = url.searchParams.get("path");
-    if (!path) fail("bad_request", "path");
+  // The path in the body, not the address: addresses go into the Workers logs, file names mustn't (§9).
+  // `GET …/history?path=` is gone rather than kept for a while: no released app ever called it.
+  if (m === "POST" && r === "history") {
+    const path = (await body<HistoryOf>(req)).path;
+    if (typeof path !== "string" || !path || path.length > 4096) fail("bad_request", "path");
     const rows = await env.DB.prepare("SELECT commit_sha, sha, size, time, device_name FROM file_versions WHERE library_id = ? AND path = ? ORDER BY seq DESC LIMIT 500").bind(id, path).all<any>();
     return json({ versions: rows.results.map((v) => ({ commit: v.commit_sha, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name })) });
   }
