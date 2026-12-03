@@ -139,6 +139,9 @@ impl Workspace {
 
 /// The account row's height (NavUser's size lg, h-12, held to the sidebar's scale) and avatar.
 const ACCOUNT_H: f32 = 44.;
+/// The account row's slot (`footer_slot`): the part of the sidebar's picture kept at the window's bottom.
+#[cfg(target_family = "wasm")]
+const SNAP_FOOT: f32 = 6. + ACCOUNT_H + 10.;
 const ACCOUNT_AVATAR: f32 = 28.;
 /// The account menu's label: a 32 avatar, py-1.5 round it.
 const ACCOUNT_LABEL_H: f32 = 44.;
@@ -182,6 +185,27 @@ impl Workspace {
 
     /// Sidebar width for the current window: the dragged width, kept between
     /// 268 and min(800, window − 540).
+    /// The web client keeps a picture of the sidebar for the next visit's first moment (web/boot.js
+    /// `quietSnap`): what it shows, hashed, and whether it is at rest now (nothing open or moving,
+    /// the pointer elsewhere), so a picture is only taken of the sidebar as the next visit opens it.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn note_snap(&self, window: &Window, cx: &App) {
+        use std::hash::{Hash, Hasher};
+        let w = self.sidebar_w(window);
+        let mut h = std::hash::DefaultHasher::new();
+        let mut open: Vec<&String> = self.expanded.iter().chain(self.folded_tops.iter()).collect();
+        open.sort();
+        (self.list_key(), open, &self.current, &self.folder_current, self.view == View::Doc, self.folded, self.sidebar_open, w.to_bits(), theme::dark(), theme::ui_font().to_bits()).hash(&mut h);
+        format!("{:?}", crate::cloud::Cloud::status(cx).account).hash(&mut h);
+        let size = window.viewport_size();
+        let mouse = window.mouse_position();
+        let away = !self.sidebar_open || f32::from(mouse.x) > w + 16. || mouse.y < px(0.) || mouse.y > size.height;
+        let rest = away && matches!(self.view, View::Doc | View::Folder | View::Default) && self.row_menu.is_none() && self.account_menu.is_none()
+            && self.create_menu.is_none() && self.rename.is_none() && self.batch.is_none() && self.folder_drag.active.is_none()
+            && self.folder_drag.pins.active.is_none() && !crate::loading::phase(cx).moving();
+        crate::web::note_snap(h.finish(), rest, if self.sidebar_open { w } else { 0. }, SNAP_FOOT);
+    }
+
     pub(crate) fn sidebar_w(&self, window: &Window) -> f32 {
         let vw = f32::from(window.viewport_size().width);
         let max = theme::SIDEBAR_MAX.min(vw - theme::SIDEBAR_MIN_CONTENT).max(theme::SIDEBAR_MIN);

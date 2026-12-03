@@ -74,12 +74,15 @@ pub fn needs_xiaolai(text: &str, family: u32) -> bool {
 thread_local! {
     static TEXT_SYSTEM: RefCell<Option<Arc<TextSystem>>> = const { RefCell::new(None) };
     static XIAOLAI_ADDED: Cell<bool> = const { Cell::new(false) };
+    /// The faces are in GPUI's text system (on the web, not before `assets-late.bin` came).
+    static ADDED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Registers the Latin faces (Xiaolai waits for its first character) and
 /// hands core the font files for SVG export.
 pub fn load(cx: &App) {
-    let fonts = BUNDLED.iter().filter(|b| b.0 != XIAOLAI_FALLBACK).map(|b| b.2).chain(ASSISTANT_WEIGHTS).filter_map(asset).map(Cow::Borrowed).collect();
+    let fonts: Vec<_> = BUNDLED.iter().filter(|b| b.0 != XIAOLAI_FALLBACK).map(|b| b.2).chain(ASSISTANT_WEIGHTS).filter_map(asset).map(Cow::Borrowed).collect();
+    if !fonts.is_empty() { ADDED.set(true) }
     if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("board fonts: {e}"); }
     TEXT_SYSTEM.with(|t| *t.borrow_mut() = Some(cx.text_system().clone()));
     set_font_source(bytes);
@@ -113,8 +116,8 @@ pub fn family_name(family: u32) -> &'static str {
     let arial = if cfg!(target_os = "linux") { "Liberation Sans" } else if cfg!(target_family = "wasm") { "Inter" } else { "Arial" };
     // The web build fetches the board fonts after the first frame (build.rs `LATE`): a board drawn
     // before (a folder card's picture) is drawn in Inter, as GPUI panics on a family it lacks, and
-    // again in its own once `load` has added them.
-    if cfg!(target_family = "wasm") && TEXT_SYSTEM.with(|t| t.borrow().is_none()) { return arial }
+    // again in its own once `load` has added them (src/main.rs calls it at start, when there are none yet).
+    if cfg!(target_family = "wasm") && !ADDED.get() { return arial }
     match family {
         ff::HELVETICA => if cfg!(target_os = "macos") { "Helvetica" } else { arial },
         ff::LIBERATION_SANS => arial,

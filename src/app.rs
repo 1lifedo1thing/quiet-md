@@ -2400,6 +2400,10 @@ impl Render for Workspace {
         let page = if self.view == View::Doc { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
         // The first listing still running, or fading out (`loading`): its layer over the page.
         crate::loading::drawn(cx);
+        // The web page's skeleton goes once the sidebar is drawn as it will stay (not its loading rows).
+        #[cfg(target_family = "wasm")]
+        if !crate::loading::phase(cx).moving() || crate::loading::remote(cx) { crate::web::DRAWN.store(true, std::sync::atomic::Ordering::Relaxed); }
+        #[cfg(target_family = "wasm")] self.note_snap(window, cx);
         let load = crate::loading::phase(cx);
         if load.moving() { window.request_animation_frame(); }
         let cover = crate::loading::cover(cx);

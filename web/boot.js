@@ -22,6 +22,7 @@ function start() {
   worker.onmessage = (e) => early.push(e.data);
   worker.postMessage({ t: "hello", library: new URLSearchParams(location.search).get("library") });
   window.quietSync = { worker, early };
+  keepPictures();
   const bar = skeleton();
   const wasm = download(bar);
   import(A["quiet_md.js"])
@@ -43,30 +44,77 @@ async function download(bar) {
   return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
 }
 
-/** The window as the editor will draw it, until it does (src/web.rs calls `quietDrawn`):
- * the sidebar with the folders and the account of the last visit (grey rows on a first),
- * the note's lines in grey under a drifting light, and the download's bar. */
+/** The sidebar's picture for the next visit's skeleton, when src/web.rs `snap_tick` asks: read off the
+ * canvas inside the task that drew the frame, the only time a GPU canvas still holds it. */
+function keepPictures() {
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb) => raf((t) => { cb(t); if (window.quietSnapWanted) picture(); });
+}
+function picture() {
+  const want = window.quietSnapWanted, c = document.querySelector("canvas");
+  if (!c?.clientWidth) return;
+  window.quietSnapWanted = null;
+  const k = c.width / c.clientWidth, w = Math.round(want.side * k), h = c.height;
+  const snap = { v: 1, side: want.side, foot: want.foot, dark: want.dark, dpr: k, vh: c.clientHeight };
+  try {
+    if (w) {
+      const o = document.createElement("canvas"); o.width = w; o.height = h;
+      const g = o.getContext("2d", { willReadFrequently: true });
+      g.drawImage(c, 0, 0, w, h, 0, 0, w, h);
+      // A frame the editor didn't draw reads empty: wait for one it does.
+      const px = g.getImageData(0, 0, w, h).data;
+      let ink = false; for (let i = 3; i < px.length; i += 4) if (px[i]) { ink = true; break; }
+      if (!ink) { window.quietSnapWanted = want; return; }
+      snap.url = o.toDataURL("image/webp", 0.92);
+    }
+    localStorage.setItem("quiet.snap", JSON.stringify(snap));
+  } catch (e) { console.warn("sidebar picture", e); }
+}
+
+/** The window as the editor will draw it, until it does (src/web.rs calls `quietDrawn`): the sidebar as
+ * it was last time (its picture, `picture`) when the window is as it was, else drawn like src/sidebar.rs
+ * lays it out with the folders and the account of the last visit (grey rows on a first); the note's
+ * lines in grey under a drifting light, and the download's bar. */
 function skeleton() {
-  let shell = {};
-  try { shell = JSON.parse(localStorage.getItem("quiet.shell") || "{}"); } catch {}
+  let shell = {}, snap = null;
+  try { shell = JSON.parse(localStorage.getItem("quiet.shell") || "{}"); snap = JSON.parse(localStorage.getItem("quiet.snap") || "null"); } catch {}
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  // Inter as the editor draws in it (src/web.rs FONTS); CJK falls back to the browser's, as the editor's does.
+  for (const [f, wt] of [["Regular", 400], ["Medium", 500], ["SemiBold", 600]]) if (A[`fonts/Inter-${f}.ttf`]) {
+    const face = new FontFace("QuietInter", `url(${A[`fonts/Inter-${f}.ttf`]})`, { weight: String(wt) }); document.fonts.add(face); face.load().catch(() => {});
+  }
   const root = el("div", "sk"); root.id = "skeleton";
   const side = el("div", "side");
-  const folders = (shell.folders || []).slice(0, 30);
-  if (folders.length) for (const f of folders) side.append(el("div", "folder", String(f)));
-  else for (const w of [62, 48, 70, 55, 40]) { const g = el("div", "row"); g.append(el("span")); g.lastChild.style.width = `${w}%`; side.append(g); }
-  // The account row as src/sidebar.rs draws it: the avatar, the name over the email; 登录 signed out.
-  const u = shell.user, who = u?.name || u?.email;
-  const foot = el("div", "foot");
-  if (who) {
-    const av = el("span", "avatar", who.trim().charAt(0).toUpperCase());
-    if (typeof u.picture === "string" && u.picture.startsWith("https://")) { const i = el("img"); i.alt = ""; i.src = u.picture; i.onerror = () => i.remove(); av.append(i); }
-    const text = el("span", "who"); text.append(el("span", "name", who));
-    if (u.name && u.email && u.name !== u.email) text.append(el("span", "email", u.email));
-    foot.append(av, text);
-  } else if (shell.signin) foot.append(el("span", "person"), el("span", "name", String(shell.signin)));
-  else foot.append(el("span", "avatar blank"), el("span", "bar"));
-  side.append(foot);
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  // The sidebar's width as src/sidebar.rs `sidebar_w` clamps it in this window.
+  const fits = snap?.v === 1 && snap.dark === dark && Math.abs(snap.dpr - devicePixelRatio) < 0.01 && innerWidth > 640
+    && Math.min(800, Math.max(240, innerWidth - 540)) >= snap.side;
+  if (fits && !snap.side) side.style.display = "none";
+  else if (fits && snap.url) {
+    side.classList.add("pic"); side.style.width = `${snap.side}px`;
+    // The rows from the top, the account row at the bottom, whatever the window's height.
+    const top = el("div"), bottom = el("div");
+    for (const [d, pos] of [[top, "top"], [bottom, "bottom"]]) Object.assign(d.style, { backgroundImage: `url(${snap.url})`, backgroundSize: `${snap.side}px ${snap.vh}px`, backgroundPosition: `left ${pos}` });
+    top.style.height = `calc(100% - ${snap.foot}px)`; top.style.maxHeight = `${snap.vh - snap.foot}px`; bottom.style.height = `${snap.foot}px`; bottom.style.marginTop = "auto";
+    side.append(top, bottom);
+  } else {
+    const head = el("div", "head"); head.append(el("span"), el("span")); side.append(head);
+    const folders = (shell.folders || []).slice(0, 30);
+    if (folders.length) for (const f of folders) { const r = el("div", "folder"); r.append(el("span", "name", String(f)), el("i")); side.append(r); }
+    else for (const w of [62, 48, 70, 55, 40]) { const g = el("div", "row"); g.append(el("span")); g.lastChild.style.width = `${w}%`; side.append(g); }
+    // The account row as src/sidebar.rs draws it: the avatar, the name over the email; 登录 signed out.
+    const u = shell.user, who = u?.name || u?.email;
+    const foot = el("div", "foot");
+    if (who) {
+      const av = el("span", "avatar", who.trim().charAt(0).toUpperCase());
+      if (typeof u.picture === "string" && u.picture.startsWith("https://")) { const i = el("img"); i.alt = ""; i.src = u.picture; i.onerror = () => i.remove(); av.append(i); }
+      const text = el("span", "who"); text.append(el("span", "name", who));
+      if (u.name && u.email && u.name !== u.email) text.append(el("span", "email", u.email));
+      foot.append(av, text, el("span", "ud"));
+    } else if (shell.signin) foot.append(el("span", "person"), el("span", "name", String(shell.signin)));
+    else foot.append(el("span", "avatar blank"), el("span", "bar"));
+    side.append(foot);
+  }
   const note = el("div", "note");
   const page = el("div", "page");
   page.append(el("span", "title"));
@@ -76,9 +124,12 @@ function skeleton() {
   note.append(track, page);
   root.append(side, note);
   document.body.prepend(root);
-  // Once the editor has drawn its window over it: a short fade.
+  // Once the editor has drawn its window under it: the sidebar goes at once (its names
+  // and the account row over the same ones drawn by the editor would read doubled while
+  // fading), the note's grey lines fade off the note.
   window.quietDrawn = () => {
     window.quietDrawn = null;
+    side.style.visibility = "hidden";
     root.id = "skeleton-out";
     root.classList.add("out");
     setTimeout(() => root.remove(), 320);

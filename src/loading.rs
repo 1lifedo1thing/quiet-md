@@ -111,6 +111,9 @@ pub fn t(cx: &App) -> f32 { cx.try_global::<Load>().map_or(0., |l| l.started.ela
 pub fn active(cx: &App) -> bool { phase(cx).loading() }
 /// `Load::cover`.
 pub fn cover(cx: &App) -> f32 { cx.try_global::<Load>().map_or(0., Load::cover) }
+/// The web client's first download (`begin_remote`): the layer says how far it is.
+#[cfg(target_family = "wasm")]
+pub fn remote(cx: &App) -> bool { cx.try_global::<Load>().is_some_and(|l| l.remote) }
 /// A folder being added: the sidebar keeps its rows.
 pub fn adding(cx: &App) -> bool { cx.try_global::<Load>().is_some_and(|l| l.over) }
 
