@@ -875,8 +875,9 @@ impl Workspace {
         if m.sub {
             let record = self.row_sub_bounds.clone();
             record.set(None);
-            // Level the submenu's first item with 下载.
-            let top = row_sub_top(menu_top + extra as f32 * ROW_ITEM);
+            // Level the submenu's first item with 下载: only 新建子文档 comes before it
+            // (转换为 Markdown is after it).
+            let top = row_sub_top(menu_top + usize::from(child) as f32 * ROW_ITEM);
             let menu_w = ROW_MENU_W;
             let left = match corner {
                 Anchor::TopRight | Anchor::BottomRight => origin.x - px(menu_w),
