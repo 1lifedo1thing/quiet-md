@@ -183,7 +183,13 @@ impl Workspace {
 
     /// The first folder, made on the device: added, synced to a new cloud folder, opened.
     fn new_cloud_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = super::super::default_place(tr("笔记", "Notes"));
+        // A name no folder in the cloud has: an empty folder of a cloud folder's name would join that one
+        // instead of making a new one.
+        let s = Cloud::status(cx);
+        let taken = |n: &str| s.elsewhere.iter().any(|l| l.name == n) || s.folders.iter().any(|f| f.name == n);
+        let base = tr("笔记", "Notes");
+        let name = (1..).map(|i| if i == 1 { base.to_string() } else { format!("{base} ({i})") }).find(|n| !taken(n)).unwrap_or_default();
+        let dir = super::super::default_place(&name);
         if std::fs::create_dir_all(&dir).is_err() { return }
         self.add_download_folder(&dir, window, cx);
         let Some(key) = cx.global::<crate::shared_store::SharedStore>().folder_of_path(&dir) else { return };

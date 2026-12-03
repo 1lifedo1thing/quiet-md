@@ -15,7 +15,7 @@ use super::conflict;
 use super::status::{Phase, Reason, SyncState};
 use super::{QuietCloud, Session, now};
 use super::super::engine::{self, Dir, First, Folder, Local, Options, Outcome, State};
-use super::super::{Error, Http, Request, Result, SyncRemote, safe_path};
+use super::super::{Entry, Error, Http, Request, Result, SyncRemote, safe_path};
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 use super::super::UreqHttp;
 use crate::vfs::PathExt;
@@ -433,8 +433,19 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     let assumed = assume && small && state.commit.is_some();
     let head = if assumed { state.commit.clone() } else { remote.head_since(state.commit.as_deref())? };
     remote.prime_head(head.clone());
-    // A first download: how much is coming, for the progress.
-    if state.commit.is_none() && let Some(h) = &head && pending.is_empty() { progress(Phase::FirstDownload, 0, remote.tree(h)?.len() as u64) }
+    // A first download (or one cut short, its files here already): how much is coming, for the progress,
+    // which each file taken moves on.
+    let first_total = match &head {
+        Some(h) if state.commit.is_none() && (pending.is_empty() || link.merge) => {
+            let total = remote.tree(h)?.iter().filter(|e| engine::synced(&e.path)).count() as u64;
+            progress(Phase::FirstDownload, (pending.len() as u64).min(total), total);
+            Some(total)
+        }
+        _ => None,
+    };
+    let here = pending.len() as u64;
+    let on_file = |n: u64| if let Some(total) = first_total { progress(Phase::FirstDownload, (here + n).min(total), total) };
+    if first_total.is_some() { o.on_file = Some(&on_file) }
     // Batches only up to an empty or known remote: a first sync into files already there merges in one go.
     let batched = !small && (head.is_none() || state.commit.is_some());
     let mut all = Outcome::default();
@@ -550,13 +561,25 @@ pub fn download_to(run: &Run, library: &str, commit: Option<&str>, dest: &Path) 
     let head = match commit { Some(c) => Some(c.to_string()), None => remote.head("main")? };
     let Some(head) = head else { return Ok(0) };
     let folder = Dir(dest.to_path_buf());
-    let mut n = 0;
-    for (path, bytes) in remote.snapshot(&head)? {
-        if !safe_path(&path) { continue }
-        folder.write(&path, &bytes)?;
-        n += 1;
+    let files: Vec<Entry> = remote.tree(&head)?.into_iter().filter(|e| safe_path(&e.path)).collect();
+    // Small files a batch at a time, large ones in pieces: never the whole library in memory.
+    let mut i = 0;
+    while i < files.len() {
+        let (mut j, mut size) = (i, 0u64);
+        while j < files.len() && files[j].size <= 4 << 20 && j - i < 200 && (j == i || size + files[j].size <= 16 << 20) { size += files[j].size; j += 1 }
+        if j == i {
+            folder.write_parts(&files[i].path, &mut |put| remote.blob_parts(&files[i].sha, put))?;
+            i += 1;
+            continue;
+        }
+        let shas: Vec<String> = files[i..j].iter().map(|e| e.sha.clone()).collect();
+        let got = remote.blobs(&shas)?;
+        for e in &files[i..j] {
+            match got.get(&e.sha) { Some(b) => folder.write(&e.path, b)?, None => folder.write(&e.path, &remote.blob(&e.sha)?)? }
+        }
+        i = j;
     }
-    Ok(n)
+    Ok(files.len())
 }
 
 /// A version of `path` in `library` (from [`Api::history`]), checked against its commit.

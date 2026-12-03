@@ -24,6 +24,8 @@ fn the(cx: &mut App) -> Option<&mut Runtime> { if cx.has_global::<Rt>() { Some(&
 pub fn init(cx: &mut App) {
     let (rt, rx) = Runtime::start();
     cx.set_global(Rt(rt));
+    // The first frame already knows who was signed in (iOS draws its first page from it).
+    if cx.has_global::<crate::shared_store::SharedStore>() { rebuild(cx) }
     // The system's proxy, found off the main thread.
     let proxy = cx.background_spawn(async { crate::update::proxy_url() });
     cx.spawn(async move |cx| {
@@ -152,7 +154,10 @@ pub fn rebuild(cx: &mut App) {
     let account = match &c.user {
         _ if rt.signing_in.is_some() => AccountState::SigningIn,
         Some(u) if c.expired => AccountState::Expired { email: u.email.clone() },
-        Some(u) if rt.token.is_some() => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
+        // iOS, while the keychain is still being read: someone this config says is signed in sees their
+        // folders' page at once (skeletons until the account answers), not a blank window; if the keychain
+        // has no session after all, the sign-in page follows.
+        Some(u) if rt.token.is_some() || (rt.device.is_none() && super::sync_first()) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
@@ -396,7 +401,9 @@ fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCl
 }
 
 /// The keychain has been read (`Event::Boot`): signed in or not is known.
-pub fn ready(cx: &App) -> bool { cx.try_global::<Rt>().is_none_or(|r| r.0.device.is_some()) }
+/// Whether the account is known well enough to draw: once the keychain was read, or on iOS at once
+/// (the config says who was signed in; see `rebuild`), so the first screen never waits on the keychain.
+pub fn ready(cx: &App) -> bool { super::sync_first() || cx.try_global::<Rt>().is_none_or(|r| r.0.device.is_some()) }
 
 pub fn sign_in_error(cx: &App) -> Option<String> { cx.try_global::<Rt>().and_then(|r| r.0.sign_in_error.clone()) }
 

@@ -137,8 +137,16 @@ pub trait SyncRemote {
     /// Every file in a commit (regular files only: no links, no submodules).
     fn tree(&self, commit: &str) -> Result<Vec<Entry>>;
     fn blob(&self, sha: &str) -> Result<Vec<u8>>;
-    /// Every file in a commit with its contents, in one go (a new device's first download).
+    /// Every file in a commit with its contents, in one go (a small library's export; a
+    /// first download goes by [`tree`](Self::tree) and [`blobs`](Self::blobs) instead).
     fn snapshot(&self, commit: &str) -> Result<Vec<(String, Vec<u8>)>>;
+    /// Several small blobs at once (a first download's batch); one by one unless the remote can do better.
+    fn blobs(&self, shas: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> {
+        shas.iter().map(|s| Ok((s.clone(), self.blob(s)?))).collect()
+    }
+    /// A blob handed to `part` in pieces (a large file chunk by chunk, never whole in
+    /// memory), checked against its id before the last piece returns.
+    fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> { part(&self.blob(sha)?) }
     /// A commit on top of `parent` (None: the branch's first) with `changes`
     /// (contents, or None to remove) over the parent's files, and the branch
     /// moved to it without force. [`Error::Rejected`] when the branch is no

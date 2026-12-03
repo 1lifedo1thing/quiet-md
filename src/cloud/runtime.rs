@@ -123,7 +123,9 @@ impl Runtime {
             usage: None, libraries: vec![], deleted: vec![], export: None, signing_in: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
         };
         std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
+            let t = Instant::now();
             let token = home.token();
+            if t.elapsed() > Duration::from_secs(1) { log(&format!("cloud: reading the session took {:.1} s", t.elapsed().as_secs_f32())) }
             match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
         }).ok();
         (rt, rx)

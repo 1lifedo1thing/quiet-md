@@ -36,6 +36,10 @@ impl Pc {
     fn edit(&self) -> Result<(Done, Outcome)> { sync_edit(&self.run(), &self.link(), &|| false, &|_, _, _| {}) }
     fn state(&self) -> SyncState { folder_state(&SyncState::Off, &self.sync()) }
     fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
+    fn files_raw(&self) -> BTreeMap<String, Vec<u8>> {
+        let f = Dir(self.root.clone());
+        f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
+    }
     fn files(&self) -> BTreeMap<String, String> {
         let f = Dir(self.root.clone());
         f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
@@ -275,4 +279,84 @@ fn an_edit_assumes_the_head_and_is_corrected() {
     b.sync().unwrap();
     assert_eq!(a.files(), b.files());
     assert_eq!(a.files().len(), 4);
+}
+
+/// The fake service seen through a network that drops after `left` more batch requests
+/// (None: never), noting which blobs each batch asked for.
+struct Flaky { cloud: Arc<FakeCloud>, left: std::sync::Mutex<Option<usize>>, asked: std::sync::Mutex<Vec<Vec<String>>> }
+
+impl Http for Flaky {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        if req.url.ends_with("/v1/objects/batch") {
+            let mut left = self.left.lock().unwrap();
+            if *left == Some(0) { return Err(Error::Offline("cut".into())) }
+            if let Some(n) = left.as_mut() { *n -= 1 }
+            let shas: api::Shas = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+            self.asked.lock().unwrap().push(shas.shas);
+        }
+        self.cloud.send(req)
+    }
+}
+
+#[test]
+fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    // 60 pictures of 400 KB (24 MB, more than one batch), documents, and one 40 MB file (chunked).
+    let pic = |i: usize| { let mut v = vec![i as u8; 400 * 1024]; v[0] = 0x89; v };
+    let big: Vec<u8> = (0..40 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let f = Dir(a.root.clone());
+    for i in 0..60 { f.write(&format!(".assets/p{i:02}.png"), &pic(i)).unwrap() }
+    for i in 0..30 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
+    f.write(".assets/录像.mov", &big).unwrap();
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+
+    // The phone joins as the app does (into a folder Quiet made, put together on the first sync).
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let flaky = Arc::new(Flaky { cloud: cloud.clone(), left: std::sync::Mutex::new(Some(1)), asked: Default::default() });
+    let run = |http: Arc<Flaky>| Run { http, ..b.run() };
+    let seen = RefCell::new(vec![]);
+    let r = sync_folder(&run(flaky.clone()), &b.link(), &|| false, &|p, d, t| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
+    // The network went after the first batch: what came is on disk, whole, and the folder says offline.
+    assert_eq!(folder_state(&SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None }, &r), SyncState::Offline);
+    let first = b.files_raw();
+    let pics = first.keys().filter(|p| p.ends_with(".png")).count();
+    assert!(pics > 0 && pics < 60, "{pics} pictures after the cut");
+    for (p, bytes) in &first { if let Some(i) = p.strip_prefix(".assets/p").and_then(|n| n.strip_suffix(".png")) { assert_eq!(bytes, &pic(i.parse().unwrap())) } }
+    assert_eq!(seen.borrow().first().map(|s| s.1), Some(91), "{:?}", seen.borrow());
+    // No batch asks for more than 16 MB of pictures (the memory a download holds at once).
+    assert!(flaky.asked.lock().unwrap().iter().all(|s| s.len() <= 16 * 1024 / 400 + 1));
+
+    // Back online: it goes on, fetching nothing it already has.
+    let had: HashSet<String> = first.iter().filter(|(p, _)| *p != ".quiet/format.json").map(|(_, b)| crate::remote::blob_sha(b)).collect();
+    let again = Arc::new(Flaky { cloud: cloud.clone(), left: std::sync::Mutex::new(None), asked: Default::default() });
+    seen.borrow_mut().clear();
+    let r = sync_folder(&run(again.clone()), &b.link(), &|| false, &|p, d, t| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.asked.lock().unwrap().iter().flatten().all(|s| !had.contains(s)));
+    assert_eq!(seen.borrow().last(), Some(&(91, 91)));
+    let all = b.files_raw();
+    assert_eq!(all[".assets/录像.mov"], big);
+    assert_eq!(all.keys().filter(|p| p.ends_with(".png")).count(), 60);
+    assert_eq!(all["文档07.md"], "第 7 篇".as_bytes());
+    // Nothing half written left behind.
+    assert!(!all.keys().any(|p| p.ends_with(".tmp")));
+}
+
+#[test]
+fn an_export_writes_large_files_in_pieces() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    let big: Vec<u8> = (0..36 * 1024 * 1024u32).map(|i| (i % 253) as u8).collect();
+    Dir(a.root.clone()).write(".assets/大.mov", &big).unwrap();
+    a.write("a.md", "a");
+    let lib = a.on(None).library;
+    let r = a.sync().unwrap();
+    assert!(r.1.uploaded.len() == 2, "{r:?}");
+    let dest = temp("export");
+    assert_eq!(download_to(&a.run(), &lib, None, &dest).unwrap(), 2);
+    assert_eq!(vfs::read(dest.join(".assets/大.mov")).unwrap(), big);
+    assert_eq!(vfs::read_to_string(dest.join("a.md")).unwrap(), "a");
 }

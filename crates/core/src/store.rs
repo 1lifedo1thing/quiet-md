@@ -770,6 +770,16 @@ fn write_atomic_then(path: &std::path::Path, bytes: &[u8], sync_dir: bool) -> Re
 
 /// `write_atomic_then` with the file synced as far as `flush` says before its rename.
 pub(crate) fn write_atomic_with(path: &std::path::Path, bytes: &[u8], sync_dir: bool, flush: Flush) -> Result<()> {
+    write_atomic_fill(path, sync_dir, flush, &mut |f| f.write_all(bytes))
+}
+
+/// [`write_atomic`] of contents that come in pieces (a large download, chunk by
+/// chunk): `fill` writes them into the temporary file, so they are never all in memory.
+pub(crate) fn write_atomic_stream(path: &std::path::Path, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
+    write_atomic_fill(path, true, Flush::Full, fill)
+}
+
+fn write_atomic_fill(path: &std::path::Path, sync_dir: bool, flush: Flush, fill: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>) -> Result<()> {
     if held(path) { return Err(not_written(path)) }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -778,7 +788,7 @@ pub(crate) fn write_atomic_with(path: &std::path::Path, bytes: &[u8], sync_dir: 
     SYNCED_WRITES.with(|n| n.set(n.get() + 1));
     let result = (|| -> Result<()> {
         let mut file = crate::vfs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(bytes)?;
+        fill(&mut file)?;
         sync_file(&file, flush)?;
         drop(file);
         #[cfg(test)]
