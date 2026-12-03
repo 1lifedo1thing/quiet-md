@@ -313,6 +313,7 @@ impl Editor {
     pub fn step_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.touch.menu = false;
         self.touch.handle = None;
+        self.touch.format = false;
         if self.focus.is_focused(window) { window.blur(cx); }
         cx.notify();
     }

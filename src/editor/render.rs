@@ -1550,7 +1550,9 @@ impl Editor {
     /// item and refined on the next frame.
     fn apply_reveal(&mut self, window: &mut Window) {
         let Some((req, tries)) = self.reveal.take() else { return };
-        let view = self.list.viewport_bounds();
+        let mut view = self.list.viewport_bounds();
+        // Touch: the keyboard bar covers the page's foot; the caret stays above it.
+        if let Some(top) = self.key_bar_top(window) && top < view.bottom() { view.size.height = (top - view.top()).max(px(0.)); }
         let caret_rect = |p: Pos| {
             self.cache.borrow().get(&p.block).map(|l| {
                 let at = if self.caret_row_end == Some((p.block, p.offset)) {

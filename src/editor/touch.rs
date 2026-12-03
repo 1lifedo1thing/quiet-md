@@ -1,7 +1,11 @@
-//! Touch editing (docs/design/mobile.md 3.1): handles on both ends of a
-//! selection, the edit menu over it, and a tap that shows a block's handle
-//! where a mouse would hover. All drawn by GPUI: the system edit menu
-//! (UIEditMenuInteraction) was out of reach (#377).
+//! Touch editing (docs/design/mobile.md 3.1), laid out as Feishu's iOS editor
+//! lays it out: handles on both ends of a selection and one edit menu hung
+//! over it (no format toolbar floating there too); a bar docked on the
+//! keyboard (格式 Aa, 插入, the block's menu, 待办, indents, undo / redo,
+//! the keyboard away), its Aa opening the formats over it; and a tap that
+//! shows a block's handle where a mouse would hover, only where the margin
+//! has room for it (never over the text: a phone's page has none). All drawn
+//! by GPUI: the system edit menu (UIEditMenuInteraction) was out of reach (#377).
 //!
 //! A finger on a block's handle drags the block as the mouse does (the same
 //! drop line and edge scrolling); let go without moving, it opens the menu.
@@ -29,6 +33,8 @@ const GRAB: f32 = 22.;
 const MENU_GAP: f32 = 8.;
 /// A block handle (42 × 26) takes a finger this much further round it.
 const GRAB_BLOCK: f32 = 9.;
+/// The bar docked on the keyboard: its height (a UIToolbar's).
+pub(super) const KEY_BAR_H: f32 = 44.;
 
 pub struct Touch {
     pub on: bool,
@@ -47,12 +53,16 @@ pub struct Touch {
     /// What the last frame showed (focus, handle block, text drag, typing), for
     /// the diagnostic log: only changes are written.
     seen: Option<(bool, Option<BlockId>, bool, bool)>,
+    /// The keyboard bar's 格式 (Aa) panel is open over it.
+    pub format: bool,
+    /// The Aa button's window bounds, as last drawn: the panel hangs from it.
+    aa: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Default for Touch {
     fn default() -> Self {
         let pinned = cfg!(feature = "devtools") && std::env::var_os("FDL_TOUCH").is_some();
-        Touch { on: cfg!(target_os = "ios") || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None }
+        Touch { on: cfg!(target_os = "ios") || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default() }
     }
 }
 
@@ -63,7 +73,7 @@ impl Touch {
     /// True when there was something to take.
     pub fn moused(&mut self) -> bool {
         if !self.on || self.pinned { return false }
-        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None };
+        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default() };
         true
     }
 }
@@ -93,7 +103,13 @@ pub fn release(phase: TouchPhase, started: bool) -> Release {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Item { Cut, Copy, Paste, Select, SelectAll }
+pub enum Item { Cut, Copy, Paste, Select, SelectAll, Delete }
+
+/// What the edit menu offers over whole blocks picked out (a text block's: pictures,
+/// files and tables have bars of their own).
+pub fn block_items(read_only: bool) -> &'static [Item] {
+    if read_only { &[Item::Copy] } else { &[Item::Cut, Item::Copy, Item::Delete] }
+}
 
 /// What the edit menu offers: a caret has nothing to cut or copy, a
 /// read-only page nothing to change.
@@ -114,6 +130,7 @@ impl Item {
             Item::Paste => crate::settings::text("粘贴"),
             Item::Select => crate::settings::tr("选择", "Select"),
             Item::SelectAll => crate::settings::text("全选"),
+            Item::Delete => crate::settings::text("删除"),
         }
     }
 }
@@ -276,7 +293,128 @@ impl Editor {
         }
         out.extend(self.loupe(window));
         out.extend(self.touch_menu(window, cx));
+        out.extend(self.key_bar(window, cx));
+        out.extend(self.format_panel(window, cx));
         out
+    }
+
+    /// The keyboard bar's top, in window coordinates, while it shows: touch mode,
+    /// this note being written in, the on-screen keyboard up (which covers the
+    /// window's foot, `ime`, rather than shrinking it).
+    pub(super) fn key_bar_top(&self, window: &Window) -> Option<Pixels> {
+        let ime = window.insets().ime.bottom;
+        (self.touch.on && !self.read_only && ime > px(0.) && self.focus.is_focused(window)).then(|| window.viewport_size().height - ime - px(KEY_BAR_H))
+    }
+
+    /// The bar on the keyboard, as Feishu's: 格式 (Aa, the formats over it), 插入 (the
+    /// slash menu at the caret), the caret block's menu, 待办, indent and outdent,
+    /// undo and redo, and the keyboard put away at its right end. It scrolls sideways
+    /// when the window is too narrow for it all.
+    fn key_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let top = self.key_bar_top(window)?;
+        let vw = window.viewport_size().width;
+        let v = self.list.viewport_bounds();
+        let (left, w) = (v.left(), (v.right() - v.left()).min(vw));
+        let tool = |id: &'static str, icon: &'static str| Button::ghost(id).sized(ButtonSize::Tool).editor_icon(icon);
+        let act = |a: Box<dyn Action>| {
+            cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                e.touch.format = false;
+                window.dispatch_action(a.boxed_clone(), cx);
+                cx.notify();
+            })
+        };
+        let aa = self.touch.aa.clone();
+        let format = Button::ghost("kb-format").sized(ButtonSize::Tool).label("Aa").selected(self.touch.format).has_popup()
+            .child(canvas(move |b, _, _| aa.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+            .on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, _, cx| { cx.stop_propagation(); e.touch.format = !e.touch.format; cx.notify(); }));
+        let insert = tool("kb-insert", "plus").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            e.touch.format = false;
+            e.insert_slash(window, cx);
+        }));
+        let block = tool("kb-block", "grip-vertical").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            e.touch.format = false;
+            let b = e.core.ordered().0.block;
+            if b != core::TITLE { e.toggle_block_menu(b, false, window, cx); }
+        }));
+        let away = tool("kb-hide", "keyboard").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            e.touch.format = false;
+            e.step_aside(window, cx);
+            window.dismiss_virtual_keyboard();
+        }));
+        let tools = div().id("kb-tools").flex_1().min_w_0().h_full().flex().items_center().gap(px(2.)).overflow_x_scroll()
+            .child(format)
+            .child(insert)
+            .child(block)
+            .child(tool("kb-todo", "todo").on_mouse_down(MouseButton::Left, act(Box::new(k::TurnTodo))))
+            .child(tool("kb-indent", "indent-increase").on_mouse_down(MouseButton::Left, act(Box::new(k::Tab))))
+            .child(tool("kb-outdent", "indent-decrease").on_mouse_down(MouseButton::Left, act(Box::new(k::ShiftTab))))
+            .child(tool("kb-undo", "undo").on_mouse_down(MouseButton::Left, act(Box::new(k::Undo))))
+            .child(tool("kb-redo", "redo").on_mouse_down(MouseButton::Left, act(Box::new(k::Redo))));
+        let bar = div().id("key-bar").w(w).h(px(KEY_BAR_H)).px(px(6.)).flex().items_center().gap(px(2.))
+            .bg(crate::design::color::background()).border_t_1().border_color(crate::design::color::border()).occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(tools)
+            .child(div().w(px(1.)).h(px(20.)).flex_none().bg(crate::design::color::border()))
+            .child(away);
+        Some(at(self.rel(point(left, top)), Anchor::TopLeft, bar))
+    }
+
+    /// The keyboard bar's 格式 panel, hung over its Aa (side top, as shadcn's popovers
+    /// hang): the marks on the selection, then what the block is turned into. Each
+    /// button runs the shortcut's action, on the selection or the caret's block.
+    fn format_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.touch.format || self.key_bar_top(window).is_none() { return None }
+        let b = self.touch.aa.get()?;
+        let act = |a: Box<dyn Action>, keep: bool| {
+            cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                // a mark stays open for the next one; turning the block into another closes it
+                if !keep { e.touch.format = false; }
+                window.dispatch_action(a.boxed_clone(), cx);
+                cx.notify();
+            })
+        };
+        let kind = self.core.kind_of(self.core.ordered().0.block).cloned();
+        let mark = |id: &'static str, icon: &'static str, a: Box<dyn Action>, on: bool| crate::design::Toggle::new(id).editor_icon(icon).pressed(on).on_mouse_down(MouseButton::Left, act(a, true));
+        let turn = |id: &'static str, icon: &'static str, a: Box<dyn Action>, on: bool| Button::ghost(id).sized(ButtonSize::Tool).editor_icon(icon).selected(on).on_mouse_down(MouseButton::Left, act(a, false));
+        let is = |f: fn(&crate::model::BlockKind) -> bool| kind.as_ref().is_some_and(f);
+        use crate::model::BlockKind as K;
+        let marks = div().flex().items_center().gap(px(2.))
+            .child(mark("kf-b", "bold", Box::new(k::Bold), self.mark_active(|m| m.bold)))
+            .child(mark("kf-i", "italic", Box::new(k::Italic), self.mark_active(|m| m.italic)))
+            .child(mark("kf-u", "underline", Box::new(k::Underline), self.mark_active(|m| m.underline)))
+            .child(mark("kf-s", "strikethrough", Box::new(k::Strike), self.mark_active(|m| m.strike)))
+            .child(mark("kf-code", "code", Box::new(k::InlineCode), self.mark_active(|m| m.code)))
+            .child(mark("kf-link", "link", Box::new(k::Link), false));
+        let heads = div().flex().items_center().gap(px(2.))
+            .child(turn("kf-text", "type", Box::new(k::TurnText), is(|k| matches!(k, K::Text))))
+            .child(turn("kf-h1", "heading-1", Box::new(k::TurnH1), is(|k| matches!(k, K::Heading { level: 1, .. }))))
+            .child(turn("kf-h2", "heading-2", Box::new(k::TurnH2), is(|k| matches!(k, K::Heading { level: 2, .. }))))
+            .child(turn("kf-h3", "heading-3", Box::new(k::TurnH3), is(|k| matches!(k, K::Heading { level: 3, .. }))));
+        let lists = div().flex().items_center().gap(px(2.))
+            .child(turn("kf-bullet", "list", Box::new(k::TurnBullet), is(|k| matches!(k, K::Bullet))))
+            .child(turn("kf-ordered", "list-ordered", Box::new(k::TurnOrdered), is(|k| matches!(k, K::Ordered { .. }))))
+            .child(turn("kf-todo", "todo", Box::new(k::TurnTodo), is(|k| matches!(k, K::Todo { .. }))))
+            .child(turn("kf-quote", "quote", Box::new(k::TurnQuote), is(|k| matches!(k, K::Quote))))
+            .child(turn("kf-code-block", "braces", Box::new(k::TurnCode), is(|k| matches!(k, K::Code { .. }))));
+        let panel = crate::design::Popover::new("key-format").padded().occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().flex().flex_col().gap(px(6.)).child(marks).child(crate::design::MenuSeparator::new()).child(heads).child(lists));
+        Some(at(self.rel(point(b.left(), b.top() - px(4.))), Anchor::BottomLeft, panel))
+    }
+
+    /// 插入: the slash menu at the caret, as typing "/" there opens it (after a space
+    /// when the caret follows a word, which "/" alone would join).
+    fn insert_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let h = self.core.sel.head;
+        if h.block == core::TITLE || !self.core.sel.is_collapsed() { return }
+        let before = self.core.text_of(h.block).map(|t| t.text[..h.offset.min(t.text.len())].to_string()).unwrap_or_default();
+        let s = if before.is_empty() || before.ends_with(char::is_whitespace) { "/" } else { " /" };
+        EntityInputHandler::replace_text_in_range(self, None, s, window, cx);
     }
 
     /// The loupe: while a finger drags a selection's end (a handle, or on from a long
@@ -311,39 +449,51 @@ impl Editor {
         Some(at(self.rel(point(px(x), y)), Anchor::TopLeft, el))
     }
 
-    /// Whether the format toolbar shows this frame (`overlays::toolbar`'s own test).
-    fn toolbar_shown(&self, window: &Window) -> bool {
-        let menu_ok = matches!(self.menu, None | Some(Menu::TurnInto | Menu::Align | Menu::Color | Menu::TbMore));
-        menu_ok && !self.read_only && self.core.cell_sel.is_none() && !self.toolbar_hidden && !self.dragging && !self.core.sel.is_collapsed()
-            && !self.core.in_block_mode() && self.slash.is_none() && self.focus.is_focused(window) && self.core.ordered().0.block != core::TITLE
-    }
-
-    /// Cut / copy / paste / select all over the selection (or the caret),
-    /// above the format toolbar when that shows too.
+    /// The edit menu hung over what is picked out (Feishu's: one menu, no format
+    /// toolbar beside it; the formats are the keyboard bar's Aa): over a selection
+    /// once it settles (not while a handle or a long press is dragging it), over
+    /// whole text blocks picked out, over the caret when it is tapped again. Centred
+    /// on what it points at, above it, below when there is no room above.
     fn touch_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.touch.menu || self.touch.grab.is_some() || self.menu.is_some() || self.slash.is_some() { return None }
-        let caret = self.core.sel.is_collapsed();
-        let (s, e) = self.core.ordered();
-        let (sp, _) = self.point_of(s)?;
-        let (ep, elh) = self.point_of(e)?;
-        let (hp, _) = self.point_of(self.core.sel.head)?;
+        if self.touch.grab.is_some() || self.long_press || self.dragging || self.menu.is_some() || self.slash.is_some() || self.touch.format { return None }
+        let blocks = self.core.in_block_mode().then(|| self.core.selected_blocks()).filter(|b| !b.is_empty());
+        // pictures, files and tables picked out have bars of their own
+        if blocks.as_ref().is_some_and(|b| b.iter().any(|id| !self.core.kind_of(*id).is_some_and(|k| k.has_text()))) { return None }
+        let caret = self.core.sel.is_collapsed() && blocks.is_none();
+        if self.core.cell_sel.is_some() || (caret && !self.touch.menu) { return None }
+        let (top, bottom, cx_x) = match &blocks {
+            Some(ids) => {
+                let (first, last) = (self.block_rect(ids[0])?, self.block_rect(*ids.last()?)?);
+                (first.top(), last.bottom(), first.center().x)
+            }
+            None => {
+                let (s, e) = self.core.ordered();
+                let (sp, slh) = self.point_of(s)?;
+                let (ep, elh) = self.point_of(e)?;
+                // one line: the middle of the words; more: the middle of the page
+                let v = self.list.viewport_bounds();
+                let x = if (sp.y - ep.y).abs() < slh / 2. { (sp.x + ep.x) / 2. } else { v.center().x };
+                (sp.y, ep.y + elh, x)
+            }
+        };
         let view_top = self.list.viewport_bounds().top();
-        // The toolbar takes the room above the selection when it fits there, else below it.
-        let bar = self.toolbar_shown(window).then(|| sp.y - px(45.) >= view_top);
-        let above_top = match bar { Some(true) => sp.y - px(45.), _ => sp.y } - px(MENU_GAP);
-        let (y, corner) = if above_top - px(TOOLBAR_H) >= view_top { (above_top, Anchor::BottomCenter) }
-            else { (ep.y + elh + px(MENU_GAP) + if bar == Some(false) { px(5. + TOOLBAR_H) } else { px(0.) }, Anchor::TopCenter) };
+        let view_bottom = self.key_bar_top(window).unwrap_or(self.list.viewport_bounds().bottom());
+        let above = top - px(MENU_GAP + TOOLBAR_H) >= view_top;
+        let (y, corner) = if above || bottom + px(MENU_GAP + TOOLBAR_H) > view_bottom { (top - px(MENU_GAP), Anchor::BottomCenter) } else { (bottom + px(MENU_GAP), Anchor::TopCenter) };
+        let list = match &blocks { Some(_) => block_items(self.read_only), None => items(self.read_only, caret) };
         let mut tb = Toolbar::new("touch-menu").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for &it in items(self.read_only, caret) {
+        for &it in list {
             tb = tb.child(Button::ghost(("touch-menu", it as usize)).sized(ButtonSize::Sm).label(it.label()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     e.touch.menu = false;
+                    // the shortcuts' actions: they act on blocks picked out as on text
                     match it {
                         Item::Cut => window.dispatch_action(Box::new(k::Cut), cx),
                         Item::Copy => window.dispatch_action(Box::new(k::Copy), cx),
                         Item::Paste => window.dispatch_action(Box::new(k::Paste), cx),
+                        Item::Delete => window.dispatch_action(Box::new(k::Backspace), cx),
                         Item::SelectAll => { window.dispatch_action(Box::new(k::SelectAll), cx); e.touch.menu = true }
                         Item::Select => e.select_word(window, cx),
                     }
@@ -351,15 +501,15 @@ impl Editor {
                 }),
             ));
         }
-        // Centred on the selection's moving end; `at` keeps it in the window.
-        Some(at(self.rel(point(hp.x, y)), corner, tb))
+        // `at` keeps it in the window.
+        Some(at(self.rel(point(cx_x, y)), corner, tb))
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's `test` would shadow `#[test]`.
-    use super::{End, Item, Release, Touch, grab, items, release};
+    use super::{End, Item, Release, Touch, block_items, grab, items, release};
     use gpui::TouchPhase;
     use super::core::{self, Pos, Selection};
     use crate::model::BlockId;
@@ -415,6 +565,8 @@ mod tests {
         assert_eq!(items(false, true), [Item::Paste, Item::Select, Item::SelectAll]);
         assert_eq!(items(true, false), [Item::Copy, Item::SelectAll]);
         assert_eq!(items(true, true), [Item::SelectAll]);
+        assert_eq!(block_items(false), [Item::Cut, Item::Copy, Item::Delete]);
+        assert_eq!(block_items(true), [Item::Copy]);
     }
 
     #[test]

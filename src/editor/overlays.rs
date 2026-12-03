@@ -291,6 +291,12 @@ impl Editor {
         Some(Bounds::new(point(b.left() + px(self.handle_dx(id, add)), top + (lh - px(26.)) / 2.), size(w, px(26.))))
     }
 
+    /// The block's handle lies in the page's margin, clear of the text (a phone's
+    /// page has no margin that wide: its blocks are reached from the keyboard bar).
+    pub(super) fn handle_fits(&self, id: BlockId) -> bool {
+        self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.left() >= self.list.viewport_bounds().left())
+    }
+
     /// The handle's left edge relative to the block (tables aside).
     fn handle_dx(&self, id: BlockId, add: bool) -> f32 {
         let mut dx = if add { -34. } else { -48. };
@@ -366,9 +372,10 @@ impl Editor {
             // A right-click menu brings no handle: the pointer is not there
             // to drag anything.
             Some(Menu::Ctx { .. }) => None,
-            Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => Some(*block),
+            // Touch: only where the margin has room for it, never over the text.
+            Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => Some(*block).filter(|id| !self.touch.on || self.handle_fits(*id)),
             // No hover on a touch screen: the block a tap was in.
-            _ if self.touch.on => self.touch.handle.filter(|_| !self.typing),
+            _ if self.touch.on => self.touch.handle.filter(|id| !self.typing && self.handle_fits(*id)),
             _ => self.hover.filter(|_| !self.hover_clipped && !self.typing),
         }
     }
@@ -1176,6 +1183,8 @@ impl Editor {
     // ---- floating text toolbar
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Touch: the selection gets the edit menu alone; the formats are the keyboard bar's Aa.
+        if self.touch.on { return None }
         let dropdown = match &self.menu {
             None => None,
             Some(m @ (Menu::TurnInto | Menu::Align | Menu::Color | Menu::TbMore)) => Some(m.clone()),
