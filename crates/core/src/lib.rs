@@ -19,6 +19,8 @@ pub mod editor;
 pub mod emoji;
 pub mod file_ids;
 pub mod find;
+#[cfg(test)]
+mod format_fuzz_tests;
 pub mod guides;
 pub mod lang;
 pub mod markdown;

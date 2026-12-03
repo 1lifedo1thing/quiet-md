@@ -883,6 +883,8 @@ impl Core {
                     Pos::new(p.block, o)
                 }
                 None if us.iter().any(|u| u.id == p.block) => Pos::new(p.block, 0),
+                // A picture or other atomic block a fold hides is still there (`reveal_caret` shows it).
+                None if core.block(p.block).is_some_and(|b| !b.kind.is_container() && !matches!(b.kind, BlockKind::Table(_))) => Pos::new(p.block, 0),
                 None => Pos::new(us.get(1).map(|u| u.id).unwrap_or(TITLE), 0),
             }
         };
@@ -1972,7 +1974,8 @@ impl Core {
             let adjacent = last.as_ref().is_some_and(|l| {
                 l.len() == p.len()
                     && l[..l.len() - 1] == p[..p.len() - 1]
-                    && seg_index(*l.last().unwrap()) + 1 == seg_index(*p.last().unwrap())
+                    // (the next in the same list: a table's next cell is another)
+                    && with_index(*l.last().unwrap(), seg_index(*l.last().unwrap()) + 1) == *p.last().unwrap()
             });
             if adjacent {
                 groups.last_mut().unwrap().push(id);
@@ -2338,10 +2341,7 @@ impl Core {
         if ids.iter().any(|id| self.path(*id).is_none_or(|p| tp.starts_with(&p))) {
             return false;
         }
-        // Only text blocks and the containers a drop can open hold children.
-        if place == DropPlace::FirstChild
-            && !self.kind_of(target).is_some_and(|k| k.nests() || matches!(k, BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Column { .. }))
-        {
+        if place == DropPlace::FirstChild && !self.holds_dropped(target) {
             return false;
         }
         let before = self.doc.blocks.clone();
@@ -2372,6 +2372,11 @@ impl Core {
             self.sel = Selection::caret(self.sel.head);
         }
         true
+    }
+
+    /// Only text blocks and the containers a drop can open hold children.
+    fn holds_dropped(&self, id: BlockId) -> bool {
+        self.kind_of(id).is_some_and(|k| k.nests() || matches!(k, BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Column { .. }))
     }
 
     /// Side drops accept a single image and a root image or an existing grid column.
@@ -2420,11 +2425,13 @@ impl Core {
         true
     }
 
-    /// New blocks (dropped files) placed relative to `target`, as one edit.
+    /// New blocks (dropped files) placed relative to `target`, as one edit; into one
+    /// that holds no children (a picture, code), after it.
     pub fn insert_blocks_at(&mut self, blocks: Vec<Block>, target: BlockId, place: DropPlace) {
         if blocks.is_empty() || self.path(target).is_none() {
             return;
         }
+        let place = if place == DropPlace::FirstChild && !self.holds_dropped(target) { DropPlace::After } else { place };
         self.checkpoint(EditKind::Other);
         match place {
             DropPlace::Before => blocks.into_iter().for_each(|b| self.insert_before(target, b)),
@@ -2557,11 +2564,11 @@ impl Core {
         }
     }
 
-    /// Apply to whole blocks (block menu → 颜色).
+    /// Apply to whole blocks (block menu → 颜色). Code keeps no marks, as with a text selection.
     pub fn apply_marks_to_blocks(&mut self, ids: &[BlockId], f: impl Fn(&mut Marks) + Copy) {
         self.checkpoint(EditKind::Other);
-        for id in ids {
-            if let Some(t) = self.text_mut(*id) {
+        for &id in ids {
+            if !self.is_code(id) && let Some(t) = self.text_mut(id) {
                 let len = t.len();
                 t.update_marks(0..len, f);
             }
@@ -3491,11 +3498,17 @@ impl Core {
     }
 
     /// Put the caret at the end of the last text unit inside block `id`
-    /// (or on it when atomic).
+    /// (or on it when atomic). Found in the tree, folds or not: blocks pasted
+    /// after a folded heading get their caret all the same (`reveal_caret` opens it).
     pub fn caret_to_end_of(&mut self, id: BlockId) {
-        let us = units(&self.doc);
-        let inside = inside_of(path_index(&self.doc.blocks), &[id]);
-        let target = us.iter().rev().find(|u| u.id == id || inside(u.id)).map(|u| u.id).unwrap_or(id);
+        fn last(b: &Block) -> Option<BlockId> {
+            let inner = match &b.kind {
+                BlockKind::Table(t) => t.rows.iter().flatten().rev().find_map(|c| c.blocks.iter().rev().find_map(last)),
+                _ => b.children.iter().rev().find_map(last),
+            };
+            inner.or_else(|| (!b.kind.is_container() && !matches!(b.kind, BlockKind::Table(_))).then_some(b.id))
+        }
+        let target = self.block(id).and_then(last).unwrap_or(id);
         let len = self.len_of(target);
         self.sel = Selection::caret(Pos::new(target, len));
     }
@@ -3938,6 +3951,58 @@ mod tests {
         let mut c = doc("<title>T</title><hr/><p>a</p>");
         let (hr, a) = (id(&c, 1), id(&c, 2));
         assert!(!c.move_blocks(&[a], hr, DropPlace::FirstChild));
+        // Found by the fuzzer: dropped files went in as a code block's or a divider's
+        // children, which nothing shows or saves; they go after it.
+        let mut c = doc("<title>T</title><pre lang=\"rust\"><code>c</code></pre><hr/>");
+        let (code, hr) = (id(&c, 1), id(&c, 2));
+        c.insert_blocks_at(vec![Block::text("x")], code, DropPlace::FirstChild);
+        c.insert_blocks_at(vec![Block::text("y")], hr, DropPlace::FirstChild);
+        assert_eq!(xml(&c), "<title>T</title>\n<pre lang=\"rust\"><code>c</code></pre>\n<p>x</p>\n<hr/>\n<p>y</p>\n");
+    }
+
+    /// Found by the fuzzer: ⌘B or a color with blocks selected (Esc, a marquee, cells) styled a
+    /// code block among them, which saving then dropped.
+    #[test]
+    fn marks_on_selected_blocks_skip_code() {
+        let mut c = doc("<title>T</title><p>a</p><pre lang=\"rust\"><code>fn</code></pre>");
+        let (p, code) = (id(&c, 1), id(&c, 2));
+        c.select_blocks(p, code);
+        let ids = c.block_sel_ids();
+        assert_eq!(ids, [p, code]);
+        c.apply_marks_to_blocks(&ids, |m| m.bold = true);
+        c.apply_marks_to_blocks(&ids, |m| m.text_color = Some(ColorName("red".into())));
+        assert_eq!(xml(&c), "<title>T</title>\n<p><span text-color=\"red\"><b>a</b></span></p>\n<pre lang=\"rust\"><code>fn</code></pre>\n");
+        assert!(c.block(code).unwrap().text.runs.iter().all(|r| r.marks == Marks::default()));
+    }
+
+    /// Found by the fuzzer: Markdown with a quote pasted on an empty folded heading left the
+    /// caret on the quote itself (no place for a caret): the end of what was pasted was looked
+    /// for among the blocks on screen, and the fold hid it.
+    #[test]
+    fn paste_after_a_folded_heading_puts_the_caret_in_it() {
+        for md in ["> 引\n>\n> 二段", "| a |\n| - |\n| b |"] {
+            let mut c = doc("<title>T</title><h1 folded=\"true\"></h1><p>藏</p>");
+            c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+            c.paste_markdown(md);
+            c.reveal_caret();
+            let h = c.sel.head.block;
+            assert!(c.units().iter().any(|u| u.id == h && u.text), "{md:?}: caret on {:?} in\n{}", c.block(h).map(|b| &b.kind), xml(&c));
+            assert_eq!(c.text_of(h).unwrap().text, if md.starts_with('>') { "二段" } else { "b" });
+        }
+    }
+
+    /// Found by the fuzzer: ⌘⇧↓ on blocks ending in a picture, with a folded heading next, put
+    /// the heading above them; the fold hid the picture and the selection's end jumped to the
+    /// document's first place (here a table cell), across the table's edge.
+    #[test]
+    fn a_selection_end_on_a_picture_a_fold_hides_stays_on_it() {
+        let mut c = doc("<title>T</title><table><tr><td><p>c</p></td></tr></table><p>a</p><img src=\"x.png\"/><h1 folded=\"true\">H</h1><p>藏</p>");
+        let [a, img, h] = [1, 2, 3].map(|i| c.doc.blocks[i].id);
+        c.sel = Selection { anchor: Pos::new(a, 0), head: Pos::new(img, 0) };
+        c.move_block(h, a, false);
+        assert_eq!(c.sel, Selection { anchor: Pos::new(a, 0), head: Pos::new(img, 0) });
+        c.reveal_caret();
+        assert!(c.units().iter().any(|u| u.id == img), "{}", xml(&c));
     }
 
     /// #237: the unused-asset sweep reads the disk, so an editor has to say
@@ -4850,6 +4915,17 @@ mod tests {
         assert_eq!(xml(&c), "<title>T</title>\n<p>a</p>\n<p>b</p>\n");
     }
 
+    /// Found by the edit fuzzer: blocks first in one cell and second in the next were taken
+    /// for neighbours (the same place in their cells) and wrapped as one group: a panic.
+    #[test]
+    fn turn_into_a_quote_across_cells_wraps_each_cells_own() {
+        let mut c = doc("<title>T</title><table><tr><td><p>a</p></td><td><p>b</p><p>c</p></td></tr><tr><td><p>d</p><p>e</p></td><td><p>f</p></td></tr></table>");
+        let ids = |c: &Core, cell: (usize, usize), i: usize| match &c.doc.blocks[0].kind { BlockKind::Table(t) => t.rows[cell.0][cell.1].blocks[i].id, _ => unreachable!() };
+        let (b, e) = (ids(&c, (0, 1), 0), ids(&c, (1, 0), 1));
+        c.turn_into(&[b, e], BlockKind::Quote);
+        assert_eq!(xml(&c), "<title>T</title>\n<table>\n  <colgroup><col width=\"100\"/><col width=\"100\"/></colgroup>\n  <tbody>\n    <tr><td><p>a</p></td><td><blockquote><p>b</p></blockquote><p>c</p></td></tr>\n    <tr><td><p>d</p><blockquote><p>e</p></blockquote></td><td><p>f</p></td></tr>\n  </tbody>\n</table>\n");
+    }
+
     #[test]
     fn heading_numbers() {
         let c = doc(concat!(
@@ -4918,7 +4994,8 @@ mod tests {
         assert_eq!(c.equation_source(p).as_deref(), Some("x^2+1"));
         assert_eq!(c.sel, Selection::caret(Pos::new(b, 2 + EQUATION.len())));
         let after = xml(&c);
-        assert!(after.contains("<p>a <latex>x^2+1</latex> b</p>"), "{after}");
+        // (bold like the text it was: its first run's marks, links and code aside)
+        assert!(after.contains("<p>a <b><latex>x^2+1</latex></b> b</p>"), "{after}");
         // Markdown keeps it as `$...$`, and reads it back as the same equation.
         let md = crate::markdown::write_file(&c.doc, "", None);
         assert!(md.contains("a $x^2+1$ b"), "{md}");
