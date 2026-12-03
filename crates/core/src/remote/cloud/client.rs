@@ -237,9 +237,14 @@ impl QuietCloud {
     }
 
     /// Small blobs, many per request; what didn't come is fetched one by one.
-    fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+    fn small_blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
         let mut got = HashMap::new();
-        for part in shas.chunks(api::MAX_SHAS_PER_REQUEST) {
+        {
+            let inline = self.inline.lock().unwrap();
+            for s in shas { if let Some(b) = inline.get(s) { got.insert(s.clone(), b.clone()); } }
+        }
+        let rest: Vec<Sha> = shas.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        for part in rest.chunks(api::MAX_SHAS_PER_REQUEST) {
             let mut want: Vec<Sha> = part.to_vec();
             while !want.is_empty() {
                 let r = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None)?;
@@ -300,13 +305,36 @@ impl SyncRemote for QuietCloud {
     fn snapshot(&self, commit: &str) -> Result<Vec<(String, Vec<u8>)>> {
         let files = self.files(commit)?;
         let small: Vec<Sha> = files.iter().filter(|(_, i)| i.chunks.is_none()).map(|(_, i)| i.sha.clone()).collect();
-        let mut got = self.blobs(&small)?;
+        let got = self.small_blobs(&small)?;
         let mut out = vec![];
         for (path, it) in files {
-            let bytes = match got.get(&it.sha) { Some(b) if it.chunks.is_none() => b.clone(), _ => { let b = self.blob(&it.sha)?; got.insert(it.sha.clone(), b.clone()); b } };
+            let bytes = match got.get(&it.sha) { Some(b) if it.chunks.is_none() => b.clone(), _ => self.blob(&it.sha)? };
             out.push((path, bytes));
         }
         Ok(out)
+    }
+
+    /// Chunked ones (a caller's mistake) are fetched whole, one by one.
+    fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+        let (chunked, small): (Vec<Sha>, Vec<Sha>) = {
+            let ch = self.chunked.lock().unwrap();
+            shas.iter().cloned().partition(|s| ch.contains_key(s))
+        };
+        let mut got = self.small_blobs(&small)?;
+        for s in chunked { let b = self.blob(&s)?; got.insert(s, b); }
+        Ok(got)
+    }
+
+    fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let list = self.chunked.lock().unwrap().get(sha).cloned();
+        let Some(list) = list else { return part(&self.blob(sha)?) };
+        let c = Chunks::decode(&self.meta(&list, Kind::Chunks)?)?;
+        // Each chunk is checked by its own id as it comes; the whole by the file's, at the end.
+        let mut h = sha1_smol::Sha1::new();
+        h.update(format!("blob {}\0", c.size).as_bytes());
+        for s in &c.chunks { let b = self.get(s, Kind::Blob)?; h.update(&b); part(&b)?; }
+        if h.digest().to_string() != sha { return Err(Error::Other(format!("file {sha} came back different"))) }
+        Ok(())
     }
 
     fn messages(&self, from: &str, to: &str) -> Result<Vec<String>> {
