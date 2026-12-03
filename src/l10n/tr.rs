@@ -1648,4 +1648,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制相对路径", "Göreli yolu kopyala"),
     ("已复制路径", "Yol kopyalandı"),
     ("已复制相对路径", "Göreli yol kopyalandı"),
+    ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Notun üstündeki büyük başlık. Gizlendiğinde yalnızca imleç başlıktayken görünür; başlık ve dosya adı korunur."),
 ];

@@ -1648,4 +1648,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制相对路径", "Copier le chemin relatif"),
     ("已复制路径", "Chemin copié"),
     ("已复制相对路径", "Chemin relatif copié"),
+    ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Le grand titre en haut d’une note. Masqué, il n’apparaît que lorsque le curseur s’y trouve ; le titre et le nom du fichier restent."),
 ];

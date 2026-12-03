@@ -1648,4 +1648,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制相对路径", "Sao chép đường dẫn tương đối"),
     ("已复制路径", "Đã sao chép đường dẫn"),
     ("已复制相对路径", "Đã sao chép đường dẫn tương đối"),
+    ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Tiêu đề lớn ở đầu ghi chú. Khi ẩn, nó chỉ hiện khi con trỏ ở trong tiêu đề; tiêu đề và tên tệp vẫn giữ nguyên."),
 ];
