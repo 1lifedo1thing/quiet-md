@@ -345,12 +345,12 @@ impl Workspace {
             return div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
                 .child(div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption())
                     .child({
-                        // None anywhere (the account answered, nothing in the cloud either): 文件夹 has 新建文件夹.
+                        // None anywhere (the account answered, nothing in the cloud either): make the first one here.
                         let s = crate::cloud::Cloud::status(cx);
-                        if s.usage.is_some() && s.elsewhere.is_empty() { tr("还没有文件夹。在「文件夹」里新建一个。", "No folders yet. Make one in Folders.") }
+                        if s.usage.is_some() && s.elsewhere.is_empty() { tr("新建一个文件夹开始写。它会同步到云端，在电脑上的 Quiet 里也能打开。", "Make a folder to start writing. It syncs to the cloud, and opens in Quiet on your computer too.") }
                         else { tr("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Your folders sync to this device by themselves and show up here once they arrive.") }
                     }))
-                .child(button("empty-cloud-home", tr("文件夹", "Folders")).on_click(cx.listener(|w, _, window, cx| { w.folder_current = None; w.show_view(crate::app::View::Default, cx); let _ = window; })));
+                .child(button("empty-cloud-new", tr("新建文件夹", "New Folder")).on_click(cx.listener(|w, _, window, cx| { w.sidebar_open = false; w.new_cloud_folder(window, cx); })));
         }
         div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
             .child(div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption())

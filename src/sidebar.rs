@@ -793,8 +793,13 @@ impl Workspace {
             let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
             let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
             let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
+            // on its first download: the name shimmers as the page's skeleton cards do, until it is here
+            let coming = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx))
+                .is_some_and(|f| matches!(f.state, fdl_core::remote::cloud::status::SyncState::Syncing { phase: fdl_core::remote::cloud::status::Phase::FirstDownload, .. }));
             let name = div().pl(px(2.)).min_w_0().flex_shrink(1.).text_size(px(theme::ui_font())).line_height(px(DOC_ROW_H))
                 .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(Theme::sidebar_section()).font_weight(FontWeight::SEMIBOLD)
+                .when(coming, |d| d.opacity(0.35 + 0.5 * crate::cloud::ui::mobile::shimmer(0.))
+                    .child(canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame()).absolute().size_0()))
                 .child(ui_text(display_title(&e.title)));
             div().flex_1().min_w_0().mr(px(give)).flex().items_center()
                 .child(match sync_tip { Some(t) => name.id(SharedString::from(format!("sync-name-{}", e.id))).tip(&t, None).into_any_element(), None => name.into_any_element() })

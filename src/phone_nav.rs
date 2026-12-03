@@ -5,9 +5,9 @@
 //! the finger and the gesture cancellable halfway (the platform decides,
 //! `BackGestureEvent`). The pages under it are the ones visited; a page
 //! reached some other way (launch, the drawer, search) goes back to the
-//! level above it: its folder, up to its top-level folder. Where nothing works
-//! without sync (iOS, `cloud::sync_first`), the account's folders
-//! (`Place::Home`) are the root and a top-level folder's page is pushed on it.
+//! level above it: its folder, up to its top-level folder, which is a root (there
+//! is no page above the top-level folders; iOS's `Place::Home` is only the page
+//! held while no folder is on the device yet).
 
 use crate::app::{View, Workspace};
 use crate::settings::{display_title, tr};
@@ -55,16 +55,15 @@ impl Workspace {
 
     /// The level above `p`: its folder (a top-level folder's page has none above it).
     fn up_of(&self, p: &Place) -> Option<Place> {
-        if crate::cloud::sync_first() && matches!(p, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some()) { return Some(Place::Home) }
         let row = match p { Place::Folder(id) => id.clone(), Place::Doc(id) => self.row_of(id), Place::Home => return None };
         let parent = self.entries.iter().find(|e| e.id == row).and_then(|e| e.meta.parent.clone());
         parent.filter(|id| self.entries.iter().any(|e| &e.id == id && e.meta.folder.is_some())).map(Place::Folder)
     }
 
-    /// A top-level folder's page: the root, with the drawer's button where 「‹」 would be.
+    /// A top-level folder's page: the root, with the drawer's button where 「‹」 would be (iOS has no
+    /// page above them; `Place::Home` is only the page held while no folder is here yet).
     pub(crate) fn at_root(&self, p: &Place) -> bool {
-        if crate::cloud::sync_first() { return *p == Place::Home }
-        matches!(p, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some())
+        *p == Place::Home || matches!(p, Place::Folder(id) if crate::shared_store::top_of_row(id).is_some())
     }
 
     /// Where 「‹」 and the edge swipe go: the page visited before, else the level above.

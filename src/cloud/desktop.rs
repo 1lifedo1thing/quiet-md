@@ -165,17 +165,20 @@ pub fn rebuild(cx: &mut App) {
         _ => AccountState::SignedOut,
     };
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
-    let folders = tops.iter().map(|(key, name, _, _)| {
+    let folders = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key);
         let linking = link.is_none() && rt.linking.contains(key);
+        // added to come down from the cloud and not linked yet: its first download, from the start
+        let joining = link.is_none().then(|| rt.joining.iter().find(|(p, _)| p == path || (p.canonicalize().ok().is_some_and(|c| path.canonicalize().ok() == Some(c)))).map(|(_, l)| l.clone())).flatten();
         let state = match link {
+            None if joining.is_some() => SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None },
             None if linking => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None }),
             None => rt.states.get(key).filter(|s| matches!(s, SyncState::Attention(_))).cloned().unwrap_or_default(),
             Some(_) if c.expired => SyncState::Attention(Reason::SignIn),
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
             Some(_) => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
         };
-        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
+        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
     }).collect();
     let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };

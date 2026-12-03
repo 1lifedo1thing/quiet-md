@@ -944,7 +944,7 @@ impl Workspace {
     /// when that is set; the site's live demo always starts there, so
     /// visitors see the whole notebook first.
     fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // iOS starts on the account's folders (`cloud::ui::mobile`).
+        // iOS starts on a top-level folder's page (`start_top`, picked as the window draws: its folders may still be coming).
         if crate::settings::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
         // Nothing read yet (a first launch, the guides all at `opened == 0`): the default folder's
         // first document in the sidebar's order — the 欢迎使用 guide — opened and picked out in
@@ -2379,9 +2379,9 @@ impl Render for Workspace {
         if let Some(gate) = self.sign_in_gate(cx) && (gate || !crate::cloud::Cloud::ready(cx)) {
             return div().size_full().bg(crate::design::color::background()).child(self.render_sign_in(gate, window, cx)).into_any_element();
         }
-        // No page picked: the default folder's page; with no folder open, the empty state. iOS
-        // opens on the account's folders instead.
-        if self.view == View::Default && !crate::cloud::sync_first() && let Some(row) = self.default_folder() {
+        // No page picked: the default folder's page (iOS: the top-level folder read in last, `start_top`);
+        // with no folder open, the empty state. There is no page above the top-level folders.
+        if self.view == View::Default && let Some(row) = if crate::cloud::sync_first() { self.start_top(cx) } else { self.default_folder() } {
             self.folder_current = Some(row.clone());
             self.view = View::Folder;
             self.expanded.insert(row);

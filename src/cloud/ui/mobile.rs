@@ -1,9 +1,10 @@
 //! Cloud sync on a phone or tablet (iOS): nothing works without it, as in the web client. Signed
 //! out, [`Workspace::render_sign_in`] fills the screen (the app's mark, one sentence, a button per
-//! provider: Google now, Sign in with Apple later, [`PROVIDERS`]); signed in, the app opens on
-//! [`Workspace::render_cloud_home`], the account's folders as the folder pages' cards. Every folder
-//! of the account comes down by itself (`desktop::join_all`), each one's place a card-shaped
-//! skeleton until it is here. The account sits where the desktop's would, at the foot of the
+//! provider: Google now, Sign in with Apple later, [`PROVIDERS`]); signed in, the app opens on a
+//! top-level folder's page, as on the desktop: there is no page above them, the sidebar (the phone's
+//! drawer) switches between them. Every folder of the account comes down by itself
+//! (`desktop::join_all`); while one does, its page shows skeleton cards and its sidebar row shimmers.
+//! With no folder on the device yet, [`Workspace::render_cloud_home`] holds that page's place. The account sits where the desktop's would, at the foot of the
 //! sidebar (the phone's drawer): avatar and name, opening 设置 › 同步 (space, sign out, delete).
 //!
 //! The words follow docs/design/cloud-sync.md §0.3.
@@ -36,8 +37,11 @@ thread_local! {
     static SHIMMER: web_time::Instant = web_time::Instant::now();
 }
 
-/// A place on the 文件夹 page: a folder here, or one still coming down.
-enum Slot { Here(crate::store::Entry), Coming }
+/// The skeletons' light, 0 to 1, `k` steps behind the first one's (the light sweeps in reading order).
+pub(crate) fn shimmer(k: f32) -> f32 {
+    let t = SHIMMER.with(|s| s.elapsed().as_secs_f32());
+    0.5 + 0.5 * (std::f32::consts::TAU * (t * 0.6 - k * 0.12)).cos()
+}
 
 impl Workspace {
     /// Whether the sign-in page covers the app: on iOS, signed out or signing in, once the runtime
@@ -99,8 +103,34 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The account's folders (the app's first page on iOS), as a folder page's cards: those here,
-    /// then a skeleton of the same card for each still coming down, the light passing over them.
+    /// A top-level folder still on its first download (or `folder`, any folder in one).
+    pub(crate) fn first_downloading(&self, folder: &str, cx: &App) -> bool {
+        let Some(top) = self.entries.iter().find(|e| e.id == folder).map(|e| e.top.clone()).filter(|t| !t.is_empty()) else { return false };
+        Cloud::folder(&top, cx).is_some_and(|f| matches!(f.state, SyncState::Syncing { phase: Phase::FirstDownload, .. }))
+    }
+
+    /// The skeleton cards a folder page shows while its folder comes down: `count` cards of the
+    /// page's own grid (`cols` across, `col_w` × `card_h`, `gap` apart) on rows of their own, one
+    /// light sweeping across them in reading order (`first`: the cards before them, for the sweep).
+    pub(crate) fn skeleton_cards(&self, count: usize, first: usize, cols: usize, col_w: f32, card_h: f32, gap: f32, window: &Window) -> Div {
+        window.request_animation_frame();
+        let t = SHIMMER.with(|s| s.elapsed().as_secs_f32());
+        let cols = cols.max(1);
+        let mut grid = div().flex_none().flex().flex_col();
+        for row in 0..count.div_ceil(cols) {
+            let mut line = div().h(px(card_h + gap)).pb(px(gap)).flex().gap(px(gap));
+            for k in row * cols..((row + 1) * cols).min(count) {
+                let lit = 0.5 + 0.5 * (std::f32::consts::TAU * (t * 0.6 - (first + k) as f32 * 0.12)).cos();
+                line = line.child(div().w(px(col_w)).h(px(card_h)).flex_none().child(crate::folder_card::folder_skeleton(col_w, card_h, lit)));
+            }
+            grid = grid.child(line);
+        }
+        grid
+    }
+
+    /// iOS with no folder on the device yet (`app.rs` opens a top-level folder's page whenever there
+    /// is one; there is no page above them): skeleton cards while the account's folders are on their
+    /// way, else the empty state, which makes the first folder. In the place a top-level folder's page has.
     pub(crate) fn render_cloud_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let s = Cloud::status(cx).clone();
         let phone = self.phone(window);
@@ -118,35 +148,10 @@ impl Workspace {
         let col_w = ((main_w - 2. * pad - gap * (n - 1) as f32) / n as f32).max(1.);
         let card_h = if phone { (col_w * 1.2).round() } else { col_w * 6. / 5. };
 
-        // Here: every folder on the device, but one still on its first download (or about to start it) is a skeleton.
-        let mut slots: Vec<Slot> = s.folders.iter().map(|f| {
-            let entry = self.entries.iter().find(|e| e.id == crate::shared_store::top_row(&f.key)).cloned();
-            let coming = matches!(f.state, SyncState::Syncing { phase: Phase::FirstDownload, .. }) || (f.library.is_none() && matches!(f.state, SyncState::Off));
-            match entry { Some(e) if !coming => Slot::Here(e), _ => Slot::Coming }
-        }).collect();
-        if signed_in { slots.extend(s.elsewhere.iter().map(|_| Slot::Coming)); }
-        // Before the account's first answer (its folders come with its space): a row of skeletons, not 还没有文件夹.
-        let waiting = signed_in && slots.is_empty() && s.usage.is_none();
-        if waiting { slots.extend((0..if phone { 4 } else { n.max(2) }).map(|_| Slot::Coming)); }
-        let empty = signed_in && slots.is_empty();
-        let coming = slots.iter().any(|x| matches!(x, Slot::Coming));
-        if coming { window.request_animation_frame(); }
-        let t = SHIMMER.with(|s| s.elapsed().as_secs_f32());
-
-        let mut grid = div().flex_none().pt(px(8.)).px(px(pad)).flex().flex_col();
-        for (row, chunk) in slots.chunks(n).enumerate() {
-            let mut line = div().h(px(card_h + gap)).pb(px(gap)).flex().gap(px(gap));
-            for (i, slot) in chunk.iter().enumerate() {
-                let k = row * n + i;
-                let cell = div().relative().w(px(col_w)).h(px(card_h)).flex_none();
-                line = line.child(match slot {
-                    Slot::Here(e) => cell.child(self.render_folder_card(e, col_w, card_h, window, cx)),
-                    // One light sweeping across the cards in reading order.
-                    Slot::Coming => cell.child(crate::folder_card::folder_skeleton(col_w, card_h, 0.5 + 0.5 * (std::f32::consts::TAU * (t * 0.6 - k as f32 * 0.12)).cos())),
-                });
-            }
-            grid = grid.child(line);
-        }
+        // Coming: the account's folders not here yet (each downloads by itself, `desktop::join_all`), or,
+        // before the account's first answer (its folders come with its space), a row of them, not 还没有文件夹.
+        let coming = signed_in && (!s.elsewhere.is_empty() || s.usage.is_none());
+        let grid = coming.then(|| div().pt(px(8.)).px(px(pad)).child(self.skeleton_cards(if phone { 4 } else { n.max(2) }, 0, n, col_w, card_h, gap, window)));
 
         let expired = matches!(s.account, AccountState::Expired { .. }).then(|| div().id("cloud-expired").mx(px(pad)).mb(px(8.)).px(px(16.)).py(px(12.)).rounded(px(14.)).bg(color::muted())
             .flex().items_center().gap(px(12.))
@@ -155,7 +160,7 @@ impl Workspace {
             .child(crate::design::Button::primary("cloud-sign-in-again").label(tr("重新登录", "Sign in again")).on_click(cx.listener(|_, _, _, cx| Cloud::sign_in(cx)))));
 
         // Nothing in the cloud either: make the first folder (it syncs from the start).
-        let empty = empty.then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
+        let empty = (!coming).then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
             .child(icon("folder", 40., color::muted_foreground()))
             .child(div().text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("还没有文件夹", "No folders yet")))
             .child(div().max_w(px(320.)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground())
@@ -163,12 +168,10 @@ impl Workspace {
             .child(div().pt(px(10.)).child(crate::design::Button::primary("cloud-new-folder").icon("folder-plus").label(tr("新建文件夹", "New Folder"))
                 .on_click(cx.listener(|w, _, window, cx| { haptic(Haptic::Light); w.new_cloud_folder(window, cx); })))));
 
-        let title = tr("文件夹", "Folders");
         let column = div().id("cloud-home-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&HOME_SCROLL.with(|s| s.clone()))
             .child(div().w_full().flex().flex_col().when(!phone, |d| d.pt(px(8.)))
-                .child(div().h(px(49.)).px(px(pad)).mb(px(8.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child(title))
                 .children(expired)
-                .child(grid)
+                .children(grid)
                 .children(empty)
                 .child(div().h(px(bottom + 32.))));
 
@@ -182,7 +185,7 @@ impl Workspace {
     }
 
     /// The first folder, made on the device: added, synced to a new cloud folder, opened.
-    fn new_cloud_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_cloud_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A name no folder in the cloud has: an empty folder of a cloud folder's name would join that one
         // instead of making a new one.
         let s = Cloud::status(cx);
