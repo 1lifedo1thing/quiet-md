@@ -1496,7 +1496,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("Quiet 和命令行工具 quiet 每天发送一次匿名的使用次数，例如应用打开了几次、各命令运行了几次。只有计数，不含任何个人信息、文档内容或文件名。", "Quiet và công cụ dòng lệnh quiet gửi số liệu sử dụng ẩn danh mỗi ngày một lần, như số lần mở ứng dụng và số lần chạy mỗi lệnh. Chỉ là số đếm: không chứa thông tin cá nhân, nội dung tài liệu hay tên tệp."),
     ("界面", "Giao diện"),
     ("文档大纲", "Mục lục tài liệu"),
-    ("在正文左侧显示标题目录。", "Hiển thị mục lục tiêu đề bên trái nội dung."),
     ("添加…", "Thêm…"),
     ("资源文件夹里没有任何文档（含回收站、版本历史和单独打开过的文件）引用的图片和文件。检查后确认才会移出。", "Ảnh và tệp trong thư mục tài nguyên mà không tài liệu nào (gồm Thùng rác, lịch sử phiên bản và các tệp mở riêng lẻ) tham chiếu tới. Chỉ chuyển ra ngoài sau khi bạn kiểm tra và xác nhận."),
     ("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Đặt hướng dẫn bắt đầu của phiên bản này vào một thư mục mới; hướng dẫn và tài liệu hiện có giữ nguyên."),
@@ -1653,4 +1652,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Dùng cho văn bản và tiêu đề; mã có phông chữ riêng ở bên dưới."),
     ("单独打开的文件收起侧栏", "Ẩn thanh bên cho tệp mở riêng"),
     ("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Các tệp Markdown mở bằng Mở tệp… hoặc Mở bằng của hệ thống sẽ mở trong cửa sổ không có thanh bên."),
+    ("左侧", "Trái"),
+    ("右侧", "Phải"),
+    ("在正文旁显示标题目录。", "Hiển thị các tiêu đề bên cạnh văn bản."),
 ];

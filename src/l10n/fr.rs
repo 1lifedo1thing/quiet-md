@@ -1401,7 +1401,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{n} 个隐藏字段", "{n|one:# champ masqué|other:# champs masqués}"),
     ("符合以下{}条件", "Respecter {} conditions suivantes"),
     ("文档大纲", "Plan du document"),
-    ("在正文左侧显示标题目录。", "Affiche le plan des titres à gauche du texte."),
     ("添加文件夹…", "Ajouter un dossier…"),
     ("添加文件夹", "Ajouter un dossier"),
     ("添加…", "Ajouter…"),
@@ -1653,4 +1652,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Utilisée pour le texte et les titres ; le code a la sienne ci-dessous."),
     ("单独打开的文件收起侧栏", "Pas de barre latérale pour les fichiers ouverts seuls"),
     ("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Les fichiers Markdown ouverts avec Ouvrir un fichier… ou Ouvrir avec du système s’ouvrent dans une fenêtre sans barre latérale."),
+    ("左侧", "À gauche"),
+    ("右侧", "À droite"),
+    ("在正文旁显示标题目录。", "Affiche les titres à côté du texte."),
 ];
