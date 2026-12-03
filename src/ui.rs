@@ -420,7 +420,7 @@ pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_instal
 /// caches its first, unconstrained measurement when nowrap).
 pub struct UiText {
     text: SharedString,
-    hit: Option<(std::ops::Range<usize>, Hsla)>,
+    hit: Option<(Vec<std::ops::Range<usize>>, Hsla)>,
     optical: bool,
     strut: bool,
 }
@@ -451,14 +451,15 @@ impl UiText {
     /// same text being edited.
     pub fn strut(mut self) -> Self { self.strut = true; self }
 
-    pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
-        self.hit = range.map(|r| (r, color));
+    /// `ranges` in `color` (搜索's hits; each term's, #467).
+    pub fn hits(mut self, ranges: Vec<std::ops::Range<usize>>, color: Hsla) -> Self {
+        self.hit = (!ranges.is_empty()).then_some((ranges, color));
         self
     }
 
     fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
         match &self.hit {
-            Some((r, c)) => ui_runs(&self.text, style, std::slice::from_ref(r), *c),
+            Some((r, c)) => ui_runs(&self.text, style, r, *c),
             None => ui_runs(&self.text, style, &[], style.color),
         }
     }

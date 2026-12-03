@@ -35,6 +35,26 @@ pub fn first_body_hit(core: &Core, q: &str) -> Option<(BlockId, Range<usize>)> {
     core.units().iter().filter(|u| u.text && u.id != TITLE).find_map(|u| Some((u.id, find_in(core.text_of(u.id)?, q).into_iter().next()?)))
 }
 
+/// A 搜索 hit further down a page (#467): the `nth` hit of `q` on the lines
+/// below the title reading `line` (a line of the page's text, whole); the
+/// first body hit when there is no such (the line is folded away, or holds
+/// an inline object the search text spells out).
+pub fn body_hit_on(core: &Core, q: &str, line: &str, nth: usize) -> Option<(BlockId, Range<usize>)> {
+    let mut n = nth;
+    for u in core.units().iter().filter(|u| u.text && u.id != TITLE) {
+        let Some(t) = core.text_of(u.id) else { continue };
+        for (p, _) in t.text.match_indices(line) {
+            let e = p + line.len();
+            if (p > 0 && t.text.as_bytes()[p - 1] != b'\n') || (e < t.text.len() && t.text.as_bytes()[e] != b'\n') { continue }
+            for r in find_in(t, q).into_iter().filter(|r| r.start >= p && r.end <= e) {
+                if n == 0 { return Some((u.id, r)) }
+                n -= 1;
+            }
+        }
+    }
+    first_body_hit(core, q)
+}
+
 /// The panel's width, and its buttons'; both grow with a longer label (#487: French
 /// “Occurrence précédente”, English “Previous match” overran 80).
 const BOX_W: f32 = 404.;
@@ -84,9 +104,11 @@ impl Editor {
     /// Select the first body hit of `q` and bring it into view (centred like
     /// a find hit), instead of the remembered reading position; false when
     /// the page shows none. 搜索 opens a body hit this way (#64).
-    pub fn reveal_body_hit(&mut self, q: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// With `on`, the hit [`body_hit_on`] that line finds (#467).
+    pub fn reveal_body_hit(&mut self, q: &str, on: Option<(&str, usize)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.board_file || self.table_file { return false; }
-        let Some((id, r)) = first_body_hit(&self.core, q) else { return false };
+        let hit = match on { Some((line, nth)) => body_hit_on(&self.core, q, line, nth), None => first_body_hit(&self.core, q) };
+        let Some((id, r)) = hit else { return false };
         self.core.block_sel = None;
         self.core.cell_sel = None;
         self.core.sel = Selection { anchor: Pos::new(id, r.start), head: Pos::new(id, r.end) };
@@ -422,7 +444,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile, expand_all, find_in, find_re, first_body_hit, replace_in, MAX_HITS};
+    use super::{body_hit_on, compile, expand_all, find_in, find_re, first_body_hit, replace_in, MAX_HITS};
     use crate::model::*;
 
     fn re(q: &str) -> regex::Regex { compile(q).unwrap().unwrap() }
@@ -502,5 +524,20 @@ mod tests {
         assert!(first_body_hit(&core, "notes").is_none());
         assert!(first_body_hit(&core, "hidden").is_none());
         assert!(first_body_hit(&core, "").is_none());
+    }
+
+    /// A further 搜索 hit opens on its own line, counted among lines reading the same (#467).
+    #[test]
+    fn body_hit_on_finds_the_line() {
+        let doc = crate::docxml::parse("<title>T</title>\n<p>one apple</p>\n<p>an apple, apple pie</p>\n<p>apple</p>\n<p>an apple, apple pie</p>\n<pre lang=\"plaintext\"><code>x\napple\ny</code></pre>\n").unwrap();
+        let core = crate::editor::core::Core::new(doc);
+        let at = |line: &str, nth: usize| body_hit_on(&core, "apple", line, nth).map(|(id, r)| (core.text_of(id).unwrap().text.clone(), r.start));
+        assert_eq!(at("an apple, apple pie", 1), Some(("an apple, apple pie".into(), 10)));
+        assert_eq!(at("an apple, apple pie", 2), Some(("an apple, apple pie".into(), 3)));
+        // Not part of a longer line: "apple" alone is the third paragraph and the code's middle line.
+        assert_eq!(at("apple", 0), Some(("apple".into(), 0)));
+        assert_eq!(at("apple", 1), Some(("x\napple\ny".into(), 2)));
+        // No such line: the first hit.
+        assert_eq!(at("gone", 0), Some(("one apple".into(), 4)));
     }
 }
