@@ -149,7 +149,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(33) {
+    match rng.below(32) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -325,10 +325,6 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             "heading_number_shortcut".into()
         }
         31 => {
-            let done = if rng.chance(50) { c.indent_paragraph_start() } else { c.outdent_paragraph_start() };
-            format!("paragraph_indent_start = {done}")
-        }
-        32 => {
             let n = c.indent_all_paragraphs();
             format!("indent_all_paragraphs = {n}")
         }

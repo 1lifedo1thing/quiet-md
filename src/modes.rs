@@ -37,7 +37,7 @@ const MARKDOWN: &[Row] = &[
     Some(("list-ordered", "有序列表", "1. 空格")),
     Some(("list", "无序列表", "- 空格 或 * 空格")),
     Some(("list-todo", "任务列表", "[] 空格")),
-    Some(("indent-increase", "增加缩进（段首为首行缩进）", "Tab")),
+    Some(("indent-increase", "增加缩进", "Tab")),
     Some(("indent-decrease", "减少缩进", "Shift + Tab")),
     Some(("quote", "引用", "> 空格")),
     Some(("code", "代码", "`代码`")),
