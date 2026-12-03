@@ -6,6 +6,7 @@ import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type 
 import { signInWith } from "./auth";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
+import { limitSignIn } from "./limiter";
 
 const DAY = 86_400_000;
 /** How long a deleted library can be brought back (§0.2). */
@@ -177,8 +178,9 @@ async function wrap<T>(f: () => Promise<T>): Promise<Result<T>> {
  */
 export function internalApi(env: Env) {
   return {
-    signIn: (idToken: string, nonce: string | null, deviceName: string): Promise<Result<SignedIn>> =>
-      wrap(() => signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined)),
+    /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
+    signIn: (idToken: string, nonce: string | null, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
+      wrap(async () => { await limitSignIn(env, ip); return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined, ip); }),
     me: (user: string) => wrap(() => me(env, user)),
     libraries: (user: string) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })),
     deleteLibrary: (user: string, id: string) => wrap(() => deleteLibrary(env, user, id)),

@@ -8,6 +8,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { P, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
 import type { Env } from "./env";
 import { ApiError, body, fail, newId, now, sha256hex } from "./http";
+import { clientIp, ipHash, limitSignIn } from "./limiter";
 
 const GOOGLE_KEYS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const DAY = 86_400_000;
@@ -50,13 +51,15 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
 }
 
 export async function signIn(env: Env, req: Request): Promise<SignedIn> {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
   const b = await body<GoogleSignIn>(req);
   if (typeof b.id_token !== "string") fail("bad_request", "id_token");
-  return signInWith(env, b, req.headers.get(P.headers.app) ?? "");
+  return signInWith(env, b, req.headers.get(P.headers.app) ?? "", undefined, ip);
 }
 
 /** Finds or makes the account behind a Google id_token and opens a session of the platform's kind. */
-export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, nonce?: string): Promise<SignedIn> {
+export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, nonce?: string, ip: string | null = null): Promise<SignedIn> {
   const id = await google(env, b.id_token, nonce);
   const t = now();
   let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(id.subject).first<any>();
@@ -78,7 +81,7 @@ export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, 
   await env.DB.batch([
     env.DB.prepare("INSERT INTO sessions (token_hash, user_id, kind, device_id, device_name, platform, app_version, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? "").slice(0, 200), String(b.platform ?? ""), appVersion.slice(0, 100), t, t, t + LIFETIME[kind]),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sign_in', ?, ?)").bind(row.id, kind, t),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'sign_in', ?, ?, ?)").bind(row.id, kind, ip ? await ipHash(ip) : null, t),
   ]);
   const user: User = { id: row.id, email: id.email, name: id.name, picture: id.picture, plan: row.plan ?? "beta" };
   return { token, user };

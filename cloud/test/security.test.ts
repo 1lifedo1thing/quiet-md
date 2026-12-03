@@ -1,6 +1,7 @@
 // The pre-launch security review (docs/design/cloud-security-review.md): what it found,
 // kept from coming back.
-import { SELF } from "cloudflare:test";
+import { SELF, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { P } from "../shared/api";
 import { describe, expect, it } from "vitest";
 import { internalApi } from "../api/src/ops";
 import api from "../api/src/index";
@@ -98,5 +99,41 @@ describe("logs", () => {
     expect((await call(t, "POST", `/v1/libraries/${lib}/history`, {})).status).toBe(400);
     // The old address is gone, so no client can keep putting names in it.
     expect((await call(t, "GET", `/v1/libraries/${lib}/history?path=a.md`)).status).toBe(404);
+  });
+});
+
+describe("sign-in per address", () => {
+  const fromIp = (ip: string, email: string) => SELF.fetch("https://api.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": "1", "Content-Type": "application/json", "CF-Connecting-IP": ip }, body: JSON.stringify({ id_token: `dev:${email}`, platform: "cli" }) });
+
+  it(`takes ${P.auth_per_ip_per_minute} sign-ins a minute from one address, counting failures, and others go on`, async () => {
+    for (let i = 0; i < P.auth_per_ip_per_minute - 1; i++) expect((await fromIp("203.0.113.7", `ip${i}@example.com`)).status, String(i)).toBe(200);
+    // A failed attempt counts too.
+    expect((await SELF.fetch("https://api.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": "1", "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.7" }, body: JSON.stringify({ id_token: "not a token" }) })).status).toBe(401);
+    const r = await fromIp("203.0.113.7", "one-more@example.com");
+    expect(r.status).toBe(429);
+    expect(r.headers.get("Retry-After")).toBe("60");
+    expect((await fromIp("198.51.100.9", "elsewhere@example.com")).status).toBe(200);
+    // The audit keeps the address's hash, never the address.
+    const row = await E.DB.prepare("SELECT a.ip_hash FROM audit a JOIN users u ON u.id = a.user_id WHERE u.email = 'elsewhere@example.com'").first();
+    expect(row.ip_hash).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.stringify(row)).not.toContain("198.51.100.9");
+  });
+
+  it("counts the web's sign-ins by the browser's address too, and says so on the start page", async () => {
+    const api = internalApi(E);
+    for (let i = 0; i < P.auth_per_ip_per_minute; i++) expect((await api.signIn(`dev:webip${i}@example.com`, null, "Chrome", "192.0.2.44")).ok, String(i)).toBe(true);
+    const env = webEnv({ INTERNAL: api });
+    const r = await web.fetch(new Request(`${WEB}/auth/test`, { method: "POST", headers: { Origin: WEB, "CF-Connecting-IP": "192.0.2.44", "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ id_token: "dev:webip-last@example.com" }), redirect: "manual" }), env);
+    expect(r.headers.get("Location")).toBe("/?error=rate_limited");
+    expect(await (await web.fetch(new Request(`${WEB}/?error=rate_limited`), env)).text()).toContain("Too many sign-ins from this network");
+  });
+
+  it("forgets an address two minutes after its last sign-in", async () => {
+    await fromIp("203.0.113.99", "forget@example.com");
+    const { ipHash } = await import("../api/src/limiter");
+    const stub: DurableObjectStub = E.LIMITER.get(E.LIMITER.idFromName(`sign-in:${await ipHash("203.0.113.99")}`));
+    expect(await runInDurableObject(stub, async (_o: unknown, s: DurableObjectState) => (await s.storage.list()).size as number)).toBe(1);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runInDurableObject(stub, async (_o: unknown, s: DurableObjectState) => (await s.storage.list()).size as number)).toBe(0);
   });
 });

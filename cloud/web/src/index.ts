@@ -200,18 +200,23 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
   });
   const tok = await r.json().catch(() => ({})) as { id_token?: string };
   if (!r.ok || !tok.id_token) return fail("google");
-  const signed = await env.INTERNAL.signIn(tok.id_token, nonce, deviceName(req));
-  if (!signed.ok) return fail(signed.code === "forbidden" ? "deleted" : "google");
+  const signed = await env.INTERNAL.signIn(tok.id_token, nonce, deviceName(req), req.headers.get("CF-Connecting-IP"));
+  if (!signed.ok) return fail(signInError(signed.code));
   let next = "/";
   try { next = safeNext(new TextDecoder().decode(Uint8Array.from(atob(next64.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))); } catch { /* default */ }
   return new Response(null, { status: 303, headers: [["Location", next], ["Set-Cookie", setCookie(SESSION, signed.value.token, WEB_LIFETIME)], ["Set-Cookie", clear(OAUTH)], ["Cache-Control", "no-store"]] });
 }
 
+/** The start page's message for a sign-in the api Worker refused. */
+function signInError(code: string): string {
+  return code === "forbidden" ? "deleted" : code === "rate_limited" ? "rate_limited" : "google";
+}
+
 /** Staging only: the api Worker's `test:<secret>:<email>` sign-in, for automated checks of these pages. */
 async function testSignIn(req: Request, env: Env): Promise<Response> {
   const form = await req.formData();
-  const signed = await env.INTERNAL.signIn(String(form.get("id_token") ?? ""), null, deviceName(req));
-  if (!signed.ok) return redirect(`/?error=${signed.code === "forbidden" ? "deleted" : "google"}`);
+  const signed = await env.INTERNAL.signIn(String(form.get("id_token") ?? ""), null, deviceName(req), req.headers.get("CF-Connecting-IP"));
+  if (!signed.ok) return redirect(`/?error=${signInError(signed.code)}`);
   return redirect(safeNext(String(form.get("next") ?? "")), { "Set-Cookie": setCookie(SESSION, signed.value.token, WEB_LIFETIME) });
 }
 
@@ -265,6 +270,7 @@ const ERRORS: Record<string, string> = {
   state: "That sign-in link expired or was opened in another browser. Please try again.",
   google: "Google couldn't confirm the sign-in. Please try again.",
   deleted: "This account is being deleted. You can sign up again once that's done, within 24 hours.",
+  rate_limited: "Too many sign-ins from this network just now. Please wait a minute and try again.",
 };
 const MESSAGES: Record<string, [string, string]> = {
   signed_out: ["ok", "You're signed out."],

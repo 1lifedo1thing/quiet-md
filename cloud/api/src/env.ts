@@ -1,5 +1,6 @@
 import type { Account } from "./account";
 import type { Library } from "./library";
+import type { Limiter } from "./limiter";
 
 export interface Env {
   DB: D1Database;
@@ -7,6 +8,8 @@ export interface Env {
   OBJECTS: R2Bucket;
   LIBRARY: DurableObjectNamespace<Library>;
   ACCOUNT: DurableObjectNamespace<Account>;
+  /** Sign-in attempts per address (limiter.ts). */
+  LIMITER: DurableObjectNamespace<Limiter>;
   /** `dev` | `staging` | `prod`. */
   ENVIRONMENT: string;
   /** Google OAuth client ids accepted as `aud`, comma-separated (desktop, web). */

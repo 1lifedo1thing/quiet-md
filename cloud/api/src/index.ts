@@ -17,11 +17,12 @@ import * as ops from "./ops";
 
 export { Account } from "./account";
 export { Library } from "./library";
+export { Limiter } from "./limiter";
 
 /** The web Worker's way in (a service binding with `entrypoint: "Internal"`); not reachable from the Internet. */
 export class Internal extends WorkerEntrypoint<Env> {
   private api = ops.internalApi(this.env);
-  signIn(idToken: string, nonce: string | null, deviceName: string) { return this.api.signIn(idToken, nonce, deviceName); }
+  signIn(idToken: string, nonce: string | null, deviceName: string, ip: string | null = null) { return this.api.signIn(idToken, nonce, deviceName, ip); }
   me(user: string) { return this.api.me(user); }
   libraries(user: string) { return this.api.libraries(user); }
   deleteLibrary(user: string, id: string) { return this.api.deleteLibrary(user, id); }
