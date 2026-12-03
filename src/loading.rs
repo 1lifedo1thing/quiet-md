@@ -185,7 +185,9 @@ fn finish(store: &mut crate::shared_store::SharedStore, done: Vec<(String, Store
     let mut lists = vec![];
     let writers = done.into_iter().map(|(k, w, e)| { lists.push((k.clone(), e)); (k, w) }).collect();
     // A file opened from the Finder meanwhile: list again (everything is read now).
-    if store.end_loading(writers) { return store.list() }
+    // Or ids two top-level folders hand out (a file at the same path in both) were told apart:
+    // the lists made before have the old ones.
+    if store.end_loading(writers) || store.separate_all() { return store.list() }
     let mut entries = vec![];
     for (k, e) in lists { entries = store.merge_entries(&k, e); }
     entries
