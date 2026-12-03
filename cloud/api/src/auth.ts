@@ -148,7 +148,3 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   }
   return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
 }
-
-export async function signOut(env: Env, who: Who) {
-  await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?").bind(now(), who.session).run();
-}

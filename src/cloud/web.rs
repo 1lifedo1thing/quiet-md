@@ -385,7 +385,9 @@ pub fn sign_in_error(_: &App) -> Option<String> { None }
 pub fn cancel_sign_in(_: &mut App) {}
 
 /// The copies in this browser go first (a shared computer), then the session.
-pub fn sign_out(_: &mut App) { post("sign_out", |_| {}) }
+pub fn sign_out(everywhere: bool, _: &mut App) { if everywhere { go("/settings/account#devices") } else { post("sign_out", |_| {}) } }
+/// The account page lists the devices here, with their buttons.
+pub fn revoke_session(_: &str, _: &mut App) {}
 
 fn sign_out_now() {
     let Some(w) = web_sys::window() else { return };

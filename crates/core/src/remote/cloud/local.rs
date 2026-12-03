@@ -281,6 +281,12 @@ impl Api {
     }
     pub fn logout(&self) -> Result<()> { self.call::<serde_json::Value>("POST", "/v1/auth/logout", None).map(|_| ()) }
     pub fn me(&self) -> Result<Me> { self.call("GET", "/v1/me", None) }
+    /// Where the account is signed in, most recently used first.
+    pub fn sessions(&self) -> Result<Vec<api::Session>> { self.call::<api::Sessions>("GET", "/v1/sessions", None).map(|s| s.sessions) }
+    /// Signs one device out (`id` from [`Self::sessions`]), or every one, this one too (None).
+    pub fn revoke(&self, id: Option<&str>) -> Result<api::Revoked> {
+        self.call("DELETE", &id.map_or_else(|| "/v1/sessions".into(), |i| format!("/v1/sessions/{i}")), None)
+    }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }

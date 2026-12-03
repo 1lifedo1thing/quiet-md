@@ -133,6 +133,29 @@ pub struct User {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Me { pub user: User, pub usage: Usage, pub limits: Limits }
 
+/// `GET /v1/sessions`: one of the account's sign-ins that still work. `id` is the start of the
+/// token's hash; `current`, the session asking. `DELETE /v1/sessions/:id` ends one, `DELETE /v1/sessions` all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    /// `app`, `cli` or `web`.
+    pub kind: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub app_version: String,
+    pub created: u64,
+    pub last_seen: u64,
+    #[serde(default)]
+    pub current: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions { pub sessions: Vec<Session> }
+/// What ending sessions did: how many, and whether the asking one was among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked { pub revoked: u32, pub current: bool }
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     /// Bytes of the libraries' current files.

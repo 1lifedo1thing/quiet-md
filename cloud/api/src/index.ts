@@ -8,7 +8,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
-import { authenticate, signIn, signOut, type Who } from "./auth";
+import { authenticate, signIn, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { blobKey } from "./jobs";
@@ -27,6 +27,8 @@ export class Internal extends WorkerEntrypoint<Env> {
   libraries(user: string) { return this.api.libraries(user); }
   deleteLibrary(user: string, id: string) { return this.api.deleteLibrary(user, id); }
   undeleteLibrary(user: string, id: string) { return this.api.undeleteLibrary(user, id); }
+  sessions(user: string, current: string | null) { return this.api.sessions(user, current); }
+  revokeSessions(user: string, id: string | null, current: string | null) { return this.api.revokeSessions(user, id, current); }
   deleteAccount(user: string, confirm: string) { return this.api.deleteAccount(user, confirm); }
   startExport(user: string, history: boolean) { return this.api.startExport(user, history); }
   exports(user: string) { return this.api.exports(user); }
@@ -83,7 +85,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   if (!(await account.take("requests", 1, P.requests_per_minute, 60_000))) fail("rate_limited", "too many requests", { retry_after: 10 });
 
-  if (is("POST", "v1", "auth", "logout")) { await signOut(env, who); return json({}); }
+  if (is("POST", "v1", "auth", "logout")) { await ops.revokeSessions(env, who.user, ops.sessionId(who.session)); return json({}); }
+  if (is("GET", "v1", "sessions")) return json({ sessions: await ops.sessionsOf(env, who.user, who.session) });
+  if (is("DELETE", "v1", "sessions")) return json(await ops.revokeSessions(env, who.user, null, who.session));
+  if (is("DELETE", "v1", "sessions", "*")) return json(await ops.revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));
   // The web deletes the account on its account page, which wants a recent sign-in (§10); not with the cookie alone.
   if (is("DELETE", "v1", "me") && who.web) fail("forbidden", "delete the account on the account page");
@@ -192,6 +197,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     if (req.headers.get("Upgrade") !== "websocket") fail("bad_request", "expected a WebSocket");
     const u = new URL(req.url);
     u.searchParams.set("device", who.device);
+    u.searchParams.set("session", ops.sessionId(who.session));
     return lib.fetch(new Request(u, req));
   }
   return fail("not_found", `no route ${m} ${url.pathname}`);

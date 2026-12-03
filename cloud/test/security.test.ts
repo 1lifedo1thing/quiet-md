@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { internalApi } from "../api/src/ops";
 import api from "../api/src/index";
 import web, { type Env as WebEnv } from "../web/src/index";
-import { E, call, newLibrary, put, signIn } from "./helpers";
+import { E, call, eventually, newLibrary, put, signIn } from "./helpers";
 
 const WEB = "http://localhost:8788"; // PUBLIC_WEB in dev
 const SECRET = "s".repeat(40);
@@ -171,5 +171,85 @@ describe("closed beta", () => {
     expect(html).toContain("Quiet sync is in a closed beta");
     expect(html).toContain("this Google account isn&#39;t on the list yet.");
     expect(html).toContain('href="/auth/google"');
+  });
+});
+
+describe("sessions per device", () => {
+  const live = async (t: string, lib: string) => {
+    const ws = (await call(t, "GET", `/v1/libraries/${lib}/live`, undefined, { Upgrade: "websocket" })).webSocket!;
+    const st = { closed: 0, heads: 0 };
+    ws.addEventListener("message", () => { st.heads++; });
+    ws.addEventListener("close", (e) => { st.closed = e.code; });
+    ws.accept();
+    await eventually(async () => st.heads, (n) => n > 0);
+    return { ws, st };
+  };
+
+  it("lists where the account is signed in and signs one device out, closing its live feed", async () => {
+    const email = "devices@example.com";
+    const mac = await signIn(email), laptop = await signIn(email);
+    const lib = await newLibrary(mac);
+    const [m, l] = [await live(mac, lib), await live(laptop, lib)];
+    const list = (await (await call(mac, "GET", "/v1/sessions")).json() as any).sessions as any[];
+    expect(list.length).toBe(2);
+    expect(list.filter((s) => s.current).length).toBe(1);
+    for (const s of list) { expect(s.id).toMatch(/^[0-9a-f]{16}$/); expect(JSON.stringify(s)).not.toContain("qs_"); }
+    const other = list.find((s) => !s.current)!;
+    // Same device id, other session: only the laptop's sign-in ends.
+    const r = await call(mac, "DELETE", `/v1/sessions/${other.id}`);
+    expect(await r.json()).toEqual({ revoked: 1, current: false });
+    expect((await call(laptop, "GET", "/v1/me")).status).toBe(401);
+    expect((await call(mac, "GET", "/v1/me")).status).toBe(200);
+    await eventually(async () => l.st.closed, (c) => c === 4401);
+    expect(m.st.closed).toBe(0);
+    expect((await call(mac, "DELETE", `/v1/sessions/${other.id}`)).status).toBe(404);
+    expect((await call(mac, "DELETE", "/v1/sessions/not-an-id")).status).toBe(404);
+    m.ws.close();
+  });
+
+  it("doesn't let another account end a session it knows the id of", async () => {
+    const mine = await signIn("victim-dev@example.com"), theirs = await signIn("other-dev@example.com");
+    const id = ((await (await call(mine, "GET", "/v1/sessions")).json() as any).sessions as any[])[0].id;
+    expect((await call(theirs, "DELETE", `/v1/sessions/${id}`)).status).toBe(404);
+    expect((await call(mine, "GET", "/v1/me")).status).toBe(200);
+  });
+
+  it("signs out everywhere, this device too, and signing out closes the feed", async () => {
+    const email = "everywhere@example.com";
+    const a = await signIn(email), b = await signIn(email), c = await signIn(email);
+    const lib = await newLibrary(a);
+    const fc = await live(c, lib);
+    expect((await call(c, "POST", "/v1/auth/logout")).status).toBe(200);
+    await eventually(async () => fc.st.closed, (x) => x === 4401);
+    expect(await (await call(a, "DELETE", "/v1/sessions")).json()).toEqual({ revoked: 2, current: true });
+    for (const t of [a, b]) expect((await call(t, "GET", "/v1/me")).status).toBe(401);
+  });
+
+  it("shows the account page's devices, signs one out, and signing out everywhere clears this browser", async () => {
+    const email = "webdevices@example.com";
+    const app = await signIn(email);
+    const cookie = await webSignIn(email);
+    const get = async () => (await web.fetch(new Request(`${WEB}/settings/account`, { headers: { Cookie: cookie } }), webEnv())).text();
+    const html = await get();
+    expect(html).toContain("Where you're signed in");
+    expect(html).toContain("This browser");
+    expect(html).toContain("Sign out everywhere");
+    const ids = [...html.matchAll(/sessions\/([0-9a-f]{16})\/sign-out/g)].map((x) => x[1]);
+    expect(ids.length).toBe(2);
+    const post = (path: string) => web.fetch(new Request(`${WEB}${path}`, { method: "POST", headers: { Cookie: cookie, Origin: WEB }, redirect: "manual" }), webEnv());
+    // Not this browser: the page comes back without it, the app is signed out.
+    const appId = ((await (await call(app, "GET", "/v1/sessions")).json() as any).sessions as any[]).find((s) => s.current).id;
+    const one = await post(`/settings/account/sessions/${appId}/sign-out`);
+    expect(one.headers.get("Location")).toContain("msg=session_ended");
+    expect(one.headers.get("Clear-Site-Data")).toBeNull();
+    expect((await call(app, "GET", "/v1/me")).status).toBe(401);
+    // From another site: refused.
+    const forged = await web.fetch(new Request(`${WEB}/settings/account/sessions/all/sign-out`, { method: "POST", headers: { Cookie: cookie, Origin: "https://evil.example" }, redirect: "manual" }), webEnv());
+    expect(forged.status).toBe(403);
+    const all = await post("/settings/account/sessions/all/sign-out");
+    expect(all.headers.get("Location")).toContain("msg=signed_out_everywhere");
+    expect(all.headers.get("Clear-Site-Data")).toBe('"cache", "storage"');
+    expect(all.headers.get("Set-Cookie")).toContain("Max-Age=0");
+    expect((await SELF.fetch(`${WEB}/v1/me`, { headers: { Cookie: cookie, "Quiet-Protocol": "1" } })).status).toBe(401);
   });
 });

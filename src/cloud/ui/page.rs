@@ -6,7 +6,7 @@
 use super::*;
 use crate::design::{Avatar, Button, ButtonSize, Card, Item, Notice, Progress, Separator, Spinner, alpha, color, geo, icon};
 use crate::settings::group;
-use fdl_core::remote::cloud::api::Library;
+use fdl_core::remote::cloud::api::{Library, Session};
 use gpui::prelude::FluentBuilder;
 
 /// The page's body under its title.
@@ -20,6 +20,7 @@ pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
             .child(account(name, email, picture.clone(), s, on))
             .child(folders(s, on))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
+            .children((!web() && !s.devices.is_empty()).then(|| devices(&s.devices, on)))
             .child(footer(on)),
         AccountState::Expired { email } => body
             .child(account("", email, None, s, on))
@@ -148,6 +149,24 @@ pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
 
 pub fn elsewhere(libs: &[Library], on: &OnAct) -> Div {
     group("sync-elsewhere", Some(tr("云端的其他文件夹", "More folders in the cloud")), libs.iter().map(|l| elsewhere_row(l, on).into_any_element()).collect())
+}
+
+/// Where the account is signed in: each other device with 退出, then 退出所有设备 (this computer too).
+pub fn devices(list: &[Session], on: &OnAct) -> Div {
+    let mut rows: Vec<AnyElement> = list.iter().map(|d| {
+        let kind = match d.kind.as_str() { "app" => tr("Quiet 应用", "Quiet app"), "cli" => tr("命令行", "Command line"), "web" => tr("网页", "Web"), k => k };
+        let name = if d.device_name.is_empty() { kind.to_string() } else { d.device_name.clone() };
+        let used = if d.current { tr("这台电脑", "This computer").to_string() } else { crate::localized_format!("上次使用 {}", "Last used {}", ago(d.last_seen)) };
+        let desc = [kind.to_string(), d.app_version.clone(), used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let item = Item::new(name).description(Some(desc));
+        div().w_full().child(if d.current { item } else {
+            item.child(Button::outline(SharedString::from(format!("sync-device-{}", d.id))).sized(ButtonSize::Sm).label(tr("退出", "Sign out")).on_click(send(on, Act::SignOutDevice(d.id.clone()))))
+        }).into_any_element()
+    }).collect();
+    rows.push(div().w_full().child(Item::new(tr("退出所有设备", "Sign out everywhere").to_string())
+        .description(Some(tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.").to_string()))
+        .child(Button::destructive("sync-sign-out-everywhere").sized(ButtonSize::Sm).label(tr("全部退出", "Sign out all")).on_click(send(on, Act::SignOutEverywhere)))).into_any_element());
+    group("sync-devices", Some(tr("登录的设备", "Where you’re signed in")), rows)
 }
 
 fn footer(on: &OnAct) -> Div {

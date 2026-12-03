@@ -64,8 +64,9 @@ fn apply(e: Event, cx: &mut App) {
             let _ = rt.home.update(|c| c.expired = true);
             rt.stop_all();
         }
-        Event::Account { usage, libraries } => {
+        Event::Account { usage, libraries, sessions } => {
             if usage.is_some() { rt.usage = usage }
+            if let Some(s) = sessions { rt.sessions = s }
             if let Some(l) = libraries { rt.libraries = l }
         }
         Event::SignedIn(r) => {
@@ -74,6 +75,10 @@ fn apply(e: Event, cx: &mut App) {
                 Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.reconcile(); rt.refresh_account(true) }
                 Err(m) => rt.sign_in_error = Some(m),
             }
+        }
+        Event::Revoked(r) => {
+            if let Err(e) = r { runtime::log(&format!("cloud: sign a device out: {e}")) }
+            rt.refresh_account(true)
         }
         Event::Linked(key, r) => {
             rt.linking.remove(&key);
@@ -142,7 +147,8 @@ pub fn rebuild(cx: &mut App) {
     }).collect();
     let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).cloned().collect() } else { vec![] };
     let sign_in_error = if signed_in { None } else { rt.sign_in_error.clone() };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, sign_in_error };
+    let devices = if signed_in { rt.sessions.clone() } else { vec![] };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
@@ -167,17 +173,40 @@ pub fn cancel_sign_in(cx: &mut App) {
     changed(cx)
 }
 
-pub fn sign_out(cx: &mut App) {
+/// `everywhere`: every device of the account is signed out first (Settings › Sync, 退出所有设备).
+pub fn sign_out(everywhere: bool, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     rt.stop_all();
     rt.states.clear();
     rt.libraries.clear();
     rt.usage = None;
-    rt.token = None;
+    rt.sessions.clear();
+    let token = rt.token.take();
     let (home, http) = (rt.home.clone(), rt.http.clone());
     // The keychain and the service off the main thread; the config at once, so the status reads signed out.
     let _ = home.update(|c| { c.user = None; c.expired = false; c.folders.clear(); c.former.clear() });
-    runtime::background("cloud-sign-out", move || { if let Err(e) = local::sign_out(&home, http, local::platform()) { runtime::log(&format!("cloud: sign out: {e}")) } });
+    runtime::background("cloud-sign-out", move || {
+        if everywhere && let Some(t) = token {
+            let mut api = home.api(http.clone(), local::platform());
+            api.token = Some(t);
+            if let Err(e) = api.revoke(None) { runtime::log(&format!("cloud: sign out everywhere: {e}")) }
+        }
+        if let Err(e) = local::sign_out(&home, http, local::platform()) { runtime::log(&format!("cloud: sign out: {e}")) }
+    });
+    changed(cx)
+}
+
+/// Signs another device out (a session id from `GET /v1/sessions`); the list is asked for again after.
+pub fn revoke_session(id: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    rt.sessions.retain(|s| s.id != id);
+    let (home, http, tx, id) = (rt.home.clone(), rt.http.clone(), rt.events.clone(), id.to_string());
+    runtime::background("cloud-revoke", move || {
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        let _ = tx.send(Event::Revoked(api.revoke(Some(&id)).map(|_| ()).map_err(|e| e.to_string())));
+    });
     changed(cx)
 }
 

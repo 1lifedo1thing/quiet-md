@@ -13,7 +13,7 @@
 // through Internal with the session's user id, never an id from the request.
 
 import type { InternalApi } from "../../api/src/ops";
-import type { DeletedLibrary, Export, Library, Me } from "../../shared/api";
+import type { DeletedLibrary, Export, Library, Me, Session as Signin } from "../../shared/api";
 import { APP_SECURITY, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
 import { PRIVACY, TERMS } from "./legal";
 
@@ -107,6 +107,13 @@ async function route(req: Request, env: Env): Promise<Response> {
     const res = await env.INTERNAL.exportStatus(s.user, r[1]);
     if (!res.ok || !res.value.url) return redirect("/settings/account?msg=export_gone#export");
     return new Response(null, { status: 302, headers: { Location: res.value.url, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" } });
+  }
+  // Ending sign-ins (§4.2): one device's, or every one. When this browser's own ends with them, its
+  // copies go too, as on signing out.
+  if (m === "POST" && (r = p.match(/^\/settings\/account\/sessions\/(all|[0-9a-f]{16})\/sign-out$/))) {
+    const res = await env.INTERNAL.revokeSessions(s.user, r[1] === "all" ? null : r[1], s.hash);
+    if (res.ok && res.value.current) return redirect(`/?msg=${r[1] === "all" ? "signed_out_everywhere" : "signed_out"}`, { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
+    return redirect(`/settings/account?msg=${res.ok ? "session_ended" : res.code === "not_found" ? "session_gone" : "error"}#devices`);
   }
   if (m === "POST" && p === "/settings/account/delete") {
     if (Date.now() - s.created > RECENT) return redirect("/settings/account?msg=reauth#delete");
@@ -275,6 +282,9 @@ const ERRORS: Record<string, string> = {
 };
 const MESSAGES: Record<string, [string, string]> = {
   signed_out: ["ok", "You're signed out."],
+  signed_out_everywhere: ["ok", "You're signed out on every device. Folders stay on each computer; sign in there to sync again."],
+  session_ended: ["ok", "That device is signed out. Its folders stay on it; it syncs again once someone signs in there."],
+  session_gone: ["err", "That device was signed out already."],
   deleted: ["ok", "The folder was deleted from the cloud. You can bring it back for 30 days; copies on your computers stay."],
   undeleted: ["ok", "The folder is back."],
   not_found: ["err", "That folder isn't there any more."],
@@ -319,8 +329,8 @@ function closedBeta(env: Env): Response {
 }
 
 async function account(url: URL, env: Env, s: Session): Promise<Response> {
-  const [me, libs, exps] = await Promise.all([env.INTERNAL.me(s.user), env.INTERNAL.libraries(s.user), env.INTERNAL.exports(s.user)]);
-  if (!me.ok || !libs.ok || !exps.ok) return page({ title: "Account", signedIn: true, status: 503 }, `<h1>Account</h1><p class="note err">Your account couldn't be loaded. Please try again in a moment.</p>`);
+  const [me, libs, exps, sess] = await Promise.all([env.INTERNAL.me(s.user), env.INTERNAL.libraries(s.user), env.INTERNAL.exports(s.user), env.INTERNAL.sessions(s.user, s.hash)]);
+  if (!me.ok || !libs.ok || !exps.ok || !sess.ok) return page({ title: "Account", signedIn: true, status: 503 }, `<h1>Account</h1><p class="note err">Your account couldn't be loaded. Please try again in a moment.</p>`);
   const m: Me = me.value, { libraries, deleted } = libs.value as { libraries: Library[]; deleted: DeletedLibrary[] }, exports: Export[] = exps.value;
   const t = Date.now();
   const u = m.usage, pct = (n: number) => `${Math.min(100, (n / Math.max(1, u.quota)) * 100).toFixed(2)}%`;
@@ -337,6 +347,11 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
   const delList = deleted.length ? `<h2 style="margin-top:20px">Recently deleted</h2><ul class="list">${deleted.map((l) => `
       <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">Deleted ${date(l.deleted)} · removed for good on ${date(l.purge_at)}</div></div>
       <form method="post" action="/settings/account/libraries/${h(l.id)}/undelete"><button class="btn">Bring back</button></form></li>`).join("")}</ul>` : "";
+  const signins: Signin[] = sess.value;
+  const kind = { app: "Quiet app", cli: "Command line", web: "Web" } as Record<string, string>;
+  const devList = `<ul class="list">${signins.map((d) => `
+      <li><div class="grow"><div class="name">${h(d.device_name || kind[d.kind] || d.kind)}${d.current ? ` <span class="badge">This browser</span>` : ""}</div><div class="muted">${h([kind[d.kind] ?? d.kind, d.app_version && `Quiet ${d.app_version}`].filter(Boolean).join(" · "))} · signed in ${date(d.created)} · last used ${ago(d.last_seen, t)}</div></div>
+      <form method="post" action="/settings/account/sessions/${h(d.id)}/sign-out"><button class="btn">Sign out</button></form></li>`).join("")}</ul>`;
   const expList = exports.length ? `<ul class="list">${exports.slice(0, 5).map((e) => {
     const what = `${e.history ? "All files and history" : "Current files"} · started ${ago(e.created, t)}`;
     const state = e.status === "running" ? `<span class="badge warn">Preparing…</span>`
@@ -357,6 +372,12 @@ async function account(url: URL, env: Env, s: Session): Promise<Response> {
     </section>
 
     <section class="card"><h2>Folders in the cloud</h2>${libList}${delList}</section>
+
+    <section class="card" id="devices"><h2>Where you're signed in</h2>
+      <p class="muted">Signing a device out stops it syncing until someone signs in there again. Its folders stay on it.</p>
+      ${devList}
+      <form method="post" action="/settings/account/sessions/all/sign-out" style="margin-top:12px"><button class="btn danger">Sign out everywhere</button></form>
+    </section>
 
     <section class="card" id="export"><h2>Export your data</h2>
       <p class="muted">A zip of every folder as it is now, optionally with every older version. You get one download, for 24 hours.</p>
