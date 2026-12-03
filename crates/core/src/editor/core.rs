@@ -3260,7 +3260,8 @@ impl Core {
         }
         let Some(t) = self.text_of(p.block) else { return false };
         let Some(before) = t.text[..p.offset].strip_suffix(' ') else { return false };
-        let start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        // after the last space, which may be wider than a byte (U+3000)
+        let start = before.char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
         let word = before[start..].trim_end_matches(|c: char| ".,;:!?)]}'\"。，；：！？）】、".contains(c));
         let lower = word.to_ascii_lowercase();
         let rest = ["https://", "http://", "www."].iter().find_map(|s| lower.strip_prefix(s));
