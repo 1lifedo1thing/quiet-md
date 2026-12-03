@@ -579,7 +579,7 @@ impl Workspace {
             .flex()
             .items_center()
             .rounded(px(ROW_RADIUS))
-            .cursor_pointer()
+            .cursor_default()
             .when(self.search_sel == Some(row), |d| d.bg(Theme::fill_hover()))
             .on_hover(cx.listener(move |w, hovered: &bool, _, cx| {
                 if *hovered && w.search_sel != Some(row) {

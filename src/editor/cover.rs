@@ -305,7 +305,7 @@ impl Editor {
                 .child(ic)
                 .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                 .when(!ro, |d| {
-                    d.cursor_pointer()
+                    d.cursor_default()
                         .when(open, |d| d.bg(Theme::fill_hover()))
                         .hover(|s| s.bg(Theme::fill_hover()))
                         .when(!open, |d| d.tip(crate::settings::text("更换图标"), None))
@@ -443,7 +443,7 @@ impl Editor {
                 .mr(px(24.))
                 .flex()
                 .items_center()
-                .cursor_pointer()
+                .cursor_default()
                 .when(on, |d| {
                     d.font_weight(FontWeight::SEMIBOLD)
                         .text_color(crate::design::color::foreground())
@@ -526,7 +526,7 @@ impl Editor {
                             .h(px(64.))
                             .mx(px(6.))
                             .mb(px(10.))
-                            .cursor_pointer()
+                            .cursor_default()
                             .child(img(SharedString::from(format!("covers/thumb/{name}.jpg"))).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover))
                             .child(
                                 // A hairline over the thumbnail; darker under the pointer.

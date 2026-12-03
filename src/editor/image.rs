@@ -768,7 +768,7 @@ fn error_el(w: f32, h: f32, missing: bool, blocked: bool, border: Hsla, retry: O
         div()
             .id("img-retry")
             .text_color(Theme::link())
-            .cursor_pointer()
+            .cursor_default()
             .child(s)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
@@ -931,7 +931,7 @@ impl R<'_> {
             .flex_none()
             .w(px(bw))
             .h(px(bh))
-            .cursor(CursorStyle::PointingHand)
+            .cursor(CursorStyle::Arrow)
             .child(content)
             .children(outline)
             .when_some(handles, |d, hs| d.children(hs))
@@ -1924,7 +1924,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
+            .cursor_default()
             .opacity(chrome)
             .child(icon("x", 20., white))
             .on_mouse_down(
@@ -1947,7 +1947,7 @@ impl Editor {
                 .child(icon(ic, 18., white))
                 .map(|d| {
                     if enabled {
-                        d.cursor_pointer().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
+                        d.cursor_default().hover(|s| s.bg(theme::rgbaf(255, 255, 255, 0.16))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |e, _, window, cx| {
                                 cx.stop_propagation();

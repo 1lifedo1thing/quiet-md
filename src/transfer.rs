@@ -1030,7 +1030,7 @@ impl Workspace {
                 .id(id)
                 .flex()
                 .items_center()
-                .cursor_pointer()
+                .cursor_default()
                 .child(radio(on))
                 .child(div().ml(px(8.)).child(label))
                 .on_click(cx.listener(move |w, _, _, cx| {

@@ -289,7 +289,7 @@ impl Editor {
                 .h_full()
                 .flex()
                 .items_center()
-                .cursor_pointer()
+                .cursor_default()
                 .text_size(px(15.))
                 .text_color(if active { crate::design::color::foreground() } else { Theme::text_caption() })
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))

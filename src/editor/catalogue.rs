@@ -422,7 +422,7 @@ impl Editor {
                         .pb(px(8.))
                         .pl(px(indent))
                         .flex()
-                        .cursor_pointer()
+                        .cursor_default()
                         .child(
                             div()
                                 .id(("cat-fold", ix))
