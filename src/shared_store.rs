@@ -320,7 +320,7 @@ impl SharedStore {
                 let mut sh = self.0.borrow_mut();
                 match sh.tops.store(&key) { Some(s) if s.writes() == n => { s.adopt(w); Some(entries) } Some(s) => Some(s.list()), None => None }
             };
-            if let Some(e) = fresh { self.replace_entries(&key, e); replaced = true; }
+            if let Some(e) = fresh { self.replace_entries(&key, e); self.separate(&key); replaced = true; }
         }
         if replaced { self.ordered_rows() } else { self.listed_rows() }
     }
@@ -363,7 +363,24 @@ impl SharedStore {
     /// writer's list of that top-level folder).
     pub fn merge_entries(&self, key: &str, fresh: Vec<Entry>) -> Vec<Entry> {
         self.replace_entries(key, fresh);
+        self.separate(key);
         self.ordered_rows()
+    }
+
+    /// After top-level folder `key` was listed off the main thread (files arrived by sync, or
+    /// from the Finder): ids it shares with another top-level folder get new ones
+    /// (`TopFolders::separate`) and the folders whose ids changed are listed again here.
+    /// Not while a writer off the main thread holds a copy: the next listing does it.
+    fn separate(&self, key: &str) {
+        let keys = {
+            let mut sh = self.0.borrow_mut();
+            if sh.relisting || sh.loading || self.file_task_busy() { return }
+            sh.tops.separate(key)
+        };
+        for k in keys {
+            let fresh = self.0.borrow_mut().tops.store(&k).map(|s| s.list());
+            if let Some(e) = fresh { self.replace_entries(&k, e); }
+        }
     }
 
     fn replace_entries(&self, key: &str, mut fresh: Vec<Entry>) {

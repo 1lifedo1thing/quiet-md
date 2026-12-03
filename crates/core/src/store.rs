@@ -1524,19 +1524,37 @@ impl Store {
     /// Every id this library hands out, for `TopFolders` to tell its folders apart.
     pub fn ids(&self) -> impl Iterator<Item = &String> { self.index.keys() }
 
+    /// `meta::path_id`, for the tests of top-level folders.
+    #[cfg(test)]
+    pub(crate) fn path_id(key: &str) -> String { meta::path_id(key) }
+
+    /// The ids of what is in the folder (本机文件 left out), with how many ids there are in all.
+    pub fn tree_ids(&self) -> (impl Iterator<Item = &String>, usize) { (self.index.iter().filter(|(_, m)| !m.local()).map(|(k, _)| k), self.index.len()) }
+
+    /// Whether `id` is a page or folder in the folder (not a 本机文件).
+    pub fn in_tree(&self, id: &str) -> bool { self.index.get(id).is_some_and(|m| !m.local()) }
+
     /// New ids for entries whose ids another top-level folder already uses: a folder
-    /// copied whole, `.quiet/` and all, would otherwise share them. Nothing in
-    /// a file names an id, so only the index changes.
-    pub fn rekey(&mut self, taken: &HashSet<String>) -> Result<()> {
+    /// copied whole, `.quiet/` and all, or a file at the same path in two of them
+    /// (found ones take the id their path gives, `meta::path_id`), or downloaded
+    /// so. Nothing in a file names an id, so only the index changes, and the new
+    /// id is written into it. It comes from the library's id and the old one,
+    /// so every device that meets the clash gives the same, and what they write agrees.
+    /// Whether any changed.
+    pub fn rekey(&mut self, taken: &HashSet<String>) -> Result<bool> {
         let clash: Vec<String> = self.index.keys().filter(|k| taken.contains(*k)).cloned().collect();
-        if clash.is_empty() { return Ok(()); }
+        if clash.is_empty() { return Ok(false); }
         let _lock = self.begin_write()?;
+        let lib = self.library_id();
         for old in clash {
             let m = self.index.remove(&old).unwrap();
-            self.index.insert(uuid::Uuid::new_v4().to_string(), m);
+            let mut id = if lib.is_empty() { String::new() } else { meta::path_id(&format!("{lib}\u{0}{old}")) };
+            if id.is_empty() || taken.contains(&id) || self.index.contains_key(&id) { id = uuid::Uuid::new_v4().to_string(); }
+            self.index.insert(id, m);
         }
         derive_tree(&mut self.index);
-        self.save_index()
+        self.save_index()?;
+        Ok(true)
     }
 
     /// Open the library at `root` in the layout it has; never moves it.

@@ -205,13 +205,13 @@ impl TopFolders {
                 // A folder copied whole, `.quiet/` and all: a library of its own from now on.
                 let lib = s.library_id();
                 if !lib.is_empty() && open.iter().any(|o| o.library_id() == lib) && let Err(e) = s.renew_library_id() { s.warnings.push(format!("{e}")); }
-                let taken: HashSet<String> = open.iter().flat_map(|s| s.ids().cloned().collect::<Vec<_>>()).collect();
-                if let Err(e) = s.rekey(&taken) { s.warnings.push(format!("{e}")); }
                 (Some(s), None)
             }
             Err(e) => (None, Some(e.to_string())),
         };
-        self.folders.push(TopFolder { key, path, store, error });
+        self.folders.push(TopFolder { key: key.clone(), path, store, error });
+        // Ids another top-level folder has too (a folder copied whole, a file at the same path in both).
+        self.separate(&key);
     }
 
     pub fn save(&self) -> Result<()> {
@@ -514,6 +514,46 @@ impl TopFolders {
         }
         // And what one found moved in the Finder (by inode) reaches the other.
         if !self.follow_moves().is_empty() { return self.list_with(parse); }
+        let keys: Vec<String> = self.folders.iter().map(|r| r.key.clone()).collect();
+        if keys.iter().fold(false, |any, k| !self.separate(k).is_empty() | any) { return self.list_with(parse); }
+        out
+    }
+
+    /// Ids of top-level folder `key` that another top-level folder has too: a file at
+    /// the same path in both (found ones take the id their path gives), or arrived
+    /// so by sync, would be two rows the window cannot tell apart, and a write meant
+    /// for one could reach the other. Of each two, the one whose library id sorts
+    /// later takes a new id (`Store::rekey`), so every device picks the same one.
+    /// The keys of those whose ids changed, to be listed again.
+    pub fn separate(&mut self, key: &str) -> Vec<String> {
+        let Some(i) = self.folders.iter().position(|r| r.key == key) else { return vec![] };
+        let Some(s) = self.folders[i].store.as_ref() else { return vec![] };
+        let mut clash: Vec<(usize, String)> = vec![];
+        for (j, r) in self.folders.iter().enumerate() {
+            let Some(o) = r.store.as_ref().filter(|_| j != i) else { continue };
+            // (the smaller library walked, looked up in the other)
+            let (few, many) = if s.tree_ids().1 <= o.tree_ids().1 { (s, o) } else { (o, s) };
+            let found: Vec<&String> = few.tree_ids().0.filter(|id| many.in_tree(id)).collect();
+            // Of two nested top-level folders, one file seen through both keeps one id (`follow_moves`).
+            let (x, y) = (canonical(&self.folders[i].path), canonical(&r.path));
+            let nest = x.starts_with(&y) || y.starts_with(&x);
+            let file = |st: &Store, id: &str| st.file_path(id).map(|p| plain(p.fs_canonicalize().unwrap_or(p)));
+            clash.extend(found.into_iter().filter(|id| !nest || file(s, id).is_none_or(|f| file(o, id) != Some(f))).map(|id| (j, id.clone())));
+        }
+        if clash.is_empty() { return vec![] }
+        let libs: Vec<String> = self.folders.iter().map(|r| r.store.as_ref().map(Store::library_id).unwrap_or_default()).collect();
+        let mut losers: HashMap<usize, HashSet<String>> = HashMap::new();
+        for (j, id) in clash {
+            let loser = if (&libs[i], i) > (&libs[j], j) { i } else { j };
+            losers.entry(loser).or_default().insert(id);
+        }
+        let mut out = vec![];
+        for (n, ids) in losers {
+            let r = &mut self.folders[n];
+            let Some(s) = r.store.as_mut() else { continue };
+            match s.rekey(&ids) { Ok(true) => out.push(r.key.clone()), Ok(false) => {} Err(e) => s.warnings.push(format!("{e}")) }
+        }
+        if !out.is_empty() { self.owner.clear(); }
         out
     }
 
@@ -579,6 +619,46 @@ mod tests {
         assert!(a.join("in a.xml").fs_is_file() || a.join("in a.md").fs_is_file());
         let back = tops.add(&a).unwrap();
         assert!(tops.list().iter().any(|e| e.id == made && e.top == back), "same id after reopening");
+    }
+
+    /// A file at the same path in two top-level folders (the guides in two languages, or
+    /// downloaded so) is found under the id its path gives in each: the folder whose library
+    /// id sorts later takes a new one, the same on every device, and keeps it.
+    #[test]
+    fn the_same_path_in_two_folders_is_two_ids() {
+        let (a, b) = (dir("same-a"), dir("same-b"));
+        let mut tops = TopFolders { fixed: true, ..Default::default() };
+        let ka = tops.add(&a).unwrap();
+        let kb = tops.add(&b).unwrap();
+        // Arrived after both were open, as a sync's download does.
+        for (d, t) in [(&a, "in a"), (&b, "in b")] { crate::vfs::create_dir_all(d.join("指南")).unwrap(); crate::vfs::write(d.join("指南/note.md"), format!("# {t}\n\n{t}\n")).unwrap(); }
+        let list = tops.list();
+        let note = |list: &[Entry], k: &str| list.iter().find(|e| e.top == k && e.meta.rel == "指南/note.md").unwrap().clone();
+        let (x, y) = (note(&list, &ka), note(&list, &kb));
+        assert_ne!(x.id, y.id, "two files, two ids");
+        let ids: HashSet<&String> = list.iter().map(|e| &e.id).collect();
+        assert_eq!(ids.len(), list.len(), "no id twice: {list:?}");
+        // Their folders too, and each page under its own.
+        let folder = |k: &str| list.iter().find(|e| e.top == k && e.meta.folder.is_some()).unwrap().id.clone();
+        assert_ne!(folder(&ka), folder(&kb));
+        assert_eq!((x.meta.parent.clone(), y.meta.parent.clone()), (Some(folder(&ka)), Some(folder(&kb))));
+        // The later library id gave way, with an id its library id and the old one make.
+        let libs = [tops.store(&ka).unwrap().library_id(), tops.store(&kb).unwrap().library_id()];
+        let path = Store::path_id("指南/note.md");
+        let (kept, moved, lib) = if libs[0] < libs[1] { (&x, &y, &libs[1]) } else { (&y, &x, &libs[0]) };
+        assert_eq!(kept.id, path);
+        assert_eq!(moved.id, Store::path_id(&format!("{lib}\u{0}{path}")));
+        // Written down: opened again (another order, as another device may), the same ids.
+        let mut again = TopFolders { fixed: true, ..Default::default() };
+        let kb2 = again.add(&b).unwrap();
+        let ka2 = again.add(&a).unwrap();
+        let list = again.list();
+        assert_eq!((note(&list, &ka2).id, note(&list, &kb2).id), (x.id.clone(), y.id.clone()));
+        // Alone, the moved one still has it.
+        let mut alone = TopFolders { fixed: true, ..Default::default() };
+        let d = if moved.id == x.id { &a } else { &b };
+        alone.add(d).unwrap();
+        assert!(alone.list().iter().any(|e| e.id == moved.id));
     }
 
     /// The sidebar's headings dragged into another order (`arrange`): one not named keeps its place after them.
