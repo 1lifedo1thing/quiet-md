@@ -24,6 +24,7 @@ let opfs = null;         // the OPFS folder, or null where there is none (privat
 let ready = false;       // the page has its files: changes go to it from now on
 let account = null;      // {user, usage, libraries}
 let signedOut = false;   // no session: the copies here open, nothing syncs
+let stale = false;       // the session ended with an account's copies here: they go once the person says (expired())
 const libs = new Map();  // id → { first, last, timer, retry, busy, again, ws, backoff, polled }
 let chain = Promise.resolve();
 
@@ -120,19 +121,46 @@ async function handle(m) {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
       w.close(m.id); await flush(); return status();
     }
-    case "sign_out": {
-      for (const s of libs.values()) stopLive(s);
-      libs.clear();
-      w.forget_all();
-      w.take();
-      if (opfs) { try { const root = await navigator.storage.getDirectory(); await root.removeEntry(ROOT, { recursive: true }); } catch {} }
-      return post({ t: "forgotten" });
+    case "sign_out": return forget();
+    case "export_unsynced": {
+      // A worker can make the link; the page follows it.
+      const url = URL.createObjectURL(new Blob([w.unsynced_zip()], { type: "application/zip" }));
+      return post({ t: "download", url, name: `Quiet — not uploaded ${new Date().toISOString().slice(0, 10)}.zip` });
     }
     case "req": return request(m);
   }
 }
 
 const ids = (id) => (id ? [id] : [...libs.keys()]);
+
+/** Every copy here goes (signing out, on a shared computer); the page then ends the session and starts over. */
+async function forget() {
+  for (const s of libs.values()) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); }
+  libs.clear();
+  w.forget_all();
+  w.take();
+  if (opfs) { try { const root = await navigator.storage.getDirectory(); await root.removeEntry(ROOT, { recursive: true }); } catch {} }
+  return post({ t: "forgotten" });
+}
+
+/**
+ * The service said the session is over (cloud-security-review.md D1: signed out elsewhere, run
+ * out, or the account deleted) while this browser holds an account's copies: they go too, but
+ * not what hasn't reached the cloud before the person has had the chance to keep it (the page
+ * asks: sign in again, download those files, or clear). Only on the service's answer, never
+ * offline. A browser that was never signed in keeps its own folders.
+ */
+async function expired() {
+  signedOut = true;
+  if (stale) return;
+  for (const s of libs.values()) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); }
+  if (!w.had_account) return post({ t: "signed_out" });
+  stale = true;
+  const left = JSON.parse(w.unsynced());
+  if (!left.length) return forget();
+  post({ t: "signed_out" });
+  post({ t: "stale", files: left });
+}
 
 async function request(m) {
   const reply = (ok, value, error) => post({ t: "res", id: m.id, ok, value, error }, value instanceof Uint8Array ? [value.buffer] : []);
@@ -187,7 +215,7 @@ async function start(requested) {
   if (fresh.length) post({ t: "fetching", ids: fresh.map((o) => o.id) });
   if (!ready) open_window(false);
   else status(signedOut ? { signed_out: true } : {});
-  if (signedOut) return;
+  if (signedOut) return expired();
   for (const o of fresh) { await sync(o.id, false); post({ t: "fetched", id: o.id }); }
   for (const o of JSON.parse(w.opened())) {
     const s = lib(o.id);
@@ -216,7 +244,7 @@ async function openLibrary(id) {
 
 async function refreshAccount() {
   const a = JSON.parse(w.account());
-  if (a.error) { if (a.error.kind === "auth") post({ t: "signed_out" }); return; }
+  if (a.error) { if (a.error.kind === "auth") await expired(); return; }
   account = { ...(account ?? {}), usage: a.usage, libraries: a.libraries };
   status();
 }
@@ -239,12 +267,13 @@ function edited(id) {
 
 /** One sync of `id`; `edit`: only edits here since the last (the head is taken to be where it was). */
 async function sync(id, edit, quiet = false) {
+  if (signedOut) return;
   const s = lib(id);
   clearTimeout(s.timer); clearTimeout(s.retry);
   s.first = s.last = 0;
   const r = JSON.parse(w.sync(id, edit));
   await flush();
-  if (r.signed_out) return post({ t: "signed_out" });
+  if (r.signed_out) return expired();
   if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
   if (!quiet || ready) status();
 }
@@ -252,7 +281,8 @@ async function sync(id, edit, quiet = false) {
 // ---- Other devices: the live feed (same origin, so the cookie goes along).
 
 function live(id, s) {
-  if (s.ws || !libs.has(id)) return;
+  // Signed out (a feed closed with 4401 comes back to this): nothing to come back to.
+  if (s.ws || !libs.has(id) || signedOut) return;
   const url = `${location.origin.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(w.device_id)}`;
   const ws = new WebSocket(url);
   s.ws = ws;
@@ -265,7 +295,7 @@ function live(id, s) {
     s.ws = null;
     if (!libs.has(id) || s.closing) return;
     // Down: poll the head meanwhile, and come back later.
-    const poll = setInterval(() => later(() => sync(id, false)), POLL);
+    const poll = setInterval(() => later(() => (signedOut ? clearInterval(poll) : sync(id, false))), POLL);
     setTimeout(() => { clearInterval(poll); live(id, s); }, s.backoff);
     s.backoff = Math.min(s.backoff * 2, MAX_BACKOFF);
   };

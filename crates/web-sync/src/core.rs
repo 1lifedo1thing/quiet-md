@@ -153,6 +153,36 @@ impl Worker {
         Ok(())
     }
 
+    /// What this browser would lose with its copies (cloud-security-review.md D1): files in the
+    /// libraries open here that haven't reached the cloud, and those in the folders only here,
+    /// the guides aside. Read from the folders alone: it's asked when the service has said no.
+    pub fn unsynced(&self) -> Vec<PathBuf> { self.unsynced_in(Path::new(LOCAL)) }
+
+    /// [`Worker::unsynced`] with the browser's own folders in `local`.
+    pub fn unsynced_in(&self, local: &Path) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for o in &self.opened {
+            match fdl_core::remote::engine::unsynced(&Dir(o.path.clone()), &self.home.state_dir(&o.id)) {
+                Ok(rel) => out.extend(rel.into_iter().map(|r| o.path.join(r))),
+                // Can't tell: all of it, rather than lose some.
+                Err(_) => out.extend(files_under(&o.path)),
+            }
+        }
+        let guides = [false, true].map(fdl_core::guides::folder_name);
+        for top in vfs::read_dir(local).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.fs_is_dir()) {
+            if top.file_name().is_some_and(|n| guides.iter().any(|g| n == *g)) { continue }
+            out.extend(files_under(&top));
+        }
+        out.sort();
+        out
+    }
+
+    /// Those files in a zip to download, named from the top (`Cloud/Notes/a.md`, `Local/Drafts/b.md`).
+    pub fn zip_of(&self, paths: &[PathBuf]) -> Vec<u8> {
+        let files: Vec<(String, Vec<u8>)> = paths.iter().filter_map(|p| Some((p.to_string_lossy().trim_start_matches('/').to_string(), vfs::read(p).ok()?))).collect();
+        zip_stored(&files)
+    }
+
     /// Whether the page has no use for `p`: it gets the folders and their conflict records,
     /// not the worker's own state (sync state, device, settings a library would write).
     pub fn private(&self, p: &Path) -> bool { !(p.starts_with(&self.root) || p.starts_with(LOCAL) || p.starts_with(self.home.data.join("roots"))) }
@@ -298,6 +328,38 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
         let p = e.path();
         if p.fs_is_dir() { out.extend(files_under(&p)) } else { out.push(p) }
     }
+    out
+}
+
+/// A zip of `files` (name, bytes), stored as they are: they're few, and opened anywhere.
+pub fn zip_stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    fn crc32(b: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &x in b { c ^= x as u32; for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 } } }
+        !c
+    }
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    let le16 = |v: &mut Vec<u8>, n: u16| v.extend_from_slice(&n.to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, n: u32| v.extend_from_slice(&n.to_le_bytes());
+    for (name, bytes) in files {
+        let (crc, size, at) = (crc32(bytes), bytes.len() as u32, out.len() as u32);
+        // Version 2.0, bit 11: the name is UTF-8; stored; no time.
+        for (v, central_) in [(&mut out, false), (&mut central, true)] {
+            le32(v, if central_ { 0x0201_4b50 } else { 0x0403_4b50 });
+            if central_ { le16(v, 20) }
+            for n in [20, 0x0800, 0, 0, 0] { le16(v, n) }
+            for n in [crc, size, size] { le32(v, n) }
+            le16(v, name.len() as u16); le16(v, 0);
+            if central_ { for n in [0, 0, 0] { le16(v, n) } le32(v, 0); le32(v, at) }
+            v.extend_from_slice(name.as_bytes());
+        }
+        out.extend_from_slice(bytes);
+    }
+    let (start, len) = (out.len() as u32, central.len() as u32);
+    out.extend(central);
+    le32(&mut out, 0x0605_4b50);
+    for n in [0, 0, files.len() as u16, files.len() as u16] { le16(&mut out, n) }
+    le32(&mut out, len); le32(&mut out, start); le16(&mut out, 0);
     out
 }
 

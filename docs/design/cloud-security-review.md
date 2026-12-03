@@ -18,12 +18,12 @@
 |---|---|---|
 | H1 | 从账号页退出登录，云端文件夹的副本（OPFS）、侧栏截图和账号行（localStorage）都留在浏览器里，下一个人不登录也能打开 | **本分支已修**（`Clear-Site-Data`），待部署 |
 | H2 | 退出登录不删 `quiet.snap`：侧栏截图（文件夹名、文件名、名字、邮箱、头像）留在 localStorage，下一个打开的人在骨架屏上能看到 | **本分支已修**，待部署 |
-| H3 | 没有封闭测试的准入名单：正式域名一开，任何 Google 账号都能注册，每个送 2 GiB | 待做 |
-| H4 | 不能按设备作废会话，也没有「退出所有设备」：电脑丢了只能删账号 | 待做 |
-| H5 | 日志里有文件名：`GET /v1/libraries/:id/history?path=<文件路径>` 的地址进 Workers Logs（`observability.enabled`），违反「不记文件名」 | 待做 |
-| H6 | 登录接口没有按 IP 限流：`protocol.json` 定义了 `auth_per_ip_per_minute: 20`，代码里没用 | 待做 |
+| H3 | 没有封闭测试的准入名单：正式域名一开，任何 Google 账号都能注册，每个送 2 GiB | **本分支已修**（第二轮），待部署 |
+| H4 | 不能按设备作废会话，也没有「退出所有设备」：电脑丢了只能删账号 | **本分支已修**（第二轮），待部署 |
+| H5 | 日志里有文件名：`GET /v1/libraries/:id/history?path=<文件路径>` 的地址进 Workers Logs（`observability.enabled`），违反「不记文件名」 | **本分支已修**（第二轮），待部署 |
+| H6 | 登录接口没有按 IP 限流：`protocol.json` 定义了 `auth_per_ip_per_minute: 20`，代码里没用 | **本分支已修**（第二轮，另有 WAF 规则建议），待部署 |
 
-H3–H6 都不是一两行的事，各自要小设计，建议各开一条线。另外上线前还要确认：正式环境 api Worker **不设** `TEST_AUTH_SECRET`（代码现在也挡住了，见 F1）、法律页联系邮箱（已知）。
+H3–H6 和 D1 在第二轮（2026-12-04）修了，见文末「第二轮」。另外上线前还要确认：正式环境 api Worker **不设** `TEST_AUTH_SECRET`（代码现在也挡住了，见 F1）、法律页联系邮箱（已知）。
 
 ## 逐项审查
 
@@ -140,7 +140,7 @@ H3–H6 都不是一两行的事，各自要小设计，建议各开一条线。
 | HTTP 缓存 | `GET /v1/objects/:sha` 的响应 `private, max-age=31536000, immutable` | `Clear-Site-Data` 删 | 同左 | 留着 |
 
 - **H1 / H2（本分支已修）**：web Worker 的 `/auth/sign-out` 和删账号成功的跳转加 `Clear-Site-Data: "cache", "storage"`，浏览器会清掉本站的 OPFS、localStorage、Service Worker 和 HTTP 缓存；客户端的 `sign_out_now` 另外显式删 `quiet.snap`（给不支持这个头的浏览器）。注意：`"storage"` 也会删「只在本浏览器的文件夹」，这和客户端原来的退出行为（整个 `quiet/` 目录删掉）一致。
-- **待决策 D1**：会话过期或在别处被作废（包括别的设备上删了账号）时，浏览器里的副本照旧能离线打开。这是设计里「离线也能打开上次的副本」的代价。共用电脑上，用户没点退出就关了标签页，副本会一直留着。可选：维持现状；或收到 401 时提示「这台电脑上还有副本，要清除吗」；或账号删除后（403 `forbidden` / 账号不存在）直接清。建议后两者至少做一个。
+- **待决策 D1**：会话过期或在别处被作废（包括别的设备上删了账号）时，浏览器里的副本照旧能离线打开。这是设计里「离线也能打开上次的副本」的代价。共用电脑上，用户没点退出就关了标签页，副本会一直留着。可选：维持现状；或收到 401 时提示「这台电脑上还有副本，要清除吗」；或账号删除后（403 `forbidden` / 账号不存在）直接清。建议后两者至少做一个。**用户 2026-12-04 选「完整删掉」，第二轮已做**，见文末。
 
 ## 桌面端
 
@@ -173,3 +173,18 @@ H3–H6 都不是一两行的事，各自要小设计，建议各开一条线。
 4. H5 `history` 改 POST，面板里核对 invocation logs 的内容。
 5. H6 先上 WAF 限流规则，再用 Workers Rate Limiting 绑定实现 `auth_per_ip_per_minute`。
 6. M1、M2 和低优先级项。
+
+## 第二轮（2026-12-04，本分支，未部署）
+
+用户的决定：H3–H6 和 D1（完整删掉）都修，不部署、不进 main。
+
+| # | 怎么修的 | 测试 |
+|---|---|---|
+| H5 | `POST /v1/libraries/:id/history {path}`，路径放请求体；`GET …/history?path=` 直接去掉，不留过渡期：已发布的版本没有调用过它（只有本分支前的 feat/cloud-sync 用过），留着只会继续把文件名写进日志。桌面、CLI、网页（经核心的 `Api::history`）一起改。 | `security.test.ts`「logs」；Rust `history_keeps_the_path_out_of_the_address` |
+| H6 | `api/src/limiter.ts`：每个 IP 哈希一个小 Durable Object（令牌桶，`auth_per_ip_per_minute` 个/分钟，失败也算），最后一次登录两分钟后自己清空。`/v1/auth/google` 和网页的 `Internal.signIn`（带浏览器的 `CF-Connecting-IP`）都过它；超了 429 `rate_limited` + `Retry-After: 60`，网页开始页一句话说明。`audit.ip_hash` 现在写（加盐 SHA-256 前 32 位）。WAF 规则写在 `cloud/README.md`「Abuse limits at the edge」：两个主机的 `/v1/auth/`、`/auth/`，每 IP 每分钟超 30 次拦 1 分钟（免费计划 10 秒）。 | `security.test.ts`「sign-in per address」3 个 |
+| H3 | D1 表 `allowlist`（迁移 0003，邮箱或 `@域名`，小写），新账号注册时查；已有账号不受影响。名单外 403 `closed_beta`，一句固定的话三端一致：网页开始页（锁图标、「换一个 Google 账号」）、桌面 设置 › 云同步 未登录卡片下的提示（中英两套）、`quiet sync login` 的错误。管理：`cloud/scripts/allowlist.sh <staging|prod> list|add|remove`。只有 var `SIGNUP=open` 的环境（dev）跳过。staging 要加 `@example.com` 给测试账号。 | `security.test.ts`「closed beta」3 个；Rust `closed_beta_is_its_own_sign_in_error` |
+| H4 | `GET /v1/sessions`（id 是 token 哈希前 16 位，带 kind、设备名、版本、最近使用、`current`），`DELETE /v1/sessions/:id`、`DELETE /v1/sessions`（全部，含当前）。作废时同时关掉这些会话在各库开着的实时通道（WebSocket 打了 `session:` 标签，关闭码 4401）；`/v1/auth/logout` 也走这条。入口：网页账号页「Where you're signed in」每台一个 Sign out、底下 Sign out everywhere（作废到本浏览器时清 cookie + `Clear-Site-Data`）；桌面 设置 › 云同步「登录的设备」每台「退出」、「退出所有设备」；CLI `quiet sync devices`、`devices sign-out ID`、`logout --everywhere`。 | `security.test.ts`「sessions per device」4 个；Rust `sessions_list_and_sign_out` |
+| D1 | 网页客户端只在服务端明确说会话无效（401/403）时动手，离线、5xx 不动。浏览器里登录过账号（有打开的云端库或记着用户）时：先离线算出没上传的文件（各库和上次同步状态比，加本浏览器自己的文件夹，指南除外）；没有就直接走退出流程（删 OPFS 整个目录、`quiet.shell`、`quiet.snap`，`POST /auth/sign-out` 带 `Clear-Site-Data` 清缓存和 SW）；有就弹窗「登录已失效」：重新登录（↩，回来后接着上传）/ 下载这些文件（worker 打一个 zip）/ 清除；取消则照旧只读打开，下次打开再问。从没登录过的浏览器保留自己的文件夹。 | `crates/web-sync` `what_would_be_lost_is_known_offline_and_zipped`、`a_stored_zip_has_the_names_and_checksums` |
+
+剩下的风险：弹窗里点「重新登录」却换了另一个账号，`boot` 照旧会丢掉上一个账号的副本（包括没上传的改动）；账号页上删账号的那个浏览器，删除时的 `Clear-Site-Data` 不问没上传的改动（网页客户端 1.5 秒内上传，只有离线写的才会碰上）。
+

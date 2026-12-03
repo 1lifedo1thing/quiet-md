@@ -338,6 +338,10 @@ pub enum Confirm {
     RemoveFolder(String, String),
     /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
     RemoveFromCloud(String, String),
+    /// The web client's session ended (signed out elsewhere, run out, the account deleted) with
+    /// these files not in the cloud: 重新登录 / 下载这些文件 / 清除 this browser's copies.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    ClearBrowser(Vec<String>),
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?

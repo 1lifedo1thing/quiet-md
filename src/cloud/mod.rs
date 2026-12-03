@@ -111,6 +111,14 @@ impl Cloud {
         if cx.global::<Cloud>().fake { return Self::sign_out(cx) }
         real!(cx, backend::sign_out(true, cx));
     }
+    /// The web client, its session over: the files that hadn't reached the cloud, downloaded as a zip.
+    pub fn export_unsynced(_cx: &mut App) {
+        #[cfg(target_family = "wasm")] web::export_unsynced();
+    }
+    /// The web client, its session over: this browser's copies go, then it starts over signed out.
+    pub fn forget_browser(_cx: &mut App) {
+        #[cfg(target_family = "wasm")] web::sign_out(false, _cx);
+    }
     /// Signs another device out (Settings › Sync's list of where the account is signed in).
     pub fn revoke_session(id: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.devices.retain(|d| d.id != id)); return }
