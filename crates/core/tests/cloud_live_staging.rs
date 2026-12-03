@@ -104,3 +104,25 @@ fn latency_of_an_edit_reaching_another_device() {
     local::sign_out(&b, http, "cli").unwrap();
     for d in [&ra, &rb] { let _ = std::fs::remove_dir_all(d); }
 }
+
+/// Sign in with Apple against staging: the service takes the test token as an identity token,
+/// with the raw nonce (and no authorization code), and the account it makes is then deleted.
+/// Needs staging open to new accounts (`SIGNUP=open`): in a closed beta the service refuses it.
+#[test]
+#[ignore]
+fn signing_in_with_apple_and_deleting_the_account() {
+    let base = local::api_base();
+    assert!(base.contains("staging"), "set QUIET_CLOUD_API to staging");
+    let secret = std::env::var("QUIET_CLOUD_TEST_SECRET").expect("QUIET_CLOUD_TEST_SECRET");
+    let email = format!("apple-{}@test.quiet.md", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let home = Home::at(&temp("apple"), &base);
+    let http = local::http_for(&base, None);
+    let (nonce, _) = fdl_core::remote::cloud::signin::apple_nonce();
+    let a = local::Apple { identity_token: format!("test:{secret}:{email}"), authorization_code: String::new(), nonce, name: Some("Apple Test".into()) };
+    let user = local::sign_in_apple(&home, http.clone(), &a, "ios").unwrap();
+    assert_eq!(user.email, email);
+    let api = home.api(http.clone(), "ios");
+    assert_eq!(api.me().unwrap().user.email, email);
+    api.delete_account(&email).unwrap();
+    assert!(api.me().is_err(), "the account is gone");
+}

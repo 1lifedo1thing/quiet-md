@@ -7,7 +7,17 @@
 ## 1. Apple Developer（developer.apple.com › Account）
 
 1. **App ID 打开 Sign in with Apple**：Certificates, Identifiers & Profiles › Identifiers › `com.s1dashu.quietmd`（没有就点 + 新建，类型 App IDs › App，Bundle ID 选 Explicit，填 `com.s1dashu.quietmd`）› Capabilities 勾上 **Sign in with Apple**（Enable as a primary App ID）› Save。
-2. **Sign in with Apple 的服务端密钥（给 api.quiet.md 撤销授权用）**：Keys › + › 名字填 `Quiet Sign in with Apple`，勾 **Sign in with Apple** › Configure 选上面的 App ID › Continue › Register › **Download** 那个 `.p8`（只能下载一次）。记下 Key ID。把 `.p8` 内容、Key ID、团队 ID 交给服务端配置（见第 4 节），不要放进仓库。
+2. **Sign in with Apple 的 .p8（上架前必须配，否则删号时不会撤销 Apple 授权）**：Keys › + › 名字填 `Quiet Sign in with Apple`，勾 **Sign in with Apple** › Configure 选 App ID `com.s1dashu.quietmd` › Continue › Register › **Download** 那个 `AuthKey_<KeyID>.p8`（只能下载一次）。记下 Key ID 和团队 ID（`9UXM7M6CX5`）。然后在仓库的 `cloud/` 目录下各跑一次（密钥只在你的终端里输入，不进仓库）：
+   ```bash
+   npx wrangler secret put APPLE_P8 -c api/wrangler.jsonc --env prod < AuthKey_XXXX.p8
+   ```
+   ```bash
+   npx wrangler secret put APPLE_KEY_ID -c api/wrangler.jsonc --env prod
+   ```
+   ```bash
+   npx wrangler secret put APPLE_TEAM_ID -c api/wrangler.jsonc --env prod
+   ```
+   staging 把三条里的 `--env prod` 换成 `--env staging` 再跑一遍。
 3. **Services ID**：只有网页端也要用 Apple 登录时才需要（Identifiers › + › Services IDs，例如 `md.quiet.signin`，勾 Sign in with Apple，Configure 里 Domains 填 `quiet.md`、`api.quiet.md`，Return URL 填服务端给的回调地址）。iOS App 本身不需要它，可以先不建。
 4. **证书和描述文件**：不用手建。Xcode › Settings › Accounts 登录团队账号后，`archive.sh` 用自动签名（`-allowProvisioningUpdates`）会自己建 Apple Distribution 证书和 App Store 描述文件。
 
@@ -19,23 +29,26 @@
 4. **隐私政策网址**：`https://quiet.md/privacy`（若网站还没有这个页面，先让网页会话补一页）。支持网址：`https://quiet.md` 或 GitHub issues 地址。
 5. **App 隐私问卷**（App Privacy › Get Started）：收集数据 选「是」，勾 **联系信息 › 电子邮件地址**、**联系信息 › 姓名**、**标识符 › 用户 ID**、**用户内容 › 其他用户内容**；每一项都选：用途「App 功能」，「与用户身份关联」是，「用于追踪」否。和 App 里的 PrivacyInfo.xcprivacy 一致。
 6. **账号删除**：审核备注里写一句「设置 › 同步 › 注销账号 可在 App 内删除账号」。
-7. **审核用账号**（App Review Information › Sign-in required）：需要给审核员一个能登录的账号。建议建一个专用 Google 账号（如 quiet.review@…），在 Notes 里写账号密码；或者说明可以用 Sign in with Apple 直接登录。
-8. **截图**：至少 6.9 寸 iPhone（1320×2868 或 1290×2796）和 13 寸 iPad（2064×2752）各 1–10 张。可以明天定稿 UI 后用真机截（侧键+音量上）或让会话用 Mac mini 离屏出图。
-9. **版本说明、描述、关键词、推广文本**：可以让会话起草，你审。
+7. **审核用演示账号（必填）**：App Review Information › 勾 Sign-in required，填一个审核员能登录的账号。建议专门建一个 Google 账号（如 quiet.review@gmail.com），用户名和密码填在这里，并确保它在正式环境的白名单里（见下一条）。
+8. **【待决定】送审期间的封闭测试白名单**：正式环境现在只放行维护者本人的账号。审核员用 Sign in with Apple 登录会被拒（实测 staging 的 `/v1/auth/apple` 返回「closed beta，不在名单里」），App 会因此被拒审。两种做法，等总控/你定：
+   - 送审期间对 prod 设 `SIGNUP=open`（谁都能注册），过审后再关；
+   - 或者把审核员的演示账号地址和 `@privaterelay.appleid.com`（Apple 隐藏邮箱的域名）加进白名单。
+9. **截图**：至少 6.9 寸 iPhone（1320×2868 或 1290×2796）和 13 寸 iPad（2064×2752）各 1–10 张。可以明天定稿 UI 后用真机截（侧键+音量上）或让会话用 Mac mini 离屏出图。
+10. **版本说明、描述、关键词、推广文本**：可以让会话起草，你审。
 
 ## 3. Google Cloud（console.cloud.google.com › APIs & Services › Credentials）
 
-1. 项目选现有的 Quiet 项目（桌面客户端 `314653000605-…` 所在的那个）。
-2. **+ Create Credentials › OAuth client ID** › Application type 选 **iOS** › Name `Quiet iOS` › Bundle ID 填 `com.s1dashu.quietmd`（App Store ID、Team ID 可留空或填 `9UXM7M6CX5`）› Create。
+1. 项目选 **quiet-516421**（桌面客户端 `314653000605-…` 所在的那个）。
+2. 左栏 **Clients** › **+ Create client** › Application type 选 **iOS** › Name `Quiet iOS` › Bundle ID 填 `com.s1dashu.quietmd`（App Store ID 可留空，Team ID 填 `9UXM7M6CX5`）› Create。
 3. 复制得到的 **Client ID**（形如 `314653000605-xxxx.apps.googleusercontent.com`，不是密钥，可以进仓库），填进 `packaging/ios/Config/Base.xcconfig` 的 `GOOGLE_IOS_CLIENT_ID = ` 后面，提交。
-4. 把同一个 Client ID 发给同步线会话，让网页会话加进服务端的 `GOOGLE_CLIENT_IDS`（否则服务端会拒收 iOS 拿到的 id token）。
+4. 把同一个 Client ID 发给同步线会话，由网页会话加进三个环境的 `GOOGLE_CLIENT_IDS`（否则服务端会拒收 iOS 拿到的 id token）。
 5. OAuth consent screen 若还在 Testing 状态，要 Publish App 改成 In production，否则只有测试用户能登录。
 
 ## 4. 服务端（网页会话做，需要你提供密钥）
 
-- `POST /v1/auth/apple`：校验 Apple identity token（aud = `com.s1dashu.quietmd`，nonce = sha256(App 传的 nonce)）。
-- 删除账号时用存下的 refresh token 调 Apple 的 revoke：需要第 1 节第 2 步的 `.p8`、Key ID、团队 ID。用 `wrangler secret put` 之类的命令输入，命令由网页会话给出，密钥只在你的终端里输入。
-- `GOOGLE_CLIENT_IDS` 加上 iOS 客户端 ID（第 3 节）。
+- `POST /v1/auth/apple` 已上 staging 和 prod（feat/cloud-web-client b8c700d8）：aud = `com.s1dashu.quietmd`，nonce = sha256hex(原文)。
+- 删号撤销 Apple 授权：等第 1 节第 2 步的三个 secret 配好就生效。
+- `GOOGLE_CLIENT_IDS` 加上 iOS 客户端 ID（第 3 节第 4 步）。
 
 ## 5. 出包和上传（你的 Mac，Xcode 已登录团队账号）
 
