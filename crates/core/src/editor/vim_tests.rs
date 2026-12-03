@@ -952,7 +952,7 @@ fn visual_and_operators_stay_inside_a_table() {
     let (mut c, mut v) = doc(body);
     keys(&mut c, &mut v, "vG");
     assert!(super::super::fuzz_tests::check(&c).is_ok());
-    assert_eq!(c.sel.head.block, c.units()[3].id, "the selection stops at the table's last cell");
+    assert_eq!(c.sel.head.block, c.units()[2].id, "the selection stops at its cell's edge, as a mouse selection does");
     keys(&mut c, &mut v, "<esc>vgg");
     assert!(super::super::fuzz_tests::check(&c).is_ok());
     assert_eq!(c.sel.head.block, c.units()[2].id);

@@ -2136,20 +2136,22 @@ fn first_non_blank(core: &Core, p: Pos) -> Pos {
     step_motion(core, p, &Motion::LineFirstNonBlank, false)
 }
 
-/// `p` kept inside the table `from` is in (or outside tables, if `from` is): a selection, and so an
-/// operator's range, never crosses a table's edge. Past it, the last line before the edge.
+/// `p` kept inside the table cell `from` is in (or outside tables, if `from` is): a selection, and
+/// so an operator's range, never crosses a cell's or a table's edge. Past it, the last line before.
 fn clamp_scope(core: &Core, from: Pos, p: Pos) -> Pos {
     let us = core.units();
     let (Some(fi), Some(pi)) = (us.iter().position(|u| u.id == from.block), us.iter().position(|u| u.id == p.block)) else { return p };
-    let scope = us[fi].scope;
-    if us[pi].scope == scope {
+    // The table cell (or the text outside tables) `from` is in, as a mouse selection keeps to one.
+    let home = |k: usize| (us[k].scope, core.cell_of(us[k].id));
+    let scope = home(fi);
+    if home(pi) == scope {
         return p;
     }
     if pi > fi {
-        let k = (fi..pi).take_while(|&k| us[k].scope == scope).last().unwrap_or(fi);
+        let k = (fi..pi).take_while(|&k| home(k) == scope).last().unwrap_or(fi);
         Pos::new(us[k].id, core.len_of(us[k].id))
     } else {
-        let k = (pi + 1..=fi).rev().take_while(|&k| us[k].scope == scope).last().unwrap_or(fi);
+        let k = (pi + 1..=fi).rev().take_while(|&k| home(k) == scope).last().unwrap_or(fi);
         Pos::new(us[k].id, 0)
     }
 }
