@@ -1559,6 +1559,8 @@ impl Workspace {
 
     pub(crate) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.cancel_shortcut_recording(cx);
+        // Coming into 设置 opens a phone's on its list (`show_view`); a page asked for opens on that page.
+        if self.view != View::Settings { self.show_view(View::Settings, cx); }
         self.settings_page = page;
         self.settings_index = false;
         self.theme_menu = None;
@@ -1566,7 +1568,6 @@ impl Workspace {
         self.pref_menu = None;
         self.settings_scroll.set_offset(point(px(0.), px(0.)));
         self.shortcut_error = None;
-        if self.view != View::Settings { self.show_view(View::Settings, cx); }
         cx.notify();
     }
 
@@ -1659,7 +1660,9 @@ impl Workspace {
                     std::iter::once(r).chain(sep)
                 }))
         };
-        let main = vec![item(Some(Page::General), cx), item(Some(Page::Appearance), cx), item(Some(Page::Library), cx)];
+        let mut main = vec![item(Some(Page::General), cx), item(Some(Page::Appearance), cx), item(Some(Page::Library), cx)];
+        // iOS: the account (space, sign out) has its page here too, besides the sidebar's account row.
+        if crate::cloud::sync_first() { main.push(item(Some(Page::Sync), cx)); }
         let more = vec![item(None, cx), item(Some(Page::About), cx)];
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()

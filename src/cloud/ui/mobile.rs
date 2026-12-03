@@ -1,22 +1,18 @@
 //! Cloud sync on a phone or tablet (iOS): nothing works without it, as in the web client. Signed
 //! out, [`Workspace::render_sign_in`] fills the screen (the app's mark, one sentence, a button per
 //! provider: Google now, Sign in with Apple later, [`PROVIDERS`]); signed in, the app opens on
-//! [`Workspace::render_cloud_home`], the account's folders: those on this device first (tap: its
-//! page), then those still only in the cloud (tap: downloaded into the app's own storage, synced
-//! from then on, and opened once they're here). The account sits at the top of that page and as
-//! the bar's avatar; both open 设置 › 同步 (space, sign out, delete the account).
+//! [`Workspace::render_cloud_home`], the account's folders as the folder pages' cards. Every folder
+//! of the account comes down by itself (`desktop::join_all`), each one's place a card-shaped
+//! skeleton until it is here. The account sits where the desktop's would, at the foot of the
+//! sidebar (the phone's drawer): avatar and name, opening 设置 › 同步 (space, sign out, delete).
 //!
-//! The words follow docs/design/cloud-sync.md §0.3; states and reasons are `ui::state_line` /
-//! `ui::attention`, the desktop's.
+//! The words follow docs/design/cloud-sync.md §0.3.
 
 use super::*;
-use crate::design::{Avatar, Progress, Spinner, color, icon};
+use crate::design::{Spinner, color, icon};
 use crate::phone::{Haptic, haptic, text};
 use crate::theme::Theme;
-use crate::ui::ui_text;
-use fdl_core::remote::cloud::api::Library;
 use gpui::prelude::FluentBuilder;
-use std::cell::RefCell;
 
 /// A way to sign in, shown as one button on the sign-in page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,16 +31,13 @@ impl Provider {
 }
 
 thread_local! {
-    /// The cloud folder asked for while it downloads: opened once it is listed here, and kept in
-    /// 只在云端 with a spinner until then (the status lists it nowhere while it joins).
-    static OPENING: RefCell<Option<Library>> = const { RefCell::new(None) };
     static HOME_SCROLL: ScrollHandle = ScrollHandle::new();
+    /// The skeletons' light runs from here.
+    static SHIMMER: web_time::Instant = web_time::Instant::now();
 }
 
-const ROW_H: f32 = 64.;
-
-/// The page's column on a tablet: an iOS inset list's readable width.
-const WIDE: f32 = 640.;
+/// A place on the 文件夹 page: a folder here, or one still coming down.
+enum Slot { Here(crate::store::Entry), Coming }
 
 impl Workspace {
     /// Whether the sign-in page covers the app: on iOS, signed out or signing in, once the runtime
@@ -106,159 +99,96 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Opens a cloud folder: its page when it is on this device, else brings it here first.
-    fn open_cloud(&mut self, library: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        haptic(Haptic::Light);
-        let s = Cloud::status(cx);
-        let here = s.folders.iter().find(|f| f.library.as_deref() == Some(library)).map(|f| f.key.clone());
-        let asked = s.elsewhere.iter().find(|l| l.id == library).cloned();
-        match here {
-            Some(key) => { OPENING.with_borrow_mut(|o| *o = None); self.open_folder(&crate::shared_store::top_row(&key), window, cx); }
-            None => {
-                let Some(asked) = asked else { return };
-                OPENING.with_borrow_mut(|o| *o = Some(asked));
-                Cloud::download(library, super::super::default_place(name), cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// A folder asked for has arrived (listed, linked): its page opens.
-    fn follow_opening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(lib) = OPENING.with_borrow(|o| o.as_ref().map(|l| l.id.clone())) else { return };
-        let Some(key) = Cloud::status(cx).folders.iter().find(|f| f.library.as_deref() == Some(lib.as_str())).map(|f| f.key.clone()) else { return };
-        let row = crate::shared_store::top_row(&key);
-        if !self.entries.iter().any(|e| e.id == row) { return }
-        OPENING.with_borrow_mut(|o| *o = None);
-        let id = row.clone();
-        cx.defer_in(window, move |w, window, cx| { w.open_folder(&id, window, cx); });
-    }
-
-    /// The account's folders (the app's first page on iOS): who is signed in, then the folders
-    /// on this device, then the ones still only in the cloud.
+    /// The account's folders (the app's first page on iOS), as a folder page's cards: those here,
+    /// then a skeleton of the same card for each still coming down, the light passing over them.
     pub(crate) fn render_cloud_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.follow_opening(window, cx);
         let s = Cloud::status(cx).clone();
         let phone = self.phone(window);
         let vw = f32::from(window.viewport_size().width);
-        let insets = window.insets();
-        let bottom = f32::from(insets.safe_area.bottom);
-        let opening = OPENING.with_borrow(|o| o.clone());
-        let (name, email, picture) = match &s.account {
-            AccountState::SignedIn { email, name, picture } => (name.clone(), email.clone(), picture.clone()),
-            AccountState::Expired { email } => (String::new(), email.clone(), None),
-            _ => (String::new(), String::new(), None),
-        };
-        let who = if name.is_empty() { email.clone() } else { name.clone() };
-        let open_account = cx.listener(|w, _, _, cx| { haptic(Haptic::Light); w.open_settings(crate::settings::Page::Sync, cx); });
+        let main_w = vw - if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. };
+        let bottom = f32::from(window.insets().safe_area.bottom);
+        let signed_in = matches!(s.account, AccountState::SignedIn { .. });
 
-        // the account: avatar, name, email, the space; tap for 设置 › 同步
-        let usage = s.usage.map(|u| (u.current + u.history, u.quota));
-        let account = div().id("cloud-account").mx(px(16.)).px(px(16.)).py(px(14.)).rounded(px(14.)).bg(color::muted()).flex().items_center().gap(px(12.)).cursor_pointer().active(|s| s.opacity(0.6))
-            .on_click(open_account)
-            .child(Avatar::new(&who).picture(picture.clone()).sized(48.).bg(color::background()))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                .when(!name.is_empty(), |d| d.child(div().text_size(px(text(17.))).line_height(px(text(22.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).truncate().child(name.clone())))
-                .child(div().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground()).truncate().child(email.clone()))
-                .children(usage.map(|(used, quota)| div().pt(px(6.)).flex().flex_col().gap(px(4.))
-                    .child(Progress::new(used as f32 / quota.max(1) as f32))
-                    .child(div().text_size(px(text(12.))).text_color(color::muted_foreground()).child(crate::localized_format!("已用 {} / {}", "{} of {} used", size(used), size(quota)))))))
-            .child(icon("chevron-right", 18., color::muted_foreground()).flex_none());
-        let expired = matches!(s.account, AccountState::Expired { .. }).then(|| div().id("cloud-expired").mx(px(16.)).mt(px(12.)).px(px(16.)).py(px(12.)).rounded(px(14.)).bg(color::muted())
+        // The folder pages' grid (`phone_cards`, `render_page_grid`): two columns on a phone, a tablet's as wide as its page.
+        let (n, gap, pad) = if phone { (2usize, 20., 16.) } else {
+            let (avail, gap) = ((main_w - 48.).max(1.), 24.);
+            let wide = (((avail + gap) / (200. + gap)).floor() as usize).max(1);
+            (if wide >= 4 { (((avail + gap) / (240. + gap)).floor() as usize).max(4) } else { (((avail + gap) / (160. + gap)).floor() as usize).clamp(1, 3) }, gap, 24.)
+        };
+        let col_w = ((main_w - 2. * pad - gap * (n - 1) as f32) / n as f32).max(1.);
+        let card_h = if phone { (col_w * 1.2).round() } else { col_w * 6. / 5. };
+
+        // Here: every folder on the device, but one still on its first download (or about to start it) is a skeleton.
+        let mut slots: Vec<Slot> = s.folders.iter().map(|f| {
+            let entry = self.entries.iter().find(|e| e.id == crate::shared_store::top_row(&f.key)).cloned();
+            let coming = matches!(f.state, SyncState::Syncing { phase: Phase::FirstDownload, .. }) || (f.library.is_none() && matches!(f.state, SyncState::Off));
+            match entry { Some(e) if !coming => Slot::Here(e), _ => Slot::Coming }
+        }).collect();
+        if signed_in { slots.extend(s.elsewhere.iter().map(|_| Slot::Coming)); }
+        // Before the account's first answer (its folders come with its space): a row of skeletons, not 还没有文件夹.
+        let waiting = signed_in && slots.is_empty() && s.usage.is_none();
+        if waiting { slots.extend((0..if phone { 4 } else { n.max(2) }).map(|_| Slot::Coming)); }
+        let empty = signed_in && slots.is_empty();
+        let coming = slots.iter().any(|x| matches!(x, Slot::Coming));
+        if coming { window.request_animation_frame(); }
+        let t = SHIMMER.with(|s| s.elapsed().as_secs_f32());
+
+        let mut grid = div().flex_none().pt(px(8.)).px(px(pad)).flex().flex_col();
+        for (row, chunk) in slots.chunks(n).enumerate() {
+            let mut line = div().h(px(card_h + gap)).pb(px(gap)).flex().gap(px(gap));
+            for (i, slot) in chunk.iter().enumerate() {
+                let k = row * n + i;
+                let cell = div().relative().w(px(col_w)).h(px(card_h)).flex_none();
+                line = line.child(match slot {
+                    Slot::Here(e) => cell.child(self.render_folder_card(e, col_w, card_h, window, cx)),
+                    // One light sweeping across the cards in reading order.
+                    Slot::Coming => cell.child(crate::folder_card::folder_skeleton(col_w, card_h, 0.5 + 0.5 * (std::f32::consts::TAU * (t * 0.6 - k as f32 * 0.12)).cos())),
+                });
+            }
+            grid = grid.child(line);
+        }
+
+        let expired = matches!(s.account, AccountState::Expired { .. }).then(|| div().id("cloud-expired").mx(px(pad)).mb(px(8.)).px(px(16.)).py(px(12.)).rounded(px(14.)).bg(color::muted())
             .flex().items_center().gap(px(12.))
             .child(div().flex_1().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::foreground())
                 .child(tr("登录已过期。改动先保存在这里，重新登录后自动补传。", "Your sign-in has expired. Changes are kept here and upload once you sign in again.")))
             .child(crate::design::Button::primary("cloud-sign-in-again").label(tr("重新登录", "Sign in again")).on_click(cx.listener(|_, _, _, cx| Cloud::sign_in(cx)))));
 
-        let header = |label: &'static str| div().px(px(32.)).pt(px(24.)).pb(px(6.)).text_size(px(text(13.))).text_color(color::muted_foreground()).child(label);
-        let group = |rows: Vec<AnyElement>| div().mx(px(16.)).rounded(px(14.)).bg(color::muted()).overflow_hidden().flex().flex_col().children(rows);
-        let line = || div().absolute().left(px(60.)).right_0().bottom_0().h(px(0.5)).bg(crate::ui::list_line());
-
-        // on this device
-        let here: Vec<FolderSync> = s.folders.iter().filter(|f| f.library.as_deref().is_some_and(|l| !l.is_empty())).cloned().collect();
-        let n_here = here.len();
-        let here_rows: Vec<AnyElement> = here.iter().enumerate().map(|(i, f)| {
-            let (lib, name) = (f.library.clone().unwrap_or_default(), f.name.clone());
-            let attention = attention(f, s.usage.map(|u| u.quota));
-            let sub = match &attention { Some((m, _)) => m.clone(), None => state_line(f) };
-            let lead = match &f.state {
-                SyncState::Syncing { phase, .. } if *phase != Phase::Checking => Some(Spinner::new(16.).id(SharedString::from(format!("cloud-spin-{}", f.key))).into_any_element()),
-                SyncState::Offline => Some(icon("cloud-slash", 16., color::muted_foreground()).into_any_element()),
-                SyncState::Attention(_) => Some(crate::design::StatusDot::new().into_any_element()),
-                _ => None,
-            };
-            let progress = progress(&f.state);
-            div().id(SharedString::from(format!("cloud-here-{}", f.key))).relative().min_h(px(ROW_H)).pl(px(16.)).pr(px(12.)).py(px(10.)).flex().items_center().gap(px(12.)).cursor_pointer().active(|s| s.bg(color::accent()))
-                .on_click(cx.listener(move |w, _, window, cx| w.open_cloud(&lib, &name, window, cx)))
-                .child(icon("folder", 24., color::foreground()).flex_none())
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().text_size(px(text(17.))).line_height(px(text(22.))).text_color(color::foreground()).truncate().child(ui_text(f.name.clone())))
-                    .child(div().flex().items_center().gap(px(6.)).text_size(px(text(13.))).line_height(px(text(18.))).text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
-                        .children(lead).child(div().flex_1().min_w_0().truncate().child(sub)))
-                    .children(progress.map(|p| div().pt(px(4.)).child(Progress::new(p)))))
-                .child(icon("chevron-right", 18., color::muted_foreground()).flex_none())
-                .when(i + 1 < n_here, |d| d.child(line()))
-                .into_any_element()
-        }).collect();
-
-        // only in the cloud
-        let mut elsewhere: Vec<Library> = s.elsewhere.clone();
-        if let Some(l) = &opening && !elsewhere.iter().any(|e| e.id == l.id) && !here.iter().any(|f| f.library.as_deref() == Some(l.id.as_str())) { elsewhere.insert(0, l.clone()) }
-        let opening = opening.map(|l| l.id);
-        let n_else = elsewhere.len();
-        let else_rows: Vec<AnyElement> = elsewhere.iter().enumerate().map(|(i, l)| {
-            let (lib, name) = (l.id.clone(), l.name.clone());
-            let busy = opening.as_deref() == Some(l.id.as_str());
-            let files = crate::localized_count!(l.files as usize, "{} 个文件", "{} file", "{} files", l.files);
-            let desc = format!("{} · {files} · {}", size(l.bytes), crate::localized_format!("更新于 {}", "Changed {}", ago(l.updated)));
-            div().id(SharedString::from(format!("cloud-else-{}", l.id))).relative().min_h(px(ROW_H)).pl(px(16.)).pr(px(12.)).py(px(10.)).flex().items_center().gap(px(12.)).cursor_pointer().active(|s| s.bg(color::accent()))
-                .on_click(cx.listener(move |w, _, window, cx| w.open_cloud(&lib, &name, window, cx)))
-                .child(icon("cloud", 24., color::muted_foreground()).flex_none())
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().text_size(px(text(17.))).line_height(px(text(22.))).text_color(color::foreground()).truncate().child(ui_text(l.name.clone())))
-                    .child(div().text_size(px(text(13.))).line_height(px(text(18.))).text_color(color::muted_foreground()).truncate().child(desc)))
-                .child(if busy { Spinner::new(18.).id(SharedString::from(format!("cloud-get-{}", l.id))).into_any_element() } else {
-                    div().h(px(30.)).px(px(14.)).rounded_full().bg(color::background()).flex().items_center().gap(px(4.)).text_size(px(text(15.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
-                        .child(icon("cloud-download", 15., color::foreground())).child(tr("下载", "Get")).into_any_element()
-                })
-                .when(i + 1 < n_else, |d| d.child(line()))
-                .into_any_element()
-        }).collect();
-
-        // Before the account's first answer (its space comes with the list), a spinner, not 还没有文件夹.
-        let listing = n_here == 0 && n_else == 0 && s.usage.is_none() && matches!(s.account, AccountState::SignedIn { .. });
-        let loading = listing.then(|| div().pt(px(64.)).flex().justify_center().child(Spinner::new(20.).id("cloud-home-loading")));
-        let empty = (n_here == 0 && n_else == 0 && !listing && matches!(s.account, AccountState::SignedIn { .. })).then(|| div().mx(px(32.)).pt(px(48.)).flex().flex_col().items_center().gap(px(10.))
-            .child(icon("cloud", 40., color::muted_foreground()))
-            .child(div().text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("云端还没有文件夹", "No folders in the cloud yet")))
-            .child(div().text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground())
-                .child(tr("在电脑上的 Quiet 里，给文件夹打开同步（文件夹的「…」› 同步到云端），它就会出现在这里。", "In Quiet on your computer, turn on sync for a folder (its “…” › Sync to Cloud) and it shows up here."))));
+        // Nothing in the cloud either: make the first folder (it syncs from the start).
+        let empty = empty.then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
+            .child(icon("folder", 40., color::muted_foreground()))
+            .child(div().text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("还没有文件夹", "No folders yet")))
+            .child(div().max_w(px(320.)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground())
+                .child(tr("新建一个文件夹开始写。它会同步到云端，在电脑上的 Quiet 里也能打开。", "Make a folder to start writing. It syncs to the cloud, and opens in Quiet on your computer too.")))
+            .child(div().pt(px(10.)).child(crate::design::Button::primary("cloud-new-folder").icon("folder-plus").label(tr("新建文件夹", "New Folder"))
+                .on_click(cx.listener(|w, _, window, cx| { haptic(Haptic::Light); w.new_cloud_folder(window, cx); })))));
 
         let title = tr("文件夹", "Folders");
         let column = div().id("cloud-home-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&HOME_SCROLL.with(|s| s.clone()))
-            .child(div().w_full().flex().flex_col().when(!phone, |d| d.max_w(px(WIDE)).mx_auto().pt(px(24.)))
-                .child(div().h(px(49.)).px(px(16.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child(title))
-                .child(account)
+            .child(div().w_full().flex().flex_col().when(!phone, |d| d.pt(px(8.)))
+                .child(div().h(px(49.)).px(px(pad)).mb(px(8.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child(title))
                 .children(expired)
-                .when(n_here > 0, |d| d.child(header(if cfg!(target_os = "ios") && phone { tr("在这台 iPhone 上", "On this iPhone") } else { tr("在这台设备上", "On this device") })).child(group(here_rows)))
-                .when(n_else > 0, |d| d.child(header(tr("只在云端", "Only in the cloud"))).child(group(else_rows))
-                    .child(div().px(px(32.)).pt(px(8.)).text_size(px(text(13.))).line_height(px(text(18.))).text_color(color::muted_foreground())
-                        .child(tr("轻点即可下载到这台设备，之后自动保持同步。", "Tap one to download it to this device; it stays in sync from then on."))))
-                .children(loading)
+                .child(grid)
                 .children(empty)
                 .child(div().h(px(bottom + 32.))));
 
-        // The bar: the drawer's button, the avatar at the right (the account, always in reach).
-        let avatar = div().id("cloud-avatar").size(px(44.)).flex().items_center().justify_center().cursor_pointer().active(|s| s.opacity(0.6))
-            .on_click(cx.listener(|w, _, _, cx| { haptic(Haptic::Light); w.open_settings(crate::settings::Page::Sync, cx); }))
-            .child(Avatar::new(&who).picture(picture).sized(30.));
-        // A phone's drawer opens for the moment; a tablet's sidebar, hidden by hand, comes back the same way (and stays).
+        // The bar: the drawer's button on a phone, the sidebar's on a tablet when it is hidden.
         let lead = crate::design::Button::ghost("open-sidebar").icon(crate::sidebar::toggle_glyph(false))
             .on_click(cx.listener(move |w, _, _, cx| if phone { w.sidebar_open = true; cx.notify(); } else { w.set_sidebar(true, cx) })).into_any_element();
         let bar = div().h(px(crate::phone::BAR_H)).flex_none().flex().items_center().pl(px(crate::sidebar::TOUCH_BUTTON_X)).pr(px(12.))
-            .when(phone || !self.sidebar_open, |d| d.child(lead)).child(div().flex_1()).child(avatar);
-        let _ = vw;
+            .when(phone || !self.sidebar_open, |d| d.child(lead));
         div().relative().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).font_family(crate::theme::ui_family())
             .child(bar).child(column).into_any_element()
+    }
+
+    /// The first folder, made on the device: added, synced to a new cloud folder, opened.
+    fn new_cloud_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = super::super::default_place(tr("笔记", "Notes"));
+        if std::fs::create_dir_all(&dir).is_err() { return }
+        self.add_download_folder(&dir, window, cx);
+        let Some(key) = cx.global::<crate::shared_store::SharedStore>().folder_of_path(&dir) else { return };
+        Cloud::set_folder(&key, true, cx);
+        let row = crate::shared_store::top_row(&key);
+        cx.defer_in(window, move |w, window, cx| { w.open_folder(&row, window, cx); });
     }
 }

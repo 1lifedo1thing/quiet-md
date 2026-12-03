@@ -70,7 +70,7 @@ pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus
                 .when(!name.is_empty(), |d| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).truncate().child(name.to_string())))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).truncate().child(email.to_string()))));
     if expired {
-        card = card.child(Separator::new()).child(div().px(px(g.item_px)).py(px(g.item_py)).child(Notice::new(tr("登录已过期。文件夹照常在这台电脑上使用，重新登录后自动补传改动。", "Your sign-in has expired. Folders keep working on this computer, and changes upload once you sign in again.")).plain()
+        card = card.child(Separator::new()).child(div().px(px(g.item_px)).py(px(g.item_py)).child(Notice::new(if phone_like() { tr("登录已过期。文件夹照常在这台设备上使用，重新登录后自动补传改动。", "Your sign-in has expired. Folders keep working on this device, and changes upload once you sign in again.") } else { tr("登录已过期。文件夹照常在这台电脑上使用，重新登录后自动补传改动。", "Your sign-in has expired. Folders keep working on this computer, and changes upload once you sign in again.") }).plain()
             .action(Button::primary("sync-sign-in-again").sized(ButtonSize::Sm).label(tr("重新登录", "Sign in again")).on_click(send(on, Act::SignIn)))));
     }
     if let Some(u) = &s.usage {
@@ -116,7 +116,8 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
                     .text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
                     .child(div().flex_1().min_w_0().child(crate::ui::ui_para(line)))))
-            .child(switch))
+            // iOS keeps every folder of the account synced: no switch to turn one off (it would only come down again).
+            .when(!crate::cloud::sync_first(), |d| d.child(switch)))
         .when_some(progress, |d, p| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().items_center().gap(px(12.))
             .child(Progress::new(p).flex_1())
             .child(Button::outline(SharedString::from(format!("{id}-pause"))).sized(ButtonSize::Sm).label(if paused { tr("继续", "Resume") } else { tr("暂停", "Pause") })
@@ -127,13 +128,16 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
 /// The web client (app.quiet.md): the folders are copies kept in this browser, not this computer's.
 fn web() -> bool { crate::cloud::web_client() }
 
+/// iOS: the folders are this phone's or tablet's, a 设备 rather than a 电脑.
+fn phone_like() -> bool { crate::cloud::sync_first() }
+
 pub fn folders(s: &CloudStatus, on: &OnAct) -> Div {
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
     let quota = s.usage.map(|u| u.quota);
     let rows: Vec<AnyElement> = if s.folders.is_empty() {
-        vec![div().px(px(geo().item_px)).py(px(geo().item_py)).text_size(px(geo().text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
+        vec![div().px(px(geo().item_px)).py(px(geo().item_py)).text_size(px(geo().text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else { if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") } }).into_any_element()]
     } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on).into_any_element()).collect() };
-    group("sync-folders", Some(if web() { tr("在这个浏览器中打开的文件夹", "Folders open in this browser") } else { tr("这台电脑上的文件夹", "Folders on this computer") }), rows)
+    group("sync-folders", Some(if web() { tr("在这个浏览器中打开的文件夹", "Folders open in this browser") } else if phone_like() { tr("这台设备上的文件夹", "Folders on this device") } else { tr("这台电脑上的文件夹", "Folders on this computer") }), rows)
 }
 
 /// A library in the cloud with no folder here: name, size, when it last changed, and 同步到这台电脑 (one
@@ -142,7 +146,7 @@ pub fn elsewhere_row(l: &Library, on: &OnAct) -> Div {
     let files = crate::localized_count!(l.files as usize, "{} 个文件", "{} file", "{} files", count(l.files));
     let desc = format!("{} · {files} · {}", size(l.bytes), crate::localized_format!("更新于 {}", "Changed {}", ago(l.updated)));
     div().w_full().child(Item::new(l.name.clone()).description(Some(desc))
-        .child(Button::outline(SharedString::from(format!("sync-download-{}", l.id))).sized(ButtonSize::Sm).icon("cloud-download").label(if web() { tr("在这个浏览器中打开", "Open in this browser") } else { tr("同步到这台电脑", "Sync to this computer") })
+        .child(Button::outline(SharedString::from(format!("sync-download-{}", l.id))).sized(ButtonSize::Sm).icon("cloud-download").label(if web() { tr("在这个浏览器中打开", "Open in this browser") } else if phone_like() { tr("同步到这台设备", "Sync to this device") } else { tr("同步到这台电脑", "Sync to this computer") })
             .on_click(send(on, Act::SyncHere(l.id.clone(), l.name.clone())))))
 }
 
@@ -197,13 +201,13 @@ pub fn data(x: Option<&Export>, on: &OnAct) -> Div {
 /// 退出登录, and (signed in) 注销账号.
 fn footer(signed_in: bool, on: &OnAct) -> Div {
     let row = |title: &str, desc: &str, control: Button| div().w_full().child(Item::new(title.to_string()).description(Some(desc.to_string())).child(control)).into_any_element();
-    let mut rows = vec![row(tr("退出登录", "Sign out"), if web() { tr("这个浏览器里的副本会被清除，云端的文件夹不受影响。", "The copies in this browser are cleared; your folders in the cloud stay as they are.") } else { tr("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this computer stay as they are; they just stop syncing.") },
+    let mut rows = vec![row(tr("退出登录", "Sign out"), if web() { tr("这个浏览器里的副本会被清除，云端的文件夹不受影响。", "The copies in this browser are cleared; your folders in the cloud stay as they are.") } else if phone_like() { tr("这台设备上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this device stay as they are; they just stop syncing.") } else { tr("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this computer stay as they are; they just stop syncing.") },
         Button::outline("sync-sign-out").sized(ButtonSize::Sm).label(tr("退出登录", "Sign out")).on_click(send(on, Act::SignOut)))];
     if web() {
         rows.insert(0, row(tr("账号", "Account"), tr("用量、找回删除的文件夹、导出和注销账号。", "Usage, restoring removed folders, exporting and deleting the account."),
             Button::outline("sync-manage").sized(ButtonSize::Sm).label(tr("管理账号…", "Manage account…")).on_click(send(on, Act::ManageAccount))));
     } else if signed_in {
-        rows.push(row(tr("注销账号", "Delete account"), tr("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Deletes the account and every folder in the cloud for good; the files on this computer stay."),
+        rows.push(row(tr("注销账号", "Delete account"), if phone_like() { tr("删除账号和云端的所有文件夹，无法找回；这台设备上的文件保留。", "Deletes the account and every folder in the cloud for good; the files on this device stay.") } else { tr("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Deletes the account and every folder in the cloud for good; the files on this computer stay.") },
             Button::destructive("sync-delete-account").sized(ButtonSize::Sm).label(tr("注销账号…", "Delete Account…")).on_click(send(on, Act::DeleteAccount))));
     }
     group("sync-footer", None, rows)

@@ -225,27 +225,41 @@ impl Paper {
 
 /// The folder's back: a plate with a tab on its top-left.
 fn back_plate(o: Point<Pixels>, p: &Pose, window: &mut Window) {
-    let (w, h, r) = (p.w, p.h, 18.);
-    let top = TAB * h + p.lift;
-    let tab_top = p.lift;
+    if let Some(path) = plate_path(o, p.w, p.h, p.lift) {
+        window.paint_path(path, linear_gradient(180., linear_color_stop(ca(craft::N1000, 0.11), 0.), linear_color_stop(ca(craft::N1000, 0.07), 1.)));
+    }
+}
+
+/// The folder's outline: its tab at the top left, the body under it, `lift` up.
+fn plate_path(o: Point<Pixels>, w: f32, h: f32, lift: f32) -> Option<gpui::Path> {
+    let r = 18.;
+    let top = TAB * h + lift;
+    let tab_top = lift;
     let tab = 0.40 * w;
     let pt = |x: f32, y: f32| o + point(px(x), px(y));
     let mut pb = PathBuilder::fill();
-    pb.move_to(pt(0., h - r + p.lift));
+    pb.move_to(pt(0., h - r + lift));
     pb.line_to(pt(0., tab_top + r));
     pb.curve_to(pt(r, tab_top), pt(0., tab_top));
     pb.line_to(pt(tab - 22., tab_top));
     pb.cubic_bezier_to(pt(tab + 14., top), pt(tab - 6., tab_top), pt(tab - 2., top));
     pb.line_to(pt(w - r, top));
     pb.curve_to(pt(w, top + r), pt(w, top));
-    pb.line_to(pt(w, h - r + p.lift));
-    pb.curve_to(pt(w - r, h + p.lift), pt(w, h + p.lift));
-    pb.line_to(pt(r, h + p.lift));
-    pb.curve_to(pt(0., h - r + p.lift), pt(0., h + p.lift));
+    pb.line_to(pt(w, h - r + lift));
+    pb.curve_to(pt(w - r, h + lift), pt(w, h + lift));
+    pb.line_to(pt(r, h + lift));
+    pb.curve_to(pt(0., h - r + lift), pt(0., h + lift));
     pb.close();
-    if let Ok(path) = pb.build() {
-        window.paint_path(path, linear_gradient(180., linear_color_stop(ca(craft::N1000, 0.11), 0.), linear_color_stop(ca(craft::N1000, 0.07), 1.)));
-    }
+    pb.build().ok()
+}
+
+/// A folder still on its way (iOS's 文件夹 page while the account's folders come down): a folder
+/// card's outline in grey, `lit` (0–1) the light passing over it, as `loading::sidebar_rows`.
+pub(crate) fn folder_skeleton(w: f32, h: f32, lit: f32) -> impl IntoElement {
+    let a = if theme::dark() { 0.10 + 0.08 * lit } else { 0.05 + 0.05 * lit };
+    canvas(|_, _, _| {}, move |b, _, window, _| {
+        if let Some(path) = plate_path(b.origin, w, h, 0.) { window.paint_path(path, ca(craft::N1000, a)); }
+    }).w(px(w)).h(px(h))
 }
 
 /// The frosted front: a sheet whose top steps down from a raised left part,

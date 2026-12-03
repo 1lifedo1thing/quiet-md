@@ -42,6 +42,7 @@ pub fn init(cx: &mut App) {
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx) } else if changed { rebuild(cx) }
+                if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -132,6 +133,14 @@ fn adopt_downloads(cx: &mut App) {
     });
     for key in linked { rt.states.insert(key, SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None }); }
     if adopted { rt.reconcile(); rt.refresh_account(true) }
+}
+
+/// iOS keeps every folder of the account on the device: one in the cloud and not here yet (just
+/// signed in, or made on a computer since) starts coming down at once, nothing to tap.
+fn join_all(cx: &mut App) {
+    if !matches!(cx.global::<Cloud>().status.account, AccountState::SignedIn { .. }) { return }
+    let libs: Vec<(String, String)> = cx.global::<Cloud>().status.elsewhere.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+    for (id, name) in libs { download(&id, super::default_place(&name), cx) }
 }
 
 /// The status from the runtime, the config and the sidebar's folders.

@@ -259,19 +259,18 @@ impl Workspace {
             Button::ghost(id).w(px(36.)).h(px(32.)).icon(if on { format!("{name}-filled") } else { name.to_string() }).selected(on).disabled(!enabled).tip(tip, None)
         };
         let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
-        // iOS: the account above 设置, always in reach, back to its folders (the cloud home) from anywhere.
+        // iOS: the account above 设置, where the desktop keeps it: avatar and name, opening its page (设置 › 同步).
         let account = crate::cloud::sync_first().then(|| match &crate::cloud::Cloud::status(cx).account {
             fdl_core::remote::cloud::status::AccountState::SignedIn { email, name, picture } => Some((if name.is_empty() { email.clone() } else { name.clone() }, picture.clone())),
             fdl_core::remote::cloud::status::AccountState::Expired { email } => Some((email.clone(), None)),
             _ => None,
         }).flatten().map(|(who, picture)| {
-            let at_home = self.view == View::Default;
             crate::design::focus::focusable(div().id("ft-account").h(px(ROW_H)).pl(px(6.)).pr(px(4.)).flex().items_center().rounded(px(ROW_R)).cursor_pointer()
                 .text_size(px(theme::ui_font())).line_height(px(20.)).text_color(Theme::sidebar_text())
-                .when(at_home, |d| d.bg(Theme::sidebar_hover())).hover(|s| s.bg(Theme::sidebar_hover()))
+                .hover(|s| s.bg(Theme::sidebar_hover()))
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(crate::design::Avatar::new(&who).picture(picture).sized(20.)))
                 .child(div().flex_1().min_w_0().truncate().child(who))
-                .on_click(cx.listener(|w, _, _, cx| { w.folder_current = None; w.show_view(View::Default, cx) })), ROW_R)
+                .on_click(cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Sync, cx))), ROW_R)
         });
         // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
         let footer = div()

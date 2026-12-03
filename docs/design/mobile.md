@@ -276,10 +276,11 @@ iOS 改为只用官方云同步（cloud-sync.md），不再走第 6 节的 iClou
 
 - **先登录**：首次打开是整屏登录页（`src/cloud/ui/mobile.rs` 的 `render_sign_in`）。登录后才进入应用。登录方式列在 `PROVIDERS` 里，目前只有 Google，Sign in with Apple 以后加一项即可。
 - **Google 登录**：和桌面版共用一套流程（`signin`：PKCE、本机回环端口、桌面 OAuth 客户端），只是页面开在 ASWebAuthenticationSession 弹层里（`src/ios_auth.rs`）。换取令牌后，端口把弹层带到 `quietmd://signed-in`，弹层自动关闭。不需要单独的 iOS OAuth 客户端。
-- **第一页是「文件夹」**（`render_cloud_home`，`phone_nav::Place::Home`）：
-  - 顶部是账户卡片：头像、名字、邮箱、用量。
-  - 下面先列「在这台 iPhone 上」，再列「只在云端」。轻点云端的文件夹，就下载到 App 的 Documents 并保持同步，下载完自动打开。
-  - iPad 侧栏底部常驻账户行（头像 + 名字），点它回到这一页。
+- **第一页是「文件夹」**（`render_cloud_home`，`phone_nav::Place::Home`）：账户里的文件夹，用和文件夹页一样的卡片宫格（手机两列，iPad 按页面宽度分列）。
+  - 登录后自动同步账户里的全部文件夹，不用点下载（`desktop::join_all`）。以后云端新出现、本机还没有的文件夹，也自动同步下来。
+  - 同步过程中，每个还没到的文件夹占一张骨架卡：和文件夹卡同一个轮廓（`folder_card::folder_skeleton`），一道微光扫过，不写 loading 文字。到了就原位换成真卡片。
+  - 云端也没有任何文件夹时才显示空状态，带「新建文件夹」：在本机建「笔记」并同步成新的云端文件夹。
+- **账户的位置和桌面一致**：侧栏（手机是抽屉）左下角，头像 + 名字，点开是账户页（设置 › 同步：用量、退出登录、注销账号）。手机的设置列表里也有「同步」。iOS 上的同步页不显示每个文件夹的开关：账户里的文件夹都保持同步。
 - **不建本地文档库**：iOS 不建默认库，也不放开始指南（`main.rs` 的 `local`），侧栏里也没有「添加文件夹」。
 - **引擎在 iOS 上**：
   - HTTP 走 NSURLSession（`url_session::NsHttp`）。
