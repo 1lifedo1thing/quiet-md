@@ -304,24 +304,27 @@ mod tests {
     }
 
     /// The Chinese guides are the English ones in other words: the same
-    /// documents and folders (ids, places, order), and only images the
-    /// English library brings along.
+    /// documents and folders (places, order), and only images the English
+    /// library brings along; but ids of their own, since both sets can be open
+    /// as two top-level folders (no id in two, `TopFolders::separate`).
     #[test]
     fn chinese_guides_match_the_english_ones() {
         // Each item's fields from the shards, but its path, times and the stamps.
-        let index = |files: &[(&str, &[u8])]| -> Vec<(String, serde_json::Value)> {
+        let index = |files: &[(&str, &[u8])]| -> Vec<(String, String)> {
             let mut v = vec![];
-            for (n, json) in files.iter().filter(|(n, _)| n.starts_with(".quiet/meta/") && !n.ends_with("/device.json")) {
+            for (_, json) in files.iter().filter(|(n, _)| n.starts_with(".quiet/meta/") && !n.ends_with("/device.json")) {
                 let shard: serde_json::Value = serde_json::from_slice(json).unwrap();
                 for (id, fields) in shard["items"].as_object().unwrap() {
                     let f: serde_json::Map<_, _> = fields.as_object().unwrap().iter().filter(|(k, _)| !matches!(k.as_str(), "created" | "modified" | "path")).map(|(k, w)| (k.clone(), w[0].clone())).collect();
-                    v.push((format!("{n} {id}"), f.into()));
+                    v.push((id.clone(), serde_json::Value::from(f).to_string()));
                 }
             }
-            v.sort_by(|a, b| a.0.cmp(&b.0));
             v
         };
-        assert_eq!(index(super::zh::FILES), index(super::FILES));
+        let fields = |v: Vec<(String, String)>| { let mut f: Vec<String> = v.into_iter().map(|(_, f)| f).collect(); f.sort(); f };
+        assert_eq!(fields(index(super::zh::FILES)), fields(index(super::FILES)));
+        let en: std::collections::HashSet<String> = index(super::FILES).into_iter().map(|(id, _)| id).collect();
+        assert!(index(super::zh::FILES).iter().all(|(id, _)| !en.contains(id)), "the Chinese guides' ids are their own");
         let names = |files: &[(&str, &[u8])]| files.iter().filter(|(n, _)| super::is_doc(n)).count();
         assert_eq!(names(super::zh::FILES), names(super::FILES));
         assert!(super::zh::FILES.iter().all(|(n, _)| !n.starts_with(".assets/")));
