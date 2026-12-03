@@ -3,6 +3,7 @@
 
 use crate::model::*;
 use crate::theme;
+use crate::themes::{self, Kind, LineStyle, Style};
 use gpui::Hsla;
 use std::fmt::Write;
 
@@ -12,70 +13,74 @@ pub struct Options<'a> {
     pub style: &'a crate::themes::Style,
 }
 
+/// The page's look, drawn from the craft base. `$key:value$` is a value a theme
+/// sets (`themes::PROPS` keys; `key|fallback` names what stands in when the theme
+/// leaves it unset): it stays as written while the theme and 文档字体 / 正文字号
+/// give what craft gives, so a craft document exports as it always has.
 const CSS: &str = r#"
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { margin: 0; color: #1f2225; font: 15px/22px -apple-system, "SF Pro Text", "PingFang SC", sans-serif; word-wrap: break-word; }
+body { margin: 0; color: $page.color:#1f2225$; font: $page.size:15px$/$page.line:22px$ $page.font:-apple-system, "SF Pro Text", "PingFang SC", sans-serif$; word-wrap: break-word; }
 .cover { height: 200px; margin-bottom: 24px; background-size: cover; background-position: center; border-radius: 12px; }
 .icon { font-size: 48px; line-height: 56px; margin-bottom: 8px; }
-h1.title { font-size: 21px; line-height: 27px; font-weight: 700; margin: 0 0 16px; padding-bottom: 16px; border-bottom: 1px solid rgba(0,0,0,0.045); }
-.b { margin: 13px 0; min-height: 22px; }
+h1.title { font-size: $title.size:21px$; line-height: $title.line:27px$; font-weight: $title.weight:700$; margin: 0 0 16px; padding-bottom: 16px; border-bottom: 1px solid rgba(0,0,0,0.045); }
+.b { margin: $p.gap:13px$ 0; min-height: $page.line:22px$; }
 .h { font-weight: 600; }
-.h1 { font-size: 21px; line-height: 27px; font-weight: 700; margin-top: 48px; margin-bottom: 16px; }
-.h2 { font-size: 19px; line-height: 25px; font-weight: 700; margin-top: 36px; margin-bottom: 16px; }
-.h3 { font-size: 18px; line-height: 24px; margin-top: 28px; margin-bottom: 12px; }
-.h4 { font-size: 16px; line-height: 25px; margin-top: 16px; margin-bottom: 16px; }
-.h5, .h6, .h7, .h8, .h9 { font-size: 15px; margin-top: 13px; }
+.h1 { font-size: $h1.size:21px$; line-height: $h1.line:27px$; font-weight: $h1.weight:700$; margin-top: $h1.mt:48px$; margin-bottom: $h1.mb:16px$; }
+.h2 { font-size: $h2.size:19px$; line-height: $h2.line:25px$; font-weight: $h2.weight:700$; margin-top: $h2.mt:36px$; margin-bottom: $h2.mb:16px$; }
+.h3 { font-size: $h3.size:18px$; line-height: $h3.line:24px$; margin-top: $h3.mt:28px$; margin-bottom: $h3.mb:12px$; }
+.h4 { font-size: $h4.size:16px$; line-height: $h4.line:25px$; margin-top: $h4.mt:16px$; margin-bottom: $h4.mb:16px$; }
+.h5, .h6, .h7, .h8, .h9 { font-size: $h5.size:15px$; margin-top: $h5.mt:13px$; }
 .hn { margin-right: 6px; color: #737477; }
-.li { display: flex; margin: 13px 0; }
-.mk { flex: none; min-width: 18px; margin-right: 6px; color: #1f2225; white-space: nowrap; }
-.dot { flex: none; width: 24px; display: flex; padding-left: 5px; align-items: center; height: 22px; }
-.dot i { display: block; width: 5px; height: 5px; border-radius: 50%; background: #1f2225; }
-.dot i.d1 { background: none; border: 1px solid #1f2225; }
+.li { display: flex; margin: $p.gap:13px$ 0; }
+.mk { flex: none; min-width: 18px; margin-right: 6px; color: $number.color|inherit:#1f2225$; white-space: nowrap; }
+.dot { flex: none; width: 24px; display: flex; padding-left: 5px; align-items: center; height: $page.line:22px$; }
+.dot i { display: block; width: 5px; height: 5px; border-radius: 50%; background: $bullet.color|page.color:#1f2225$; }
+.dot i.d1 { background: none; border: 1px solid $bullet.color|page.color:#1f2225$; }
 .dot i.d2 { border-radius: 1px; width: 4.5px; height: 4.5px; }
-.box { flex: none; width: 17px; height: 17px; margin: 2.5px 8px 0 0; border: 1px solid rgba(0,0,0,0.22); border-radius: 5px; }
-.box.on { background: #3a85f7; border-color: #3a85f7; position: relative; }
-.box.on::after { content: ""; position: absolute; left: 5px; top: 2px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.done { color: rgba(31,34,37,0.5); text-decoration: line-through; }
+.box { flex: none; width: $task.size:17px$; height: $task.size:17px$; margin: 2.5px 8px 0 0; border: 1px solid $task.border|page.color:rgba(0,0,0,0.22)$; border-radius: $task.radius:5px$; }
+.box.on { background: $task.checked|transparent:#3a85f7$; border-color: $task.checked|task.border:#3a85f7$; position: relative; }
+.box.on::after { content: ""; position: absolute; left: 5px; top: 2px; width: 4px; height: 8px; border: solid $task.check|currentColor:#fff$; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.done { color: $done.color|inherit:rgba(31,34,37,0.5)$; text-decoration: $done.strike:line-through$; }
 .lb { flex: 1; min-width: 0; }
 .lb > .li:first-child, .lb > .b:first-child { margin-top: 0; }
-.kids { padding-left: 25px; }
-.quote { border-left: 4px solid rgba(31,34,37,0.82); padding-left: 12px; margin: 13px 0; }
-.callout { display: flex; border: 1px solid; border-radius: 4px; padding: 12px 14px; margin: 16px 0; }
+.kids { padding-left: $list.indent:25px$; }
+.quote { border-left: $quote.bar:4px$ solid $quote.bar-color|page.color:rgba(31,34,37,0.82)$; padding-left: $quote.indent:12px$; margin: $p.gap:13px$ 0; }
+.callout { display: flex; border: $callout.border:1px$ solid; border-radius: $callout.radius:4px$; padding: $callout.pad-y:12px$ $callout.pad-x:14px$; margin: 16px 0; }
 .callout .em { flex: none; width: 22px; margin-right: 10px; font-size: 18px; }
 .callout .cb { flex: 1; min-width: 0; }
 .callout .cb > :first-child { margin-top: 0; } .callout .cb > :last-child { margin-bottom: 0; }
-pre { margin: 16px 0; padding: 12px 16px; background: #fbfbfb; border: 1px solid #eaebeb; border-radius: 6px; font: 13px/20px ui-monospace, "SF Mono", Menlo, monospace; color: #4c4d50; white-space: pre-wrap; word-break: break-all; }
-.cap { margin-top: -8px; margin-bottom: 13px; font-size: 13px; line-height: 20px; font-weight: 300; color: #7e8287; text-align: center; }
+pre { margin: 16px 0; padding: 12px 16px; background: $pre.bg|transparent:#fbfbfb$; border: 1px solid $pre.border|transparent:#eaebeb$; border-radius: $pre.radius:6px$; font: $pre.size:13px$/$pre.line:20px$ $pre.font:ui-monospace, "SF Mono", Menlo, monospace$; color: $pre.color|inherit:#4c4d50$; white-space: pre-wrap; word-break: break-all; }
+.cap { margin-top: -8px; margin-bottom: $p.gap:13px$; font-size: 13px; line-height: 20px; font-weight: 300; color: #7e8287; text-align: center; }
 .lang { font-size: 12px; color: #737477; margin-bottom: 6px; font-family: -apple-system, "PingFang SC", sans-serif; }
 hr { border: none; height: 2px; margin: 11px 0; background: radial-gradient(circle, rgba(31,34,37,0.5) 0.75px, transparent 1px) 0 0 / 5px 2px repeat-x; }
-.img { margin: 13px 0; }
-.board { margin: 13px 0; text-align: center; } .board svg { max-width: 100%; height: auto; vertical-align: top; }
+.img { margin: $p.gap:13px$ 0; }
+.board { margin: $p.gap:13px$ 0; text-align: center; } .board svg { max-width: 100%; height: auto; vertical-align: top; }
 .img img { max-width: 100%; vertical-align: top; border-radius: 5px; }
 .img .cap { margin-top: 6px; }
 .crop { display: inline-block; overflow: hidden; max-width: 100%; vertical-align: top; border-radius: 5px; }
 .crop img { max-width: none; border-radius: 0; }
 table { border-collapse: separate; border-spacing: 0; margin: 16px 0; table-layout: fixed; max-width: 100%; }
-td, th { border-right: 1px solid rgba(0,0,0,0.09); border-bottom: 1px solid rgba(0,0,0,0.09); padding: 9px 10px; font-size: 14px; line-height: 20px; vertical-align: top; text-align: left; font-weight: normal; }
-tr:first-child > * { border-top: 1px solid rgba(0,0,0,0.09); }
-tr > :first-child { border-left: 1px solid rgba(0,0,0,0.09); }
+td, th { border-right: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; border-bottom: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; padding: 9px 10px; font-size: $table.size:14px$; line-height: $table.line-height:20px$; vertical-align: top; text-align: left; font-weight: normal; }
+tr:first-child > * { border-top: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; }
+tr > :first-child { border-left: 1px solid $table.line|page.color:rgba(0,0,0,0.09)$; }
 tr:first-child > :first-child { border-top-left-radius: 5px; } tr:first-child > :last-child { border-top-right-radius: 5px; }
 tr:last-child > :first-child { border-bottom-left-radius: 5px; } tr:last-child > :last-child { border-bottom-right-radius: 5px; }
-td > .b, th > .b, td > .li, th > .li { margin: 0; min-height: 20px; }
-th { background: #f8f8f8; }
-.grid { display: flex; gap: 16px; margin: 13px 0; }
+td > .b, th > .b, td > .li, th > .li { margin: 0; min-height: $table.line-height:20px$; }
+th { background: $th.bg|transparent:#f8f8f8$; }
+.grid { display: flex; gap: 16px; margin: $p.gap:13px$ 0; }
 .col { min-width: 0; }
-.subpages { border: 1px solid rgba(0,0,0,0.08); border-radius: 5px; padding: 4px; margin: 13px 0; }
+.subpages { border: 1px solid rgba(0,0,0,0.08); border-radius: 5px; padding: 4px; margin: $p.gap:13px$ 0; }
 .subpages div { padding: 4px 8px; font-size: 14px; line-height: 22px; }
-.countdown { display: flex; justify-content: center; align-items: flex-start; padding: 20px 0 16px; margin: 13px 0; border: 1px solid rgba(0,0,0,0.08); border-radius: 5px; color: var(--cd); }
+.countdown { display: flex; justify-content: center; align-items: flex-start; padding: 20px 0 16px; margin: $p.gap:13px$ 0; border: 1px solid rgba(0,0,0,0.08); border-radius: 5px; color: var(--cd); }
 .countdown span { display: flex; flex-direction: column; align-items: center; }
 .countdown span b { min-width: 40px; padding: 0 6px; height: 52px; line-height: 52px; border-radius: 8px; background: var(--cd); color: #fff; font-size: 26px; text-align: center; }
 .countdown span i { margin-top: 4px; font-style: normal; font-size: 13px; line-height: 20px; }
 .countdown .sep { width: 16px; height: 54px; line-height: 46px; font-size: 28px; text-align: center; }
-.raw { margin: 13px 0; padding: 8px 12px; background: #f7f7f7; border-radius: 5px; color: #737477; font-size: 13px; }
-code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.875em; background: #f8f8f8; border: 1px solid #e2e3e3; border-radius: 3px; padding: 0 3.5px; }
-a { color: #0f5492; text-decoration: underline; text-underline-offset: 2px; }
-.mathb { margin: 13px 0; text-align: center; }
+.raw { margin: $p.gap:13px$ 0; padding: 8px 12px; background: #f7f7f7; border-radius: 5px; color: #737477; font-size: 13px; }
+code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.875em; background: $code.bg|transparent:#f8f8f8$; border: 1px solid $code.border|transparent:#e2e3e3$; border-radius: $code.radius:3px$; padding: 0 $code.pad:3.5px$; }
+a { color: $a.color|inherit:#0f5492$; text-decoration: $a.underline:underline$; text-underline-offset: 2px; }
+.mathb { margin: $p.gap:13px$ 0; text-align: center; }
 .bgb { border-radius: 3px; margin: 0 -7px; padding: 9px 7px; }
 "#;
 
@@ -84,10 +89,9 @@ pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|
 
 fn page(doc: &Document, opts: &Options) -> String {
     let title = crate::settings::display_title(&doc.title.text);
-    let theme_css = theme_css(opts.style);
+    let sheet = sheet(opts.style);
     let mut out = String::new();
-    let _ = write!(out, "<!DOCTYPE html>
-<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{CSS}{theme_css}</style></head><body>", esc(&title));
+    let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{sheet}</style></head><body>", esc(&title));
     if let Some(c) = &doc.cover
         && let Some(uri) = data_uri(&c.src)
     {
@@ -103,96 +107,117 @@ fn page(doc: &Document, opts: &Options) -> String {
     out
 }
 
-fn theme_css(style: &crate::themes::Style) -> String {
-    let mut out = String::new();
-    let page_color = style.color("page.color").unwrap_or_else(|| style.token("text"));
-    let page_bg = style.color("page.bg").unwrap_or_else(|| style.token("bg_body"));
-    let _ = write!(out, "body{{background-color:{};color:{};font-family:{};font-size:{}px;line-height:{}px;max-width:{}px;margin-left:auto;margin-right:auto;}}",
-        css(page_bg), css(page_color), css_font(style.font("page.font")), css_num(style.num("page.size")), css_num(style.num("page.line")), css_num(style.num("page.width")));
-    let title_color = style.color("title.color").unwrap_or(page_color);
-    let _ = write!(out, "h1.title{{font-family:{};font-size:{}px;line-height:{}px;font-weight:{};color:{};}}",
-        css_font(style.font("title.font")), css_num(style.num("title.size")), css_num(style.num("title.line")), css_num(style.num("title.weight")), css(title_color));
-    for level in 1..=9 {
-        let key = format!("h{level}");
-        let _ = write!(out, ".{key}{{font-family:{};font-size:{}px;line-height:{}px;font-weight:{};margin-top:{}px;margin-bottom:{}px;}}",
-            css_font(style.font(&format!("{key}.font"))),
-            css_num(style.num(&format!("{key}.size"))),
-            css_num(style.num(&format!("{key}.line"))),
-            css_num(style.num(&format!("{key}.weight"))),
-            css_num(style.num(&format!("{key}.mt"))),
-            css_num(style.num(&format!("{key}.mb"))));
-        if let Some(color) = style.color(&format!("{key}.color")) {
-            let _ = write!(out, ".{key}{{color:{}}}", css(color));
-        }
+
+/// The stylesheet for theme `st` at the reader's 文档字体 and 正文字号: `CSS` with each
+/// value the theme changes from craft's filled in, then what `CSS` doesn't set.
+fn sheet(st: &Style) -> String {
+    let base = Style::plain(false);
+    let v = Values { st, base: &base };
+    let mut out = String::with_capacity(CSS.len() + 512);
+    let mut rest = CSS;
+    while let Some(i) = rest.find('$') {
+        out.push_str(&rest[..i]);
+        let (slot, after) = rest[i + 1..].split_once('$').unwrap_or((&rest[i + 1..], ""));
+        let (key, literal) = slot.split_once(':').unwrap_or((slot, ""));
+        out.push_str(&v.slot(key, literal).unwrap_or_else(|| literal.to_string()));
+        rest = after;
     }
-    let gap = css_num(style.num("p.gap"));
-    let line = css_num(style.num("page.line"));
-    let _ = write!(out, ".b{{margin:0 0 {gap}px;min-height:{line}px;}}.li{{margin:0 0 {gap}px;}}.kids{{padding-left:{}px;}}.quote{{border-left-width:{}px;border-left-style:solid;border-left-color:{};padding-left:{}px;margin:{}px 0;font-style:{};}}",
-        css_num(style.num("list.indent")),
-        css_num(style.num("quote.bar")),
-        css(style.color("quote.bar-color").unwrap_or(page_color)),
-        css_num(style.num("quote.indent")),
-        gap,
-        if style.flag("quote.italic") { "italic" } else { "normal" });
-    css_rule_color(&mut out, "strong", "color", style.color("strong.color"));
-    let _ = write!(out, "strong{{font-weight:{}}}", css_num(style.num("strong.weight")));
-    css_rule_color(&mut out, "a", "color", style.color("a.color"));
-    let _ = write!(out, "a{{text-decoration:{};}}", if style.flag("a.underline") { "underline" } else { "none" });
-    css_rule_color(&mut out, "a", "text-decoration-color", style.color("a.underline-color"));
-    css_rule_color(&mut out, "code", "color", style.color("code.color"));
-    css_rule_color(&mut out, "code", "background-color", style.color("code.bg"));
-    css_rule_color(&mut out, "code", "border-color", style.color("code.border"));
-    let _ = write!(out, "code{{border-radius:{}px;padding-left:{}px;}}",
-        css_num(style.num("code.radius")), css_num(style.num("code.pad")));
-    css_rule_color(&mut out, "pre", "color", style.color("pre.color"));
-    css_rule_color(&mut out, "pre", "background-color", style.color("pre.bg"));
-    css_rule_color(&mut out, "pre", "border-color", style.color("pre.border"));
-    let _ = write!(out, "pre{{font-family:{};font-size:{}px;line-height:{}px;border-radius:{}px;margin:{}px 0;}}",
-        css_font(style.font("pre.font")), css_num(style.num("pre.size")), css_num(style.num("pre.line")),
-        css_num(style.num("pre.radius")), gap);
-    let number_color = style.color("number.color").unwrap_or(page_color);
-    let bullet_color = style.color("bullet.color").unwrap_or(page_color);
-    let _ = write!(out, ".mk{{color:{}}}.dot i{{background-color:{};border-color:{}}}",
-        css(number_color), css(bullet_color), css(bullet_color));
-    let task_size = css_num(style.num("task.size"));
-    let task_checked = style.color("task.checked").unwrap_or_else(|| style.token("primary"));
-    let task_check = style.color("task.check").unwrap_or_else(|| crate::theme::rgbaf(255, 255, 255, 1.));
-    let _ = write!(out, ".box{{width:{task_size}px;height:{task_size}px;border-radius:{}px;}}", css_num(style.num("task.radius")));
-    css_rule_color(&mut out, ".box", "border-color", style.color("task.border"));
-    let _ = write!(out, ".box.on{{background-color:{};border-color:{};color:{};}}",
-        css(task_checked), css(task_checked), css(task_check));
-    let _ = write!(out, ".box.on::after{{border-color:currentColor;}}.done{{text-decoration:{};}}",
-        if style.flag("done.strike") { "line-through" } else { "none" });
-    css_rule_color(&mut out, ".done", "color", style.color("done.color"));
-    let line_style = match style.line("hr.style") {
-        crate::themes::LineStyle::Dotted => "dotted",
-        crate::themes::LineStyle::Solid => "solid",
-        crate::themes::LineStyle::Dashed => "dashed",
-    };
-    let _ = write!(out, "hr{{height:0;border:none;border-top:{}px {} {};background:none;}}",
-        css_num(style.num("hr.width")), line_style, css(style.color("hr.color").unwrap_or(page_color)));
-    let table_size = css_num(style.num("table.size"));
-    let table_line = css_num(style.num("table.line-height"));
-    let table_border = style.color("table.line").unwrap_or(page_color);
-    let table_radius = css_num(style.num("table.radius"));
-    let _ = write!(out, "table{{font-size:{table_size}px;line-height:{table_line}px;border-radius:{table_radius}px;margin:{}px 0;}}td,th{{border-color:{};font-size:{table_size}px;line-height:{table_line}px;}}th{{background-color:{};}}tr:first-child>:first-child{{border-top-left-radius:{table_radius}px;}}tr:first-child>:last-child{{border-top-right-radius:{table_radius}px;}}tr:last-child>:first-child{{border-bottom-left-radius:{table_radius}px;}}tr:last-child>:last-child{{border-bottom-right-radius:{table_radius}px;}}",
-        gap, css(table_border), css(style.color("th.bg").unwrap_or_else(|| style.token("table_header"))));
-    let callout_radius = css_num(style.num("callout.radius"));
-    let callout_border = css_num(style.num("callout.border"));
-    let _ = write!(out, ".callout{{border-radius:{callout_radius}px;border-width:{callout_border}px;padding-top:{}px;padding-left:{}px;margin:{}px 0;}}",
-        css_num(style.num("callout.pad-y")), css_num(style.num("callout.pad-x")), gap);
-    let _ = write!(out, ".grid,.img,.subpages,.mathb{{margin:{}px 0;}}", gap);
+    out.push_str(rest);
+    v.extra(&mut out);
     out
 }
 
-fn css_rule_color(out: &mut String, selector: &str, property: &str, color: Option<Hsla>) {
-    if let Some(color) = color {
-        let _ = write!(out, "{selector}{{{property}:{}}}", css(color));
+struct Values<'a> { st: &'a Style, base: &'a Style }
+
+impl Values<'_> {
+    /// What slot `key` (`key|fallback`) holds for this theme, `None` while it gives what craft gives.
+    fn slot(&self, key: &str, literal: &str) -> Option<String> {
+        let (key, fallback) = key.split_once('|').unwrap_or((key, "inherit"));
+        let (st, base) = (self.st, self.base);
+        let kind = themes::PROPS.iter().find(|p| p.key == key).map(|p| p.kind)?;
+        match kind {
+            Kind::Color => {
+                let c = st.color(key);
+                if rgba8(c) == rgba8(base.color(key)) { return None }
+                Some(match c { Some(c) => css(c), None => match fallback.contains('.') { true => st.color(fallback).map_or_else(|| "inherit".into(), css), false => fallback.into() } })
+            }
+            Kind::Font => {
+                let f = if key == "pre.font" { st.font(key) } else { themes::doc_font_in(st, key) };
+                (f != base.font(key)).then(|| font_stack(f, key == "pre.font"))
+            }
+            Kind::Len | Kind::Weight => {
+                let own = st.num(key) != base.num(key);
+                let lit = literal.strip_suffix("px").and_then(|n| n.parse::<f32>().ok());
+                // a type metric keeps the page's own size until the theme changes it, and follows 正文字号 like the note
+                let n = match lit {
+                    Some(lit) if scaled(key) => themes::doc_len_in(st, if own { st.num(key) } else { lit }),
+                    _ if own => st.num(key),
+                    _ => return None,
+                };
+                if !own && Some(n) == lit { return None }
+                Some(if literal.ends_with("px") { format!("{}px", css_num(n)) } else { css_num(n) })
+            }
+            Kind::Strike => (st.flag(key) != base.flag(key)).then(|| if st.flag(key) { "line-through" } else { "none" }.into()),
+            Kind::Underline => (st.flag(key) != base.flag(key)).then(|| if st.flag(key) { "underline" } else { "none" }.into()),
+            _ => None,
+        }
+    }
+
+    /// Values `CSS` leaves to the browser (or sets once for every level), written out where the theme or the reader's settings differ from craft's.
+    fn extra(&self, out: &mut String) {
+        let (st, base) = (self.st, self.base);
+        let len = |k: &str| themes::doc_len_in(st, st.num(k));
+        let body = themes::doc_font_in(st, "page.font");
+        if rgba8(st.color("page.bg")) != rgba8(base.color("page.bg")) && let Some(c) = st.color("page.bg") {
+            let _ = write!(out, "body{{background:{}}}", css(c));
+        }
+        let mut rule = |sel: &str, decls: Vec<(&str, Option<String>)>| {
+            let decls: Vec<_> = decls.into_iter().filter_map(|(p, v)| v.map(|v| format!("{p}:{v}"))).collect();
+            if !decls.is_empty() { let _ = write!(out, "{sel}{{{}}}", decls.join(";")); }
+        };
+        let font = |k: &str| { let f = themes::doc_font_in(st, k); (f != body).then(|| font_stack(f, false)) };
+        let color = |k: &str| st.color(k).filter(|c| rgba8(Some(*c)) != rgba8(base.color(k))).map(css);
+        rule("h1.title", vec![("font-family", font("title.font")), ("color", color("title.color"))]);
+        for l in 1..=9 {
+            let h = |p: &str| format!("h{l}.{p}");
+            // `.h5` sets h5 … h9 together, and h3 … h9 take `.h`'s weight: a level that differs is written on its own
+            let differs = |p: &str, n: f32| (l > 5 && st.num(&h(p)) != st.num(&format!("h5.{p}"))).then(|| format!("{}px", css_num(n)));
+            let weight = (l > 2 && st.num(&h("weight")) != base.num(&h("weight"))).then(|| css_num(st.num(&h("weight"))));
+            let line = (l >= 5 && len(&h("line")) != len("page.line")).then(|| format!("{}px", css_num(len(&h("line")))));
+            rule(&format!(".h{l}"), vec![
+                ("font-family", font(&h("font"))), ("color", color(&h("color"))), ("font-weight", weight), ("line-height", line),
+                ("font-size", differs("size", len(&h("size")))), ("margin-top", differs("mt", st.num(&h("mt")))),
+                ("margin-bottom", (l >= 5 && st.num(&h("mb")) != st.num("p.gap")).then(|| format!("{}px", css_num(st.num(&h("mb")))))),
+            ]);
+        }
+        rule("strong", vec![("font-weight", (st.num("strong.weight") != 700.).then(|| css_num(st.num("strong.weight")))), ("color", color("strong.color"))]);
+        rule("em", vec![("color", color("em.color"))]);
+        rule("code", vec![("color", color("code.color"))]);
+        rule("a", vec![("text-decoration-color", color("a.underline-color"))]);
+        rule(".quote", vec![("color", color("quote.color")), ("font-style", st.flag("quote.italic").then(|| "italic".into()))]);
+        let hr = |s: &Style| (s.line("hr.style"), s.num("hr.width"), rgba8(s.color("hr.color")));
+        if hr(st) != hr(base) {
+            let style = match st.line("hr.style") { LineStyle::Dotted => "dotted", LineStyle::Solid => "solid", LineStyle::Dashed => "dashed" };
+            let c = st.color("hr.color").or(st.color("page.color")).map(css).unwrap_or_default();
+            let _ = write!(out, "hr{{height:0;background:none;border-top:{}px {style} {c}}}", css_num(st.num("hr.width")));
+        }
     }
 }
 
-fn border_hue(name: &str) -> &str {
-    name.strip_prefix("light-").or_else(|| name.strip_prefix("medium-")).unwrap_or(name)
+/// A colour as a theme file writes it (8 bits a channel), to compare.
+fn rgba8(c: Option<Hsla>) -> Option<[u8; 4]> { c.map(|c| { let c = c.to_rgb(); [c.r, c.g, c.b, c.a].map(|v| (v * 255.).round() as u8) }) }
+
+/// Type metrics, which 正文字号 scales.
+fn scaled(key: &str) -> bool { key.ends_with(".size") && key != "task.size" || key.ends_with(".line") || key == "table.line-height" }
+
+/// Family `f` with fallbacks for what it lacks (CJK, or a monospace face).
+fn font_stack(f: &str, mono: bool) -> String {
+    let fallback = if mono { "ui-monospace, Menlo, monospace" } else { "-apple-system, \"PingFang SC\", sans-serif" };
+    match f {
+        themes::SYSTEM => fallback.into(),
+        ".AppleSystemUIFontMonospaced" => "ui-monospace, \"SF Mono\", Menlo, monospace".into(),
+        _ => format!("{}, {fallback}", css_font(f)),
+    }
 }
 
 struct Writer<'a> {
@@ -280,8 +305,11 @@ impl Writer<'_> {
                 out.push_str("</div>");
             }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
-                let fill = bg.as_ref().and_then(|c| self.opts.style.named("callout", &c.0)).unwrap_or(theme::c(theme::craft::O50));
-                let line = border.as_ref().and_then(|c| self.opts.style.named("border", border_hue(&c.0))).unwrap_or(theme::c(theme::craft::O200));
+                // no colour of its own: what the editor draws, the feishu base's light orange or craft's
+                let st = self.opts.style;
+                let (fill, line) = if st.feishu { (st.named("callout", "light-orange"), st.callout_border("orange")) } else { (None, None) };
+                let fill = bg.as_ref().and_then(|c| st.named("callout", &c.0)).or(fill).unwrap_or(theme::c(theme::craft::O50));
+                let line = border.as_ref().and_then(|c| st.callout_border(&c.0)).or(line).unwrap_or(theme::c(theme::craft::O200));
                 let color = text_color.as_ref().and_then(|c| self.opts.style.named("color", &c.0)).map(|c| format!("color:{};", css(c))).unwrap_or_default();
                 let _ = write!(
                     out,
@@ -643,19 +671,29 @@ mod tests {
         assert!(h.contains("href=\"https://e.x\""));
     }
 
+    /// Craft exports as the page always has; another theme fills in its own values, the feishu base drawing its checkbox unfilled.
     #[test]
-    fn export_css_uses_resolved_theme_typography() {
-        let (style, _, _) = crate::themes::parse(include_str!("../assets/themes/notion.css"), &[]).unwrap();
-        let css = crate::theme::light(|| theme_css(&style));
-        assert!(css.contains("body{background-color:#ffffff;color:#37352f;font-family:system-ui, -apple-system, sans-serif;font-size:16px;line-height:24px;max-width:708px;"));
-        assert!(css.contains("h1.title{font-family:system-ui, -apple-system, sans-serif;font-size:40px;line-height:48px;font-weight:700;color:#37352f;}"));
-        assert!(css.contains(".h1{font-family:system-ui, -apple-system, sans-serif;font-size:30px;line-height:39px;font-weight:600;margin-top:32px;margin-bottom:4px;}"));
-        assert!(css.contains(".quote{border-left-width:3px;border-left-style:solid;border-left-color:#37352f;padding-left:17px;margin:8px 0;font-style:normal;}"));
-        assert!(css.contains("code{border-radius:4px;padding-left:5px;}"));
-        assert!(css.contains("table{font-size:14px;line-height:20px;border-radius:0px;margin:8px 0;}"));
-        assert!(css.contains(".callout{border-radius:4px;border-width:0px;padding-top:16px;padding-left:12px;margin:8px 0;}"));
+    fn export_css_follows_the_theme() {
+        let literal = |s: &str| { let mut out = String::new(); for (i, part) in s.split('$').enumerate() { out.push_str(if i % 2 == 1 { part.split_once(':').map_or(part, |p| p.1) } else { part }) } out };
+        assert_eq!(crate::theme::light(|| sheet(&Style::plain(false))), literal(CSS));
+        let (craft, _, _) = themes::parse(include_str!("../assets/themes/craft.css"), &[]).unwrap();
+        assert_eq!(crate::theme::light(|| sheet(&craft)), literal(CSS));
+        assert!(literal(CSS).contains("font: 15px/22px -apple-system, \"SF Pro Text\", \"PingFang SC\", sans-serif;"));
+        let (notion, _, _) = themes::parse(include_str!("../assets/themes/notion.css"), &[]).unwrap();
+        let css = crate::theme::light(|| sheet(&notion));
+        assert!(css.contains("body { margin: 0; color: #37352f; font: 16px/24px"), "{css}");
+        assert!(css.contains("h1.title { font-size: 40px; line-height: 48px;"));
+        assert!(css.contains(".h1 { font-size: 30px; line-height: 39px; font-weight: 600; margin-top: 32px; margin-bottom: 4px; }"));
+        assert!(css.contains(".b { margin: 8px 0; min-height: 24px; }"));
+        assert!(!css.contains("max-width: 708px") && !css.contains('$'));
         let mut text = RichText::default();
         text.push("red", Marks { text_color: Some(ColorName("red".into())), ..Default::default() });
-        assert!(inline(&text, &style).contains("color:#d44c47;"));
+        assert!(inline(&text, &notion).contains("color:#d44c47;"));
+        let feishu = Style::plain(true);
+        let css = crate::theme::light(|| sheet(&feishu));
+        assert!(css.contains(".box.on { background: transparent;"), "{css}");
+        assert!(css.contains("hr{height:0;background:none;border-top:1px solid"));
     }
+
 }
+
