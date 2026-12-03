@@ -360,3 +360,61 @@ fn an_export_writes_large_files_in_pieces() {
     assert_eq!(vfs::read(dest.join(".assets/大.mov")).unwrap(), big);
     assert_eq!(vfs::read_to_string(dest.join("a.md")).unwrap(), "a");
 }
+
+/// A folder on disk whose `settle` fails from the `n`th on (the power going before the batch reached the disk).
+struct Cut { dir: Dir, n: usize, calls: std::cell::Cell<usize> }
+
+impl Folder for Cut {
+    fn list(&self) -> Result<Vec<Local>> { self.dir.list() }
+    fn read(&self, p: &str) -> Result<Vec<u8>> { self.dir.read(p) }
+    fn write(&self, p: &str, b: &[u8]) -> Result<()> { self.dir.write(p, b) }
+    fn remove(&self, p: &str) -> Result<()> { self.dir.remove(p) }
+    fn exists(&self, p: &str) -> bool { self.dir.exists(p) }
+    fn write_batched(&self, p: &str, b: &[u8]) -> Result<()> { self.dir.write_batched(p, b) }
+    fn settle(&self, paths: &[String]) -> Result<()> {
+        self.calls.set(self.calls.get() + 1);
+        if self.calls.get() >= self.n { return Err(Error::Local("power cut".into())) }
+        self.dir.settle(paths)
+    }
+}
+
+#[test]
+fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    let pic = |i: usize| { let mut v = vec![i as u8; 400 * 1024]; v[0] = 0x89; v };
+    let f = Dir(a.root.clone());
+    for i in 0..60 { f.write(&format!(".assets/p{i:02}.png"), &pic(i)).unwrap() }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let flaky = Arc::new(Flaky { cloud: cloud.clone(), left: std::sync::Mutex::new(None), asked: Default::default() });
+    let run = Run { http: flaky.clone(), ..b.run() };
+    // The first batch settles; the second is written, and the power goes before it settles.
+    let cut = Cut { dir: Dir(b.root.clone()), n: 2, calls: Default::default() };
+    assert!(sync_in(&run, &b.link(), &cut, false, &|| false, &|_, _, _| {}).is_err());
+    let asked = flaky.asked.lock().unwrap().clone();
+    assert!(asked.len() >= 2, "{} batches", asked.len());
+    let shas = |i: usize| -> HashSet<String> { asked[i].iter().cloned().collect() };
+    let (first, second) = (shas(0), shas(1));
+    let writing = State::load(&b.home.state_dir("k")).unwrap().writing;
+    assert_eq!(writing.len(), second.len());
+    // What the drive lost: one of that batch gone, one torn.
+    let mut lost = writing.iter();
+    let (gone, torn) = (lost.next().unwrap().clone(), lost.next().unwrap().clone());
+    vfs::remove_file(b.root.join(&gone)).unwrap();
+    vfs::write(b.root.join(&torn), b"\x89half").unwrap();
+
+    flaky.asked.lock().unwrap().clear();
+    let r = sync_in(&run, &b.link(), &Dir(b.root.clone()), false, &|| false, &|_, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    let again: HashSet<String> = flaky.asked.lock().unwrap().iter().flatten().cloned().collect();
+    // That batch comes again, whole; the one that settled doesn't.
+    assert!(second.is_subset(&again), "the cut batch wasn't fetched again");
+    assert!(first.is_disjoint(&again), "a settled batch was fetched again");
+    assert!(State::load(&b.home.state_dir("k")).unwrap().writing.is_empty());
+    let all = b.files_raw();
+    for i in 0..60 { assert_eq!(all[&format!(".assets/p{i:02}.png")], pic(i)) }
+    assert!(!all.keys().any(|p| p.ends_with(".tmp")));
+}

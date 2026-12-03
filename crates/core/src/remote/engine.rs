@@ -146,6 +146,11 @@ pub trait Folder {
     fn exists(&self, path: &str) -> bool;
     /// [`write`](Self::write) of contents that come in pieces: `fill` hands each to the
     /// writer it gets. A folder on disk writes them as they come (a large download).
+    /// [`write`](Self::write) as one of a batch: whole or not at all, but not yet pushed to the
+    /// disk; [`settle`](Self::settle) does that for the batch at once (a first download's).
+    fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> { self.write(path, bytes) }
+    /// The files of a batch written with [`write_batched`](Self::write_batched) pushed to the disk together.
+    fn settle(&self, _paths: &[String]) -> Result<()> { Ok(()) }
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
         let mut all = vec![];
         fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
@@ -192,6 +197,22 @@ impl Folder for Dir {
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         crate::store::write_atomic(&p, bytes).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
+    }
+
+    /// Ordered before its rename (a power cut leaves no file or the whole one, never a torn one),
+    /// without waiting for the drive: that is `settle`'s, once for the batch.
+    fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let p = self.0.join(path);
+        if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
+        crate::store::write_atomic_with(&p, bytes, false, crate::store::Flush::Ordered).map_err(|e| Error::Local(format!("{}: {e}", p.display())))
+    }
+
+    /// The batch's folders' entries ordered, then one full sync, which takes the drive's cache with it.
+    fn settle(&self, paths: &[String]) -> Result<()> {
+        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).collect();
+        let sync = |d: &Path, flush| vfs::File::open(d).and_then(|f| crate::store::sync_file(&f, flush)).map_err(|e| local(d, e));
+        for d in &dirs { sync(d, crate::store::Flush::Ordered)? }
+        sync(&self.0, crate::store::Flush::Full)
     }
 
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
@@ -252,6 +273,10 @@ pub struct State {
     /// another device overwriting the change in a conflict ([`KEPT_MINE`]).
     #[serde(default)]
     pub mine: BTreeMap<String, (Option<Sha>, Sha)>,
+    /// A first download's batch being written and not yet settled on the disk: after a power cut
+    /// these files are not trusted (taken from the remote again), the batches before them are.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub writing: BTreeSet<String>,
 }
 
 /// A commit-message trailer naming a file whose conflict the committing
@@ -439,7 +464,9 @@ pub fn sync(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Option
 enum Act { Take(Option<Sha>), Push, Merge(Sha) }
 
 fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut State, o: &Options, out: &mut Outcome) -> Result<()> {
-    let ours = scan(folder, state)?;
+    let mut ours = scan(folder, state)?;
+    // A batch a power cut may have left unsettled: as if not here yet, so it comes again.
+    for p in &state.writing { ours.remove(p); }
     let head = remote.head(&state.branch)?;
     // The branch is gone (or the repository emptied) after syncing with it:
     // start over as on a first sync with an empty remote, uploading all.
@@ -513,20 +540,30 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // here, and large ones a piece at a time: the folder is never in memory at once (a phone
     // with 450 MB to come), and what arrived is on disk as the library has it, so a download
     // cut short (no network, the app stopped) goes on from there without fetching it again.
-    let mut batches: HashMap<usize, Vec<Sha>> = HashMap::new();
+    // Each batch is written, then settled on the disk at once (not file by file: a thousand full
+    // syncs cost a phone many seconds); its paths are noted as being written until it has settled.
+    let mut batches: HashMap<usize, (Vec<Sha>, Vec<String>)> = HashMap::new();
     {
-        let (mut start, mut cur, mut size, mut queued) = (0, Vec::<Sha>::new(), 0u64, HashSet::new());
-        for (i, (_, act)) in acts.iter().enumerate() {
+        let (mut start, mut cur, mut paths, mut size, mut queued) = (0, Vec::<Sha>::new(), Vec::<String>::new(), 0u64, HashSet::new());
+        for (i, (p, act)) in acts.iter().enumerate() {
             let Act::Take(Some(sha)) = act else { continue };
             let Some(&n) = sizes.get(sha) else { continue };
             if n > BATCH_SMALL || !queued.insert(sha.clone()) { continue }
-            if !cur.is_empty() && (cur.len() == BATCH_COUNT || size + n > BATCH_BYTES) { batches.insert(start, std::mem::take(&mut cur)); size = 0 }
+            if !cur.is_empty() && (cur.len() == BATCH_COUNT || size + n > BATCH_BYTES) { batches.insert(start, (std::mem::take(&mut cur), std::mem::take(&mut paths))); size = 0 }
             if cur.is_empty() { start = i }
             cur.push(sha.clone());
+            paths.push(p.clone());
             size += n;
         }
-        if !cur.is_empty() { batches.insert(start, cur); }
+        if !cur.is_empty() { batches.insert(start, (cur, paths)); }
     }
+    // The batch written so far: settled, then no longer noted (in that order, so a power cut costs it alone).
+    let settle = |state: &mut State| -> Result<()> {
+        if state.writing.is_empty() { return Ok(()) }
+        folder.settle(&state.writing.iter().cloned().collect::<Vec<_>>())?;
+        state.writing.clear();
+        state.save(dir)
+    };
     let fetch = |sha: &str, known: &mut HashMap<Sha, Vec<u8>>| -> Result<Vec<u8>> {
         match known.remove(sha) { Some(b) => Ok(b), None => remote.blob(sha) }
     };
@@ -538,7 +575,12 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let overwritten = std::cell::OnceCell::new();
     let mut written = 0u64;
     for (i, (p, act)) in acts.into_iter().enumerate() {
-        if let Some(batch) = batches.remove(&i) { known.extend(remote.blobs(&batch)?) }
+        if let Some((shas, paths)) = batches.remove(&i) {
+            settle(state)?;
+            known.extend(remote.blobs(&shas)?);
+            state.writing = paths.into_iter().collect();
+            state.save(dir)?;
+        }
         match act {
             Act::Take(Some(sha)) => {
                 written += 1;
@@ -549,9 +591,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                     out.downloaded.push(p);
                     continue;
                 }
+                let batched = known.contains_key(&sha) && state.writing.contains(&p);
                 let bytes = fetch(&sha, &mut known)?;
-                folder.write(&p, &bytes)?;
-                keep_base(dir, o, &p, &sha, &bytes);
+                if batched { folder.write_batched(&p, &bytes)?; keep_base_batched(dir, o, &p, &sha, &bytes) } else { folder.write(&p, &bytes)?; keep_base(dir, o, &p, &sha, &bytes) }
                 // Our change, overwritten by another device that kept its own in a conflict: say so.
                 if let (Some(record), Some((before, pushed))) = (o.record_conflict, state.mine.remove(&p))
                     && base.get(&p) == Some(&pushed) && overwritten.get_or_init(|| kept_mine(remote, state.commit.as_deref(), head.as_deref())).contains(&p) {
@@ -598,6 +640,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
             }
         }
     }
+
+    settle(state)?;
 
     // Moved here, changed there: the remote gets the move too, with the result.
     for (from, to) in remote_moves {
@@ -781,6 +825,13 @@ fn scan(folder: &dyn Folder, state: &mut State) -> Result<BTreeMap<String, Sha>>
 fn base_blob(dir: &Path, remote: &dyn SyncRemote, sha: &str) -> Result<Vec<u8>> {
     if let Ok(b) = vfs::read(dir.join(BASES).join(sha)) && blob_sha(&b) == sha { return Ok(b) }
     remote.blob(sha)
+}
+
+/// [`keep_base`] in a first download's batch: ordered, not synced (a base lost to a power cut is fetched again).
+fn keep_base_batched(dir: &Path, o: &Options, path: &str, sha: &str, bytes: &[u8]) {
+    if !o.merger.mergeable(path) { return }
+    let d = dir.join(BASES);
+    if vfs::create_dir_all(&d).is_ok() && !d.join(sha).fs_is_file() { let _ = crate::store::write_atomic_with(&d.join(sha), bytes, false, crate::store::Flush::Ordered); }
 }
 
 /// A mergeable file's contents kept as a future base.
