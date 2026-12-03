@@ -90,6 +90,9 @@ pub enum Reason {
     LibraryGone,
     /// This folder also syncs with GitHub: one or the other.
     OtherSync,
+    /// A phone or tablet holds only the cloud's folders: this one is only on this device (left by an
+    /// older build): upload it, or take it off the list (its files stay in the Files app).
+    LocalOnly,
     /// The folder can't be read or written here.
     Local { message: String },
     /// Anything else, with the service's words.

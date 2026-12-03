@@ -1,14 +1,14 @@
-//! Signing in on iOS (cloud-sync.md §4.2, as the desktop signs in): Google's
-//! page in an ASWebAuthenticationSession sheet over the app instead of the
-//! system browser. The sign-in itself is the desktop's, shared in
-//! `fdl_core::remote::cloud::signin`: PKCE, `state` and `nonce`, and Google's
-//! answer caught on a 127.0.0.1 port this app keeps open while the sheet is
-//! up (the sheet runs in its own process; loopback is the device's). Once the
-//! code is traded, the port sends the sheet to `quietmd://signed-in`, the
-//! scheme the session waits for, and the sheet closes by itself.
+//! Signing in on iOS (cloud-sync.md §4.2): Google's page in an
+//! ASWebAuthenticationSession sheet over the app instead of the system
+//! browser. With the app's "iOS" OAuth client (`QuietGoogleIOSClientID` in
+//! Info.plist, from packaging/ios/Config) Google answers on the client's
+//! reversed id as a URL scheme: the sheet closes on it and hands the answer
+//! here ([`take_callback`]), and `signin::Mobile` trades it without a secret.
+//! Development builds without that client fall back to the desktop's sign-in:
+//! the answer on a 127.0.0.1 port, which then sends the sheet to
+//! `quietmd://signed-in` to close it.
 //!
-//! Only the browser part is here, so another provider (Sign in with Apple has
-//! its own sheet) slots in beside it without touching the sync side.
+//! Only the browser part is here; Sign in with Apple has its own sheet (`ios_apple`).
 //!
 //! The classes come from the Objective-C runtime by name
 //! (AuthenticationServices is linked below), which spares a bindings crate.
@@ -39,8 +39,34 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 /// then drops the sign-in waiting on the port).
 pub fn take_closed() -> bool { CLOSED.swap(false, Ordering::SeqCst) }
 
+/// A sheet (this one or Sign in with Apple's) was closed without signing in.
+pub fn mark_closed() { CLOSED.store(true, Ordering::SeqCst) }
+
+/// The URL the sheet closed on (Google's answer, with an iOS client), for the waiting sign-in.
+static CALLBACK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The answer the sheet came back with, once (any thread).
+pub fn take_callback() -> Option<String> { CALLBACK.lock().ok()?.take() }
+
+/// A string of the app's Info.plist (None when missing or empty).
+pub fn info(key: &str) -> Option<String> {
+    unsafe {
+        let cls = AnyClass::get(c"NSBundle")?;
+        let bundle: *mut AnyObject = msg_send![cls, mainBundle];
+        if bundle.is_null() { return None }
+        let v: *mut AnyObject = msg_send![bundle, objectForInfoDictionaryKey: &*NSString::from_str(key)];
+        let s = v.cast::<NSString>().as_ref()?;
+        let s = s.to_string();
+        // An unset build variable stays as `$(NAME)` in a hand-assembled bundle.
+        (!s.trim().is_empty() && !s.starts_with("$(")).then(|| s.trim().to_string())
+    }
+}
+
+/// The iOS OAuth client of Google sign-in, when this build has one.
+pub fn google_client() -> Option<String> { info("QuietGoogleIOSClientID") }
+
 /// The app's key window, where the sheet hangs.
-fn key_window() -> *mut AnyObject {
+pub(crate) fn key_window() -> *mut AnyObject {
     unsafe {
         let Some(app_cls) = AnyClass::get(c"UIApplication") else { return std::ptr::null_mut() };
         let app: *mut AnyObject = msg_send![app_cls, sharedApplication];
@@ -76,18 +102,22 @@ fn anchor_class() -> &'static AnyClass {
     b.register()
 }
 
-/// Shows Google's page `url` in the sign-in sheet. The answer comes through the
-/// loopback port (`signin::Pending::wait`); this only reports the sheet closed
-/// early ([`take_closed`]). Main thread only. False when the sheet can't open.
-pub fn present(url: &str) -> bool {
+/// Shows Google's page `url` in the sign-in sheet, closing on `scheme`. The URL it
+/// closes on is kept for [`take_callback`] (an iOS client's answer; with the desktop's
+/// sign-in the answer came through the loopback port and the URL is only the sheet's
+/// way out); closed early, [`take_closed`] says so. Main thread only. False when the
+/// sheet can't open.
+pub fn present(url: &str, scheme: &str) -> bool {
     close();
     CLOSED.store(false, Ordering::SeqCst);
+    if let Ok(mut c) = CALLBACK.lock() { *c = None }
     let Some(cls) = AnyClass::get(c"ASWebAuthenticationSession") else { return false };
     let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
-    let scheme = NSString::from_str(SCHEME);
-    let done = block2::RcBlock::new(|_url: *mut NSURL, err: *mut NSError| {
+    let scheme = NSString::from_str(scheme);
+    let done = block2::RcBlock::new(|url: *mut NSURL, err: *mut NSError| {
         // ASWebAuthenticationSessionErrorCodeCanceledLogin (1): the person closed it.
         if let Some(e) = unsafe { err.as_ref() } && e.code() == 1 { CLOSED.store(true, Ordering::SeqCst) }
+        if let Some(u) = unsafe { url.as_ref() } && let Some(s) = u.absoluteString() && let Ok(mut c) = CALLBACK.lock() { *c = Some(s.to_string()) }
         SHEET.with_borrow_mut(|s| *s = None);
     });
     unsafe {

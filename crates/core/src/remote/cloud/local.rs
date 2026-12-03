@@ -292,6 +292,11 @@ impl Api {
         let b = api::GoogleSignIn { id_token: id_token.into(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
         self.call("POST", "/v1/auth/google", Some(serde_json::to_value(b).expect("encodes")))
     }
+    /// Sign in with Apple's answer (`fake:<email>` as the identity token with [`super::FakeCloud`]).
+    pub fn sign_in_apple(&self, a: &Apple, device: &Device, platform: &str) -> Result<SignedIn> {
+        let b = api::AppleSignIn { identity_token: a.identity_token.clone(), authorization_code: a.authorization_code.clone(), nonce: a.nonce.clone(), name: a.name.clone(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
+        self.call("POST", "/v1/auth/apple", Some(serde_json::to_value(b).expect("encodes")))
+    }
     pub fn logout(&self) -> Result<()> { self.call::<serde_json::Value>("POST", "/v1/auth/logout", None).map(|_| ()) }
     pub fn me(&self) -> Result<Me> { self.call("GET", "/v1/me", None) }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
@@ -314,10 +319,25 @@ impl Api {
     pub fn log(&self, library: &str, limit: usize) -> Result<Log> { self.call("GET", &format!("/v1/libraries/{library}/log?limit={limit}"), None) }
 }
 
+/// What Sign in with Apple's sheet gave (the identity token and code as text, the raw nonce).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Apple { pub identity_token: String, pub authorization_code: String, pub nonce: String, pub name: Option<String> }
+
 /// Signs in with `id_token` and keeps the session; returns who it is.
 pub fn sign_in(home: &Home, http: Arc<dyn Http + Send + Sync>, id_token: &str, platform: &str) -> Result<User> {
     let device = home.device()?;
     let s = home.api(http, platform).sign_in(id_token, &device, platform)?;
+    keep(home, s)
+}
+
+/// Signs in with Sign in with Apple's answer and keeps the session; returns who it is.
+pub fn sign_in_apple(home: &Home, http: Arc<dyn Http + Send + Sync>, a: &Apple, platform: &str) -> Result<User> {
+    let device = home.device()?;
+    let s = home.api(http, platform).sign_in_apple(a, &device, platform)?;
+    keep(home, s)
+}
+
+fn keep(home: &Home, s: SignedIn) -> Result<User> {
     home.set_token(&s.token)?;
     let user = s.user.clone();
     home.update(|c| { c.user = Some(user); c.expired = false })?;

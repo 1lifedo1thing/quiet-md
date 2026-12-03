@@ -99,6 +99,12 @@ impl Cloud {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| *s = fake_status("synced")); return }
         real!(cx, backend::sign_in(cx));
     }
+    /// Sign in with Apple's sheet (iOS); the status goes as with [`Cloud::sign_in`].
+    #[cfg(target_os = "ios")]
+    pub fn sign_in_apple(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| *s = fake_status("synced")); return }
+        real!(cx, desktop::sign_in_apple(cx));
+    }
     /// The runtime knows whether someone is signed in (it has read the keychain); made-up states always do.
     pub fn ready(cx: &App) -> bool {
         let c = cx.global::<Cloud>();

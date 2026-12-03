@@ -60,7 +60,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     ];
     let reasons = vec![
         Reason::QuotaFull, Reason::TooLarge { files: vec![("videos/demo.mov".into(), 3 << 30)] }, Reason::TooLarge { files: vec![("a.mov".into(), 3 << 30), ("b.mov".into(), 2 << 30)] },
-        Reason::BadNames { files: vec!["Plan: Q1?.md".into()] }, Reason::SignIn, Reason::Upgrade, Reason::FirstChoice, Reason::LibraryGone, Reason::OtherSync,
+        Reason::BadNames { files: vec!["Plan: Q1?.md".into()] }, Reason::SignIn, Reason::Upgrade, Reason::FirstChoice, Reason::LibraryGone, Reason::OtherSync, Reason::LocalOnly,
         Reason::Local { message: "Permission denied".into() }, Reason::Other { message: "The service is busy".into() },
     ];
     let quota = Some(2u64 << 30);

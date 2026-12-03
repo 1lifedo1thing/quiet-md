@@ -102,6 +102,8 @@ mod font_downloads;
 mod url_session;
 #[cfg(target_os = "ios")]
 mod ios_auth;
+#[cfg(target_os = "ios")]
+mod ios_apple;
 mod gallery;
 mod shortcuts;
 #[allow(dead_code, unused_imports)]

@@ -459,7 +459,11 @@ impl Workspace {
             }
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
-            Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
+            Confirm::RemoveFolder(key, _) => {
+                // a phone's folder removed from the cloud elsewhere: its link goes too, so nothing waits on it
+                if crate::cloud::sync_first() && crate::cloud::Cloud::folder(&key, cx).is_some() { crate::cloud::Cloud::set_folder(&key, false, cx) }
+                self.remove_folder(&key, window, cx)
+            }
             Confirm::RemoveFromCloud(key, _) => self.remove_from_cloud(&key, cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
@@ -601,6 +605,12 @@ impl Workspace {
                     false,
                 )
             }
+            Confirm::RemoveFolder(_, name) if crate::cloud::sync_first() => (
+                crate::localized_format!("移除「{}」？", "Remove “{}”?", name),
+                crate::settings::tr("它会从列表里去掉，文件不会删除，仍可以在「文件」App 的「我的 iPhone › Quiet」里找到。", "It leaves the list; nothing is deleted, and its files stay in the Files app under On My iPhone › Quiet.").to_string(),
+                crate::settings::tr("移除", "Remove"),
+                false,
+            ),
             Confirm::RemoveFolder(_, name) => (
                 crate::localized_format!("从侧栏移除「{}」？", "Remove “{}” from the sidebar?", name),
                 crate::settings::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶、历史版本和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins, history and Trash are still there.").to_string(),
@@ -617,6 +627,12 @@ impl Workspace {
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
                 crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it in Settings › Sync for 30 days.").to_string(),
                 crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
+            ),
+            Confirm::DeleteAccount(email) if crate::cloud::sync_first() => (
+                crate::settings::tr("注销账号？", "Delete your account?").to_string(),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回；用 Apple 登录的，也会解除对 Quiet 的授权。这台设备上的文件仍在「文件」App 里。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored; if you signed in with Apple, Quiet’s access is revoked too. Files on this device stay in the Files app.", email),
+                crate::settings::tr("注销账号", "Delete Account"),
                 true,
             ),
             Confirm::DeleteAccount(email) => (

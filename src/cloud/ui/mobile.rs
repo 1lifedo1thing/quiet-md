@@ -1,6 +1,6 @@
 //! Cloud sync on a phone or tablet (iOS): nothing works without it, as in the web client. Signed
 //! out, [`Workspace::render_sign_in`] fills the screen (the app's mark, one sentence, a button per
-//! provider: Google now, Sign in with Apple later, [`PROVIDERS`]); signed in, the app opens on a
+//! provider, [`PROVIDERS`]: Sign in with Apple first, in Apple's black (white in dark mode), then Google); signed in, the app opens on a
 //! top-level folder's page, as on the desktop: there is no page above them, the sidebar (the phone's
 //! drawer) switches between them. Every folder of the account comes down by itself
 //! (`desktop::join_all`); while one does, its page shows skeleton cards and its sidebar row shimmers.
@@ -17,18 +17,37 @@ use gpui::prelude::FluentBuilder;
 
 /// A way to sign in, shown as one button on the sign-in page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider { Google }
+pub enum Provider { Apple, Google }
 
-/// The providers offered, in order. Sign in with Apple joins here (with its sheet in
-/// `ios_auth`, its id token to the service's `/v1/auth/apple`); the page lays out any number.
-pub const PROVIDERS: &[Provider] = &[Provider::Google];
+/// The providers offered, in order: Sign in with Apple first (App Review 4.8 asks for it beside
+/// any other account sign-in; its sheet in `ios_apple`, its token to the service's `/v1/auth/apple`).
+pub const PROVIDERS: &[Provider] = &[Provider::Apple, Provider::Google];
 
 impl Provider {
-    fn label(self) -> &'static str { match self { Provider::Google => tr("用 Google 登录", "Sign in with Google") } }
-    fn id(self) -> &'static str { match self { Provider::Google => "sign-in-google" } }
-    /// Its mark, in its own colours (the providers' branding asks for them).
-    fn mark(self) -> AnyElement { match self { Provider::Google => img("branding/google-g.svg").size(px(20.)).flex_none().into_any_element() } }
-    fn start(self, cx: &mut App) { match self { Provider::Google => Cloud::sign_in(cx) } }
+    fn label(self) -> &'static str {
+        match self { Provider::Apple => tr("通过 Apple 登录", "Sign in with Apple"), Provider::Google => tr("用 Google 登录", "Sign in with Google") }
+    }
+    fn id(self) -> &'static str { match self { Provider::Apple => "sign-in-apple", Provider::Google => "sign-in-google" } }
+    /// Its mark, in its own colours (the providers' branding asks for them): Apple's logo in the button's text colour.
+    fn mark(self, fg: Hsla) -> AnyElement {
+        match self {
+            Provider::Apple => svg().path("branding/apple-logo.svg").size(px(20.)).flex_none().text_color(fg).into_any_element(),
+            Provider::Google => img("branding/google-g.svg").size(px(20.)).flex_none().into_any_element(),
+        }
+    }
+    /// Apple's button is black on a light page and white on a dark one (its guidelines); Google's is the page's.
+    fn colors(self) -> Option<(Hsla, Hsla)> {
+        match self { Provider::Apple => Some(if crate::theme::dark() { (white(), black()) } else { (black(), white()) }), Provider::Google => None }
+    }
+    fn start(self, cx: &mut App) {
+        match self {
+            #[cfg(target_os = "ios")]
+            Provider::Apple => Cloud::sign_in_apple(cx),
+            #[cfg(not(target_os = "ios"))]
+            Provider::Apple => {}
+            Provider::Google => Cloud::sign_in(cx),
+        }
+    }
 }
 
 thread_local! {
@@ -68,12 +87,15 @@ impl Workspace {
         let phone = self.phone(window);
         // Chinese and Japanese run the links into the sentence; other languages space them.
         let spaced = !matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja);
-        let button = |p: Provider, cx: &mut Context<Self>| div().id(p.id()).w(px(col)).h(px(52.)).flex_none().rounded(px(14.)).flex().items_center().justify_center().gap(px(10.))
-            .bg(color::background()).border_1().border_color(color::border()).shadow(crate::design::shadow::frame())
-            .text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
+        let button = |p: Provider, cx: &mut Context<Self>| {
+            let (bg, fg) = p.colors().unwrap_or((color::background(), color::foreground()));
+            div().id(p.id()).w(px(col)).h(px(52.)).flex_none().rounded(px(14.)).flex().items_center().justify_center().gap(px(10.))
+            .bg(bg).when(p.colors().is_none(), |d| d.border_1().border_color(color::border()).shadow(crate::design::shadow::frame()))
+            .text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(fg)
             .when(!signing, |d| d.cursor_pointer().active(|s| s.opacity(0.6)).on_click(cx.listener(move |_, _, _, cx| { haptic(Haptic::Light); p.start(cx); cx.notify(); })))
             .when(signing, |d| d.opacity(0.5))
-            .child(p.mark()).child(p.label());
+            .child(p.mark(fg)).child(p.label())
+        };
         let mut buttons = div().flex().flex_col().items_center().gap(px(12.));
         for &p in PROVIDERS { buttons = buttons.child(button(p, cx)); }
         let base = fdl_core::remote::cloud::local::web_base(&fdl_core::remote::cloud::local::api_base());

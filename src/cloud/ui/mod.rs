@@ -47,6 +47,8 @@ pub enum Act {
     SyncHere(String, String),
     /// Ask, then remove the folder's library from the cloud (key, name).
     RemoveFromCloud(String, String),
+    /// A phone's folder that no longer syncs (key, name): off the list, its files stay in the Files app.
+    RemoveHere(String, String),
     /// Pause (true) or resume a first upload or download.
     Pause(String, bool),
     SyncNow(String),
@@ -163,6 +165,15 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
             vec![fix(tr("合到一起", "Put them together"), Act::Merge(key.clone()), true),
                 fix(tr("下载到新文件夹…", "Download into a new folder…"), Act::Download(f.library.clone().unwrap_or_default(), f.name.clone()), false)],
         ),
+        // A phone: the device's copy is all there is of it here; upload it again, restore it, or take it off.
+        Reason::LibraryGone if super::sync_first() => (
+            tr("这个文件夹已在别的设备上从云端删除，不再同步。这台设备上的副本还在，30 天内也可以从云端找回。", "This folder was removed from the cloud on another device and no longer syncs. The copy on this device is still here, and it can be restored from the cloud for 30 days.").to_string(),
+            vec![fix(tr("重新上传", "Upload again"), Act::Toggle(key.clone(), true), true), fix(tr("找回", "Restore"), Act::Restore(f.library.clone().unwrap_or_default()), false), fix(tr("移除", "Remove"), Act::RemoveHere(key.clone(), f.name.clone()), false)],
+        ),
+        Reason::LocalOnly => (
+            tr("这个文件夹只在这台设备上，没有同步。上传到云端后，它会出现在你的所有设备上。", "This folder is only on this device and doesn’t sync. Upload it to the cloud and it’s on all your devices.").to_string(),
+            vec![fix(tr("上传到云端", "Upload to Cloud"), Act::Toggle(key.clone(), true), true), fix(tr("移除", "Remove"), Act::RemoveHere(key.clone(), f.name.clone()), false)],
+        ),
         Reason::LibraryGone => (
             tr("这个文件夹已从云端删除，30 天内可以找回。这台电脑上的文件都还在。", "This folder was removed from the cloud and can be restored for 30 days. The files on this computer are untouched.").to_string(),
             vec![fix(tr("找回", "Restore"), Act::Restore(f.library.clone().unwrap_or_default()), true), fix(tr("重新上传", "Upload again"), Act::Toggle(key.clone(), true), false)],
@@ -231,6 +242,7 @@ impl Workspace {
             Act::DownloadExport(id) => Cloud::download_export(&id, cx),
             Act::DeleteAccount => if let AccountState::SignedIn { email, .. } = &Cloud::status(cx).account { self.confirm = Some(crate::app::Confirm::DeleteAccount(email.clone())) },
             Act::RemoveFromCloud(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFromCloud(key, name)),
+            Act::RemoveHere(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFolder(key, name)),
             Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
             Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),
             Act::Merge(key) => Cloud::merge_first(&key, cx),

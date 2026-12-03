@@ -173,6 +173,8 @@ pub fn rebuild(cx: &mut App) {
         let state = match link {
             None if joining.is_some() => SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None },
             None if linking => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None }),
+            // a phone holds only the cloud's folders: one only here (an older build's) asks to be uploaded or taken off
+            None if super::sync_first() && signed_in && !rt.states.get(key).is_some_and(|s| matches!(s, SyncState::Attention(_))) => SyncState::Attention(Reason::LocalOnly),
             None => rt.states.get(key).filter(|s| matches!(s, SyncState::Attention(_))).cloned().unwrap_or_default(),
             Some(_) if c.expired => SyncState::Attention(Reason::SignIn),
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
@@ -196,10 +198,22 @@ pub fn sign_in(cx: &mut App) {
             rt.signing_in = Some(cancel);
             rt.sign_in_error = None;
             #[cfg(target_os = "ios")]
-            if let Some(url) = url && !crate::ios_auth::present(&url) { cx.open_url(&url) }
+            if let Some((url, scheme)) = url && !crate::ios_auth::present(&url, &scheme) { cx.open_url(&url) }
             #[cfg(not(target_os = "ios"))]
-            if let Some(url) = url { cx.open_url(&url) }
+            if let Some((url, _)) = url { cx.open_url(&url) }
         }
+        Err(m) => rt.sign_in_error = Some(m),
+    }
+    changed(cx)
+}
+
+/// Sign in with Apple (iOS): the system's sheet; the status goes SigningIn, then SignedIn.
+#[cfg(target_os = "ios")]
+pub fn sign_in_apple(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let cancel = Arc::new(AtomicBool::new(false));
+    match super::auth::sign_in_apple(rt.home.clone(), rt.http.clone(), cancel.clone(), rt.events.clone()) {
+        Ok(()) => { rt.signing_in = Some(cancel); rt.sign_in_error = None }
         Err(m) => rt.sign_in_error = Some(m),
     }
     changed(cx)

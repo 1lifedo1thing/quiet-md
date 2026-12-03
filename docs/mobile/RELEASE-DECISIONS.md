@@ -10,3 +10,9 @@
 - 2026-12-04 `ITSAppUsesNonExemptEncryption = false`：只用系统 TLS 和 HTTPS，属于豁免，免得每次上传都问出口合规。
 - 2026-12-04 不需要任何权限说明文案：App 不用相机、相册（插图走系统文件选择器，不需要授权）、定位、通讯录、麦克风；剪贴板用 UIPasteboard 读写不需要声明。以后加了再补。
 - 2026-12-04 启动画面用 `UILaunchScreen` + 资源目录里的页面底色（浅色白、深色近黑），不放 Logo：GPUI 首帧很快，Logo 一闪而过反而像卡顿；视觉明天用户可以改。
+- 2026-12-04 Google 登录改用 iOS 类型的 OAuth 客户端：PKCE + state + nonce，Google 把结果回调到客户端 ID 反过来的 URL scheme，ASWebAuthenticationSession 直接接住，用 code 换 id token 不带密钥（`signin::Mobile`）。客户端 ID 写在 `packaging/ios/Config/Base.xcconfig` 的 `GOOGLE_IOS_CLIENT_ID`，经 Info.plist 的 `QuietGoogleIOSClientID` 运行时读取；它不是密钥，可以进仓库。
+- 2026-12-04 桌面客户端密钥那条路只给开发 build 留着：Xcode 的构建阶段（App Store 包）一律 `unset QUIET_GOOGLE_DESKTOP_SECRET`，正式包里不可能有；device.sh 在 `GOOGLE_IOS_CLIENT_ID` 为空时才从钥匙串注入（iOS 客户端建好前真机还能登录测试），填上后自动不再注入。没删，因为删了今晚真机就没法登录了。
+- 2026-12-04 Sign in with Apple 用系统的 ASAuthorizationController（AuthenticationServices），请求姓名和邮箱，nonce 原文随机 32 字节，请求里放它的 SHA-256 十六进制，原文连同 identity token、authorization code、首次授权才有的姓名发给 `POST /v1/auth/apple`。按钮排在 Google 前面，浅色模式黑底白字、深色模式白底黑字（Apple 的规范），文案「通过 Apple 登录」。
+- 2026-12-04 Apple 登录的 entitlement 只放在 Xcode 工程里（`Quiet.entitlements`）；device.sh 用的是团队通配开发描述文件，带不了这个能力，加了会装不上，所以开发包里的 Apple 按钮点了会报「没能登录」，要在 TestFlight 包上测。
+- 2026-12-04 注销账号沿用现有接口（设置 › 同步 › 注销账号，确认框写清后果），服务端顺带撤销 Apple 授权；手机上的确认文案改成「这台设备上的文件仍在『文件』App 里」，不删本机文件。
+- 2026-12-04 没在同步的文件夹（手机上只该有云端文件夹）：不静默删除任何用户文件。① 别的设备从云端删掉的文件夹：标「已在别的设备上从云端删除」，给「重新上传」（主按钮）、「找回」、「移除」；② 只在本机的文件夹（老开发版留下的本地库）：侧栏名字旁出琥珀点，点开给「上传到云端」（主按钮）和「移除」。「移除」只是从列表去掉（同时断开云端链接），文件留在「文件」App 里，确认框写明。正式版是第一个 iOS 版本，不会有老版本本地库，所以不做启动时的弹窗，只在侧栏提示，不打断。

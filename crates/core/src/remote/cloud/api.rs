@@ -111,6 +111,20 @@ pub struct GoogleSignIn {
     pub platform: String,
 }
 
+/// `POST /v1/auth/apple`: Sign in with Apple's answer. `nonce` is the raw one; Apple's token
+/// carries its SHA-256. `name` comes only the first time a person authorizes the app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppleSignIn {
+    pub identity_token: String,
+    pub authorization_code: String,
+    pub nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedIn { pub token: String, pub user: User }
 
