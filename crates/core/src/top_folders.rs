@@ -182,7 +182,7 @@ impl TopFolders {
         let mut tops = TopFolders { fixed, ..Default::default() };
         for e in entries {
             let store = open(&e);
-            tops.push(e.key, e.path, store);
+            tops.push(e.key, e.path, store, false);
         }
         tops
     }
@@ -198,7 +198,9 @@ impl TopFolders {
         tops
     }
 
-    fn push(&mut self, key: String, path: PathBuf, store: Result<Store>) {
+    /// Top-level folder `key` on the list, last; a `newcomer` (added while the others are open,
+    /// so the windows know their ids) gives way where it shares an id with one of them.
+    fn push(&mut self, key: String, path: PathBuf, store: Result<Store>, newcomer: bool) {
         let (store, error) = match store {
             Ok(mut s) => {
                 let open: Vec<&Store> = self.folders.iter().filter_map(|r| r.store.as_ref()).collect();
@@ -211,7 +213,8 @@ impl TopFolders {
         };
         self.folders.push(TopFolder { key: key.clone(), path, store, error });
         // Ids another top-level folder has too (a folder copied whole, a file at the same path in both).
-        self.separate(&key);
+        // Opened together at launch, which keeps them goes by the libraries alone, as on every device.
+        self.separate(&key, |_, k| newcomer && k != key);
     }
 
     pub fn save(&self) -> Result<()> {
@@ -239,7 +242,7 @@ impl TopFolders {
         let dir = self.check(dir)?;
         let key = new_key();
         let store = Store::open_top_folder_as(&dir, &key).map_err(|e| AddError::Other(e.to_string()))?;
-        self.push(key.clone(), dir, Ok(store));
+        self.push(key.clone(), dir, Ok(store), true);
         self.save().map_err(|e| AddError::Other(e.to_string()))?;
         Ok(key)
     }
@@ -270,7 +273,7 @@ impl TopFolders {
     pub fn adopt(&mut self, e: TopFolderEntry) {
         if self.folder(&e.key).is_some() { return; }
         let store = Store::open_top_folder_as(&e.path, &e.key);
-        self.push(e.key, e.path, store);
+        self.push(e.key, e.path, store, true);
     }
 
     /// None open, and nothing remembered (folders.json): a test's or a tool's.
@@ -498,6 +501,14 @@ impl TopFolders {
 
     /// `list`; with `parse` off, documents not read yet go by their file's name (`Store::list_with`).
     pub fn list_with(&mut self, parse: bool) -> Vec<Entry> {
+        // Of an id two top-level folders now hand out, the one that handed it out before keeps it.
+        let was = std::mem::take(&mut self.owner);
+        self.list_keeping(parse, |id, k| was.get(id).is_some_and(|o| o.as_ref() == k))
+    }
+
+    /// `list_with`, where `keep(id, key)` says which of two top-level folders handing out `id`
+    /// keeps it (`separate`): the window's, the one its rows show it in.
+    pub fn list_keeping(&mut self, parse: bool, keep: impl Fn(&str, &str) -> bool) -> Vec<Entry> {
         // Moves made through one of two nested top-level folders reach the other before it looks.
         self.follow_moves();
         let mut out = vec![];
@@ -513,19 +524,21 @@ impl TopFolders {
             if out.is_empty() { out = rows; } else { out.append(&mut rows); }
         }
         // And what one found moved in the Finder (by inode) reaches the other.
-        if !self.follow_moves().is_empty() { return self.list_with(parse); }
-        let keys: Vec<String> = self.folders.iter().map(|r| r.key.clone()).collect();
-        if keys.iter().fold(false, |any, k| !self.separate(k).is_empty() | any) { return self.list_with(parse); }
+        if !self.follow_moves().is_empty() { return self.list_keeping(parse, keep); }
+        if self.separate_all(&keep) { return self.list_keeping(parse, keep); }
         out
     }
 
     /// Ids of top-level folder `key` that another top-level folder has too: a file at
     /// the same path in both (found ones take the id their path gives), or arrived
     /// so by sync, would be two rows the window cannot tell apart, and a write meant
-    /// for one could reach the other. Of each two, the one whose library id sorts
-    /// later takes a new id (`Store::rekey`), so every device picks the same one.
+    /// for one could reach the other. Of each two, the one `keep(id, key)` names keeps
+    /// it: the one the windows already show it in, so the page open there and its rows
+    /// keep theirs (were it the other, the open page's id would name the other folder's
+    /// file, and its next save go there). Else the one whose library id sorts first, so
+    /// every device picks the same; the other takes a new id (`Store::rekey`).
     /// The keys of those whose ids changed, to be listed again.
-    pub fn separate(&mut self, key: &str) -> Vec<String> {
+    pub fn separate(&mut self, key: &str, keep: impl Fn(&str, &str) -> bool) -> Vec<String> {
         let Some(i) = self.folders.iter().position(|r| r.key == key) else { return vec![] };
         let Some(s) = self.folders[i].store.as_ref() else { return vec![] };
         let mut clash: Vec<(usize, String)> = vec![];
@@ -544,7 +557,11 @@ impl TopFolders {
         let libs: Vec<String> = self.folders.iter().map(|r| r.store.as_ref().map(Store::library_id).unwrap_or_default()).collect();
         let mut losers: HashMap<usize, HashSet<String>> = HashMap::new();
         for (j, id) in clash {
-            let loser = if (&libs[i], i) > (&libs[j], j) { i } else { j };
+            let loser = match (keep(&id, &self.folders[i].key), keep(&id, &self.folders[j].key)) {
+                (true, false) => j,
+                (false, true) => i,
+                _ => if (&libs[i], i) > (&libs[j], j) { i } else { j },
+            };
             losers.entry(loser).or_default().insert(id);
         }
         let mut out = vec![];
@@ -555,6 +572,12 @@ impl TopFolders {
         }
         if !out.is_empty() { self.owner.clear(); }
         out
+    }
+
+    /// `separate` for every top-level folder; whether any ids changed.
+    pub fn separate_all(&mut self, keep: impl Fn(&str, &str) -> bool) -> bool {
+        let keys: Vec<String> = self.folders.iter().map(|r| r.key.clone()).collect();
+        keys.iter().fold(false, |any, k| !self.separate(k, &keep).is_empty() | any)
     }
 
     /// Problems the top-level folders met while opening or listing, each once.
@@ -1255,5 +1278,141 @@ mod tests {
         assert!(tops.folders[0].store.is_none() && tops.folders[0].error.is_some());
         assert!(!a.join("not-here").fs_exists(), "never made anew");
         assert!(tops.list().is_empty());
+    }
+    /// What the guides and a copied folder are: folder `name` holding page `one` (pinned, in folder
+    /// `夹`) and `README.md` (no device has written about it: its id is its path's hash), and a
+    /// second folder with the same files, the same `.quiet/meta/` and so the same ids, under
+    /// library id `lib`; the first's library id is `first`.
+    fn same_ids(name: &str, first: &str, lib: &str) -> (PathBuf, PathBuf) {
+        let a = dir(&format!("{name}-a"));
+        let mut s = Store::open_top_folder(&a).unwrap();
+        let f = s.create_folder("夹", None).unwrap();
+        let one = s.create_from_in(&doc("one"), Some(&f)).unwrap();
+        s.set_pinned(&one, true).unwrap();
+        crate::vfs::write(a.join("README.md"), "# readme a\n").unwrap();
+        s.list();
+        drop(s);
+        let b = dir(&format!("{name}-b"));
+        copy_tree(&a, &b);
+        crate::vfs::write(b.join("README.md"), "# readme b\n").unwrap();
+        set_library_id(&a, first);
+        set_library_id(&b, lib);
+        (a, b)
+    }
+    fn copy_tree(from: &Path, to: &Path) {
+        crate::vfs::create_dir_all(to).unwrap();
+        for e in crate::vfs::read_dir(from).unwrap().flatten() {
+            let p = e.path();
+            if p.fs_is_dir() { copy_tree(&p, &to.join(e.file_name())); } else { crate::vfs::copy(&p, to.join(e.file_name())).unwrap(); }
+        }
+    }
+    fn set_library_id(top: &Path, id: &str) {
+        let f = under(top, ".quiet/format.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&crate::vfs::read(&f).unwrap()).unwrap();
+        v["id"] = id.into();
+        crate::vfs::write(&f, serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+    /// What the file `id` routes to holds.
+    fn text_of(tops: &mut TopFolders, id: &str) -> String { crate::vfs::read_to_string(tops.store_of(id).unwrap().file_path(id).unwrap()).unwrap() }
+    fn entry(key: &str, path: &Path) -> TopFolderEntry { TopFolderEntry { key: key.into(), path: path.to_path_buf(), bookmark: None, added: 0 } }
+    /// Each top-level folder's ids by path: what to compare across launches and devices.
+    fn ids_by_path(list: &[Entry], key: &str) -> std::collections::BTreeMap<String, String> { list.iter().filter(|e| e.top == key).map(|e| (e.meta.rel.clone(), e.id.clone())).collect() }
+
+    /// Two top-level folders handing out the same ids (the 开始指南 in two languages, a folder
+    /// copied with its `.quiet/`, two `README.md` no device wrote about): each id is in one of
+    /// them, an id finds the folder it is in, and a write through one never reaches the other.
+    #[test]
+    fn the_same_ids_in_two_folders_are_told_apart() {
+        let (a, b) = same_ids("same", "00000000-lib-a", "ffffffff-lib-b");
+        let before = { let mut s = Store::open_top_folder(&a).unwrap(); s.list() };
+        let mut tops = TopFolders::open(vec![entry("ka", &a), entry("kb", &b)], true);
+        let list = tops.list();
+        let ids: HashSet<&String> = list.iter().map(|e| &e.id).collect();
+        assert_eq!((ids.len(), list.len()), (list.len(), 2 * before.len()), "every page and folder once in each, no id twice");
+        assert_eq!(ids_by_path(&list, "ka"), ids_by_path(&before, ""), "the library sorting first keeps its ids");
+        for e in &list {
+            assert_eq!(tops.owner(&e.id).as_deref(), Some(e.top.as_str()), "{} finds its own folder", e.meta.rel);
+            let parent = e.meta.parent.as_ref().map(|p| list.iter().find(|x| &x.id == p).unwrap());
+            assert!(parent.is_none_or(|p| p.top == e.top), "a page's folder is in its own top-level folder");
+        }
+        let (ra, rb) = (list.iter().find(|e| e.top == "ka" && e.meta.rel == "README.md").unwrap().id.clone(), list.iter().find(|e| e.top == "kb" && e.meta.rel == "README.md").unwrap().id.clone());
+        assert_eq!(text_of(&mut tops, &rb), "# readme b\n");
+        assert_eq!(text_of(&mut tops, &ra), "# readme a\n");
+        // Pinned in both, under each folder's own id.
+        assert_eq!(list.iter().filter(|e| e.meta.pinned).map(|e| e.top.as_str()).collect::<Vec<_>>().len(), 2);
+        // A write through the second folder's page changes its file alone.
+        let one_b = list.iter().find(|e| e.top == "kb" && e.title == "one").unwrap().id.clone();
+        let one_a = list.iter().find(|e| e.top == "ka" && e.title == "one").unwrap().id.clone();
+        let s = tops.store_of(&one_b).unwrap();
+        let mut d = s.load(&one_b).unwrap();
+        d.title = RichText::plain("one in b");
+        s.save(&one_b, &d).unwrap();
+        let list = tops.list();
+        assert!(list.iter().any(|e| e.top == "kb" && e.id == one_b && e.title == "one in b"));
+        assert!(list.iter().any(|e| e.top == "ka" && e.id == one_a && e.title == "one"), "the first folder's page is as it was");
+        assert!(crate::vfs::read_dir(&a).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("one in b")));
+        // The next launch, either order: the same ids, nothing taken anew.
+        drop(tops);
+        let mut again = TopFolders::open(vec![entry("kb", &b), entry("ka", &a)], true);
+        let relisted = again.list();
+        assert_eq!((ids_by_path(&relisted, "ka"), ids_by_path(&relisted, "kb")), (ids_by_path(&list, "ka"), ids_by_path(&list, "kb")));
+    }
+
+    /// Two devices each opening both folders take the same new ids, whatever order they list
+    /// them in: what one writes the other reads as what it wrote itself.
+    #[test]
+    fn every_device_takes_the_same_new_ids() {
+        let (a, b) = same_ids("devices", "11111111-lib-a", "22222222-lib-b");
+        let (a2, b2) = (dir("devices-a2"), dir("devices-b2"));
+        copy_tree(&a, &a2);
+        copy_tree(&b, &b2);
+        let one = TopFolders::open(vec![entry("ka", &a), entry("kb", &b)], true).list();
+        let two = TopFolders::open(vec![entry("kb", &b2), entry("ka", &a2)], true).list();
+        assert_eq!(ids_by_path(&one, "kb"), ids_by_path(&two, "kb"));
+        assert_eq!(ids_by_path(&one, "ka"), ids_by_path(&two, "ka"));
+    }
+
+    /// Another device that opens only the folder that took new ids (or a build before this one)
+    /// reads them from the device files: the old ids are gone, each file listed once, its pin kept.
+    #[test]
+    fn another_device_reads_the_new_ids() {
+        let (a, b) = same_ids("other-device", "00000000-lib-a", "ffffffff-lib-b");
+        let list = TopFolders::open(vec![entry("ka", &a), entry("kb", &b)], true).list();
+        let mine = ids_by_path(&list, "kb");
+        let mut other = Store::open_as(b.clone(), "elsewhere", crate::store::Device { id: "other-device".into(), ..Default::default() }).unwrap();
+        let theirs = other.list();
+        assert_eq!(ids_by_path(&theirs, ""), mine);
+        assert!(theirs.iter().any(|e| e.title == "one" && e.meta.pinned));
+    }
+
+    /// An id turning up in a second folder while the app runs (a file put there in the Finder,
+    /// or brought by a sync): the folder the windows already know it in keeps it, whichever
+    /// library sorts first.
+    #[test]
+    fn an_id_turning_up_in_a_second_folder_takes_a_new_one_there() {
+        let (a, b) = (dir("later-a"), dir("later-b"));
+        let mut tops = TopFolders { fixed: true, ..Default::default() };
+        let ka = tops.add(&a).unwrap();
+        let kb = tops.add(&b).unwrap();
+        set_library_id(&a, "ffffffff-sorts-last");
+        set_library_id(&b, "00000000-sorts-first");
+        crate::vfs::write(a.join("notes.md"), "# a\n").unwrap();
+        let first = tops.list().into_iter().find(|e| e.meta.rel == "notes.md").unwrap().id;
+        crate::vfs::write(b.join("notes.md"), "# b\n").unwrap();
+        let list = tops.list();
+        let at = |k: &str| list.iter().find(|e| e.top == k && e.meta.rel == "notes.md").unwrap().id.clone();
+        assert_eq!(at(&ka), first, "the id the windows know stays where it was");
+        assert_ne!(at(&kb), first);
+        assert_eq!(tops.owner(&first).as_deref(), Some(ka.as_str()));
+        assert_eq!(text_of(&mut tops, &at(&kb)), "# b\n");
+        // And the folder added later: its own ids give way, the open ones keep theirs.
+        let c = dir("later-c");
+        crate::vfs::write(c.join("notes.md"), "# c\n").unwrap();
+        let kc = tops.add(&c).unwrap();
+        let list = tops.list();
+        assert_eq!(list.iter().find(|e| e.top == ka && e.meta.rel == "notes.md").unwrap().id, first);
+        let ids: HashSet<&String> = list.iter().map(|e| &e.id).collect();
+        assert_eq!(ids.len(), list.len());
+        assert!(list.iter().any(|e| e.top == kc && e.meta.rel == "notes.md"));
     }
 }
