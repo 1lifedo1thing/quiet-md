@@ -610,6 +610,58 @@ pub fn apply_table_widths(blocks: &mut [Block], widths: &[Vec<f32>]) {
     walk(blocks, widths, &mut 0);
 }
 
+/// The folded blocks of `blocks` for a Markdown file's Meta (#531), which its text cannot hold.
+/// Its blocks have no ids, so each is known by what it says: its kind and text, numbered among
+/// blocks that say the same (`fold_keys`). An edit elsewhere, here or in another editor, leaves a
+/// fold where it was; one to the block's own text opens it again.
+pub fn folds(blocks: &[Block]) -> Vec<String> {
+    let mut out = vec![];
+    fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if b.folded { out.push(key) });
+    out
+}
+
+/// `folds` given back to the blocks of `blocks` that still say the same, and can still fold.
+pub fn apply_folds(blocks: &mut [Block], folds: &[String]) {
+    fn walk(blocks: &mut [Block], seen: &mut std::collections::HashMap<String, usize>, folds: &std::collections::HashSet<&str>) {
+        for b in blocks {
+            if let Some(key) = fold_key(b, seen) && folds.contains(key.as_str()) && fold_holds(b) { b.folded = true; }
+            walk(&mut b.children, seen, folds);
+        }
+    }
+    walk(blocks, &mut std::collections::HashMap::new(), &folds.iter().map(String::as_str).collect());
+}
+
+/// Every block that could be folded, in reading order, with its key.
+fn fold_keys(blocks: &[Block], seen: &mut std::collections::HashMap<String, usize>, f: &mut impl FnMut(&Block, String)) {
+    for b in blocks {
+        if let Some(key) = fold_key(b, seen) { f(b, key); }
+        fold_keys(&b.children, seen, f);
+    }
+}
+
+/// A block's key in `folds`: 16 hex digits of the SHA-1 of its kind and text, then `#n` for the
+/// n-th block before it that says the same (from 1). Blocks of kinds that never fold have none.
+fn fold_key(b: &Block, seen: &mut std::collections::HashMap<String, usize>) -> Option<String> {
+    let kind = match b.kind {
+        BlockKind::Heading { .. } => "h",
+        BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => "l",
+        BlockKind::Text => "p",
+        BlockKind::Code { .. } => "c",
+        _ => return None,
+    };
+    let digest = sha1_smol::Sha1::from(format!("{kind}\n{}", b.text.text)).digest().bytes();
+    let base: String = digest[..8].iter().map(|x| format!("{x:02x}")).collect();
+    let n = seen.entry(base.clone()).or_insert(0);
+    *n += 1;
+    Some(if *n == 1 { base } else { format!("{base}#{}", *n - 1) })
+}
+
+/// Whether a fold on `b` hides anything: a heading's section and a code block's code always; a
+/// list item or paragraph only its children.
+fn fold_holds(b: &Block) -> bool {
+    matches!(b.kind, BlockKind::Heading { .. } | BlockKind::Code { .. }) || !b.children.is_empty()
+}
+
 /// A link target that survives the parser: spaces and parentheses escaped.
 /// `b` (or a block in it) is a picture whose relative source is not beside the
 /// file (`resolve_present` left it) but is the library's own; `absolute`: instead one an older
