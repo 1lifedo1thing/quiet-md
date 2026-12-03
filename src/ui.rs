@@ -539,13 +539,18 @@ thread_local! {
 fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Option<Pixels> {
     let key = (id, f32::from(size).to_bits());
     if let Some(c) = CAPS.with(|m| m.borrow().get(&key).copied()) { return c }
-    let ascent = ts.ascent(id, size);
-    let fits = |c: &Pixels| *c > px(0.) && *c < ascent;
     let advance = ts.advance(id, size, 'H').map(|a| a.width).unwrap_or_default();
-    let outline = ts.typographic_bounds(id, size, 'H').ok().filter(|b| b.size.width.abs() < advance - px(0.01));
-    let c = outline.map(|b| b.size.height.abs()).filter(fits).or_else(|| Some(ts.cap_height(id, size)).filter(fits));
+    let h = ts.typographic_bounds(id, size, 'H').ok().map(|b| b.size.map(|v| v.abs()));
+    let c = pick_cap(h, advance, ts.cap_height(id, size), ts.ascent(id, size));
     CAPS.with(|m| m.borrow_mut().insert(key, c));
     c
+}
+
+/// `cap_height`'s choice: the "H"'s box `h` when it is narrower than the H's `advance` (an outline),
+/// else the font's own cap height `font_cap`; either only inside the `ascent`.
+fn pick_cap(h: Option<Size<Pixels>>, advance: Pixels, font_cap: Pixels, ascent: Pixels) -> Option<Pixels> {
+    let fits = |c: &Pixels| *c > px(0.) && *c < ascent;
+    h.filter(|b| b.width < advance - px(0.01)).map(|b| b.height).filter(fits).or_else(|| Some(font_cap).filter(fits))
 }
 
 impl Element for UiText {
@@ -777,3 +782,23 @@ pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Butto
     crate::design::Button::ghost(id).icon(name).size(px(crate::app::HEADER_ACTIONS_H)).no_drag()
 }
 
+
+#[cfg(test)]
+mod cap_tests {
+    use super::pick_cap;
+    use gpui::{px, size};
+
+    /// The three answers `typographic_bounds('H')` gives at 14 px (the breadcrumbs, 2026-12-04).
+    #[test]
+    fn the_cap_height_comes_from_an_outline_only() {
+        // CoreText (SF): the outline, side bearings and all
+        assert_eq!(pick_cap(Some(size(px(7.875), px(9.864))), px(10.4), px(9.864), px(13.535)), Some(px(9.864)));
+        // DirectWrite (Microsoft YaHei UI): the outline
+        assert_eq!(pick_cap(Some(size(px(8.094), px(10.589))), px(10.8), px(10.6), px(14.219)), Some(px(10.589)));
+        // cosmic-text (Arial): the advance box, ascent + descent tall; the font's cap height instead
+        assert_eq!(pick_cap(Some(size(px(10.11), px(15.64))), px(10.11), px(10.03), px(12.67)), Some(px(10.03)));
+        // ... and a font without one (DejaVu Sans: 0): no lift, the font's box centred as it is
+        assert_eq!(pick_cap(Some(size(px(10.53), px(16.30))), px(10.53), px(0.), px(13.0)), None);
+        assert_eq!(pick_cap(None, px(10.), px(10.03), px(12.67)), Some(px(10.03)));
+    }
+}
