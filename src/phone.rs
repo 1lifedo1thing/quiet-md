@@ -216,10 +216,11 @@ impl Workspace {
     }
 
     /// The same for a document's card on a phone's page.
-    pub(crate) fn hold_card(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// `at`: where the finger is, to carry the card when it moves on (None: the menu only).
+    pub(crate) fn hold_card(&mut self, id: &str, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         haptic(Haptic::Medium);
         self.row_menu = None;
-        self.phone.held = Some(Held { id: id.to_string(), since: Instant::now(), press: Some(at), card: true });
+        self.phone.held = Some(Held { id: id.to_string(), since: Instant::now(), press: at, card: true });
         cx.notify();
     }
 

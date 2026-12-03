@@ -557,8 +557,11 @@ impl Workspace {
     /// Touch: a long press on a card or a folder page's row picks it up at once (there is
     /// no pointer to move 5pt first). Returns whether it did.
     fn touch_card_press(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        // A top-level folder never goes into a folder (as in the sidebar): its card keeps to its menu.
+        let top = crate::shared_store::top_of_row(id).is_some();
         // A phone's page: the card's menu first; the finger moving on carries the card (`phone.rs`).
-        if self.phone_paged() { self.hold_card(id, at, cx); return true; }
+        if self.phone_paged() { self.hold_card(id, (!top).then_some(at), cx); return true; }
+        if top { return false; }
         self.lift_card(id, at, cx)
     }
 

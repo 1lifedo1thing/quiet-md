@@ -14,7 +14,7 @@
 set -e
 cd "$(git rev-parse --show-toplevel)"
 bundle_id=com.s1dashu.quietmd
-dev=${1:-$(xcrun devicectl list devices 2>/dev/null | grep -v simulated | grep -i paired | grep -oE '[0-9A-F]{8}-[0-9A-F]{16}' | head -1)}
+dev=${1:-$(xcrun devicectl list devices 2>/dev/null | grep -v simulated | grep -iE 'paired|connected' | grep -oE '[0-9A-F]{8}-[0-9A-F]{16}' | head -1)}
 [[ -n $dev ]] || { echo "no paired device: connect it, trust this Mac and turn Developer Mode on" >&2; exit 1 }
 profile=${PROFILE:-release}
 flag=(); [[ $profile == release ]] && flag=(--release)
