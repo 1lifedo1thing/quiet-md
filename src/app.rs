@@ -2193,7 +2193,7 @@ impl Workspace {
             .items_center()
             .pr(px(crate::ui::header_right_inset()))
             // Clear of the traffic lights, which sit over the note when the sidebar is closed.
-            .pl(if self.sidebar_open { px(18.) } else { px(theme::TRAFFIC_LIGHTS_W) })
+            .pl(if self.sidebar_open { px(HEADER_INSET_L) } else { px(theme::TRAFFIC_LIGHTS_W) })
             .title_bar()
             .when(!self.sidebar_open, |d| {
                 d.child(
@@ -2299,6 +2299,8 @@ pub const HEADER_H: f32 = 48.;
 /// window's minimum width: a narrower window hides the sidebar.
 pub const DOC_MIN_W: f32 = 480.;
 pub(crate) const HEADER_ACTIONS_H: f32 = 32.;
+/// The header's left inset beside the sidebar: where the breadcrumbs start, and the board's chrome under them (#526).
+pub(crate) const HEADER_INSET_L: f32 = 18.;
 /// Between the icon buttons of a header row: a folder page's (搜索 … "+") and the sidebar's
 /// (添加文件夹, the toggle). 2, the folder header's spacing since #421.
 pub(crate) const HEADER_ACTIONS_GAP: f32 = 2.;
