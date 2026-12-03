@@ -565,6 +565,13 @@ impl Workspace {
     pub(crate) fn render_folder_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Instant::now();
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
+        // Touch: a row carried near the list's top or bottom scrolls it, as a carried card does its page.
+        if crate::design::touch() && let Some(at) = self.folder_drag.active.as_ref().filter(|d| d.started).map(|d| d.at) {
+            let (v, off, max) = (self.list_scroll.bounds(), self.list_scroll.offset(), self.list_scroll.max_offset());
+            let dir = crate::folder_card::edge_scroll(f32::from(at.y), f32::from(v.top()), f32::from(v.bottom()));
+            let y = (off.y - px(dir * crate::folder_card::EDGE_SPEED * dt)).clamp(-max.y, px(0.));
+            if y != off.y { self.list_scroll.set_offset(point(off.x, y)); window.request_animation_frame(); }
+        }
         self.project_folder_drop();
         let rows = self.drag_rows();
         let g = group_gaps(&rows);

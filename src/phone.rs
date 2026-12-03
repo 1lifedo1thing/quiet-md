@@ -64,8 +64,8 @@ struct Swipe {
 struct Held {
     id: String,
     since: Instant,
-    /// A drawer row's or a card's press, the finger still down: moving it carries the row
-    /// (`sidebar_drag.rs`) or the card (`folder_card.rs`) instead.
+    /// A drawer row's, a card's or a list row's press, the finger still down: moving it carries
+    /// the drawer row (`sidebar_drag.rs`) or the card or row (`folder_card.rs`) instead.
     press: Option<Point<Pixels>>,
     card: bool,
 }
@@ -187,7 +187,7 @@ impl Workspace {
         }
     }
 
-    /// A long press on a row: it lifts over its menu. Returns whether the press was a row's.
+    /// A long press on a row: it lifts over its menu; moving on, the finger carries it. Returns whether the press was a row's.
     fn phone_hold(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         if self.batch.is_some() { return false }
         let Some(id) = self.row_at(at) else { return false };
@@ -198,7 +198,8 @@ impl Workspace {
         if crate::shared_store::top_of_row(&e.id).is_some() || e.meta.local() {
             self.row_menu = Some(RowMenu { id, pos: at, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
         } else {
-            self.phone.held = Some(Held { id, since: Instant::now(), press: None, card: false });
+            // The finger moving on carries the row, as a card's (`folder_card.rs`).
+            self.phone.held = Some(Held { id, since: Instant::now(), press: Some(at), card: true });
         }
         cx.notify();
         true
@@ -231,19 +232,6 @@ impl Workspace {
         if let Ok(id) = self.held_moved(ev, cx) { self.lift_card(&id, ev.position, cx); }
     }
 
-    /// A folder's card on a phone's page: a long press is its menu.
-    fn card_hold(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (id, ws) = (id.to_string(), cx.entity());
-        canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {
-            window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || ev.phase != TouchPhase::Started || !hitbox.is_hovered(window) { return }
-                ws.update(cx, |w, cx| { haptic(Haptic::Medium); w.row_menu = None; w.phone.held = Some(Held { id: id.clone(), since: Instant::now(), press: None, card: true }); cx.notify(); });
-                window.prevent_default();
-                cx.stop_propagation();
-            });
-        }).absolute().inset_0()
-    }
-
     /// A phone's cards, two to a row. Only the rows in or beside the window are built; the
     /// rest keep their room.
     fn phone_cards(&mut self, entries: &[Entry], y: f32, view_h: f32, window: &mut Window, cx: &mut Context<Self>) -> (Div, f32) {
@@ -266,7 +254,8 @@ impl Workspace {
             for e in &entries[row * COLS..((row + 1) * COLS).min(entries.len())] {
                 let cell = div().relative().w(px(col_w)).h(px(card_h)).flex_none();
                 line = line.child(if e.meta.folder.is_some() && e.note.is_none() {
-                    cell.child(self.render_folder_card(e, col_w, card_h, window, cx)).child(self.card_hold(&e.id, cx))
+                    // its long press: the menu, then the finger moving on carries it (`folder_card.rs`)
+                    cell.child(self.render_folder_card(e, col_w, card_h, window, cx))
                 } else {
                     cell.child(self.render_doc_card(e, doc_h, cx))
                 });
@@ -382,10 +371,16 @@ impl Workspace {
             crate::localized_count!(n, "{} 项", "{} item", "{} items", n)
         } else { crate::ui::format_visit(if e.meta.modified > 0 { e.meta.modified } else { e.meta.created }) };
         let (id, rec, key) = (e.id.clone(), self.phone.rows.clone(), e.id.clone());
+        // Carried away: its place an empty row, as on a folder page's list.
+        if self.card_dragging(&e.id) {
+            return div().relative().h(px(row_h())).flex_none().bg(Theme::fill_hover()).child(self.record_card(&e.id))
+                .child(canvas(move |b, _, _| { rec.borrow_mut().insert(key.clone(), b); }, |_, _, _, _| {}).absolute().inset_0()).into_any_element();
+        }
+        let over = self.card_drop_over(&e.id);
         let open = self.phone.swipe.is_some();
         // Pulled, the row gives up its right end to the actions: the icon and the date stay where they are.
         let face = div().id(SharedString::from(format!("phone-row-{}", e.id))).relative().mr(px(x)).h(px(row_h())).pl(px(16.)).flex().items_center()
-            .bg(Theme::bg_body()).active(|s| s.bg(Theme::fill_hover()))
+            .bg(if over { Theme::sidebar_drop() } else { Theme::bg_body() }).active(|s| s.bg(Theme::fill_hover()))
             .child(crate::folder_page::entry_icon(e))
             .child(div().flex_1().min_w_0().h_full().pr(px(12.)).flex().items_center().when(!last, |d| d.border_b_1().border_color(list_line()))
                 .child(div().flex_1().min_w_0()
@@ -396,7 +391,9 @@ impl Workspace {
             // An open row's tap closes it; otherwise it opens the page.
             .on_click(cx.listener(move |w, _, window, cx| if open { w.close_swipe(cx) } else { w.open(&id, window, cx) }));
         let mut row = div().relative().h(px(row_h())).flex_none().overflow_hidden()
-            .child(canvas(move |b, _, _| { rec.borrow_mut().insert(key.clone(), b); }, |_, _, _, _| {}).absolute().inset_0());
+            .child(canvas(move |b, _, _| { rec.borrow_mut().insert(key.clone(), b); }, |_, _, _, _| {}).absolute().inset_0())
+            // a carried card or row is aimed at this (and flies back here)
+            .child(self.record_card(&e.id));
         if x > 0. { row = row.child(self.swipe_strip(e, x, cx)); }
         row.child(face).into_any_element()
     }

@@ -118,14 +118,23 @@ pub(crate) struct CardDrag {
     /// Picked up by a long press (touch): the finger carries it and the grid
     /// scrolls when it nears the top or bottom.
     touch: bool,
+    /// A folder carried: it and every folder inside it, which cannot take it.
+    excluded: std::collections::HashSet<String>,
+    /// Touch: the folder held over and since when; held there `SPRING` it opens (Finder's spring-loaded folders).
+    dwell: Option<(String, Instant)>,
+    /// Touch: the folder opened under the finger: let go anywhere on its page, it goes in there.
+    into: Option<String>,
 }
 
+/// Touch: how long a carried card waits over a folder before the folder opens under it.
+const SPRING: f32 = 0.8;
+
 /// Touch: how near the grid's top or bottom edge a carried card scrolls it, and how fast.
-const EDGE: f32 = 48.;
-const EDGE_SPEED: f32 = 600.;
+pub(crate) const EDGE: f32 = 48.;
+pub(crate) const EDGE_SPEED: f32 = 600.;
 
 /// Which way a carried card at `y` scrolls a list spanning `top`..`bottom`: -1 up, 1 down.
-fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
+pub(crate) fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
     if y < top + EDGE { -1. } else if y > bottom - EDGE { 1. } else { 0. }
 }
 
@@ -394,7 +403,8 @@ impl Workspace {
                 .child(crate::ui::squircle_surface(32., Theme::fill_hover()).w_full().h(px(h * (1. - TAB))))
                 .into_any_element();
         }
-        let hot = self.folder_page.folders.hovered.as_ref() == Some(&id) && self.folder_page.folders.drag.is_none();
+        // Touch has no hover: a tap only opens the folder (the papers rise for a card held over it).
+        let hot = self.folder_page.folders.hovered.as_ref() == Some(&id) && self.folder_page.folders.drag.is_none() && !crate::design::touch();
         let over = self.folder_page.folders.drag.as_ref().is_some_and(|d| d.started && !d.returning && d.over.as_ref() == Some(&id)) || self.file_drop_over(&id);
         let front = self.folder_page.folders.fx.get(&id).and_then(|f| f.front.clone());
         let (kids, count) = self.folder_papers(&id, front.as_ref());
@@ -489,8 +499,8 @@ impl Workspace {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, cx.listener({ let id = id.clone(); move |w, ev: &MouseDownEvent, _, cx| {
-                // A press sinks the front a little; the release springs it back.
-                if let Some(f) = w.folder_page.folders.fx.get_mut(&id) { f.dip.v += 2.2; }
+                // A press sinks the front a little; the release springs it back (not a tap, which just opens it).
+                if !crate::design::touch() && let Some(f) = w.folder_page.folders.fx.get_mut(&id) { f.dip.v += 2.2; }
                 // Picked up like a document card (not in 批量管理, where a press checks it).
                 if w.batch.is_none() { w.arm_card_drag(&id, ev.position, cx); }
                 cx.notify();
@@ -502,6 +512,8 @@ impl Workspace {
                     cx.notify();
                 })))
             .child(back).children(title).child(front_glass).child(label).children(check)
+            // Touch: a long press picks it up (a phone's page: its menu first, `phone.rs`).
+            .when(self.batch.is_none() && crate::design::touch(), |d| d.child(self.doc_card_hold(&id, cx)))
             .children(crate::devtools::anchor_probe(format!("card:{}", display_title(&e.title))))
             .into_any_element()
     }
@@ -530,10 +542,12 @@ impl Workspace {
             self.level_entries(self.folder_current.as_deref()).iter().map(|e| (e.id.clone(), placed.get(&e.id).copied())).collect()
         } else { vec![] };
         let target = slots.iter().position(|(k, _)| k == id).unwrap_or(0);
-        self.folder_page.folders.drag = Some(CardDrag { id: id.to_string(), start: at, at, started: false, grab, origin, rect: Spring::new(r), over: None, returning: false, last: None, slots, target, chip, list, touch: false });
+        let folder = self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some());
+        let excluded = if folder { crate::tree::Tree::new(&self.entries).subtree(id).into_iter().collect() } else { Default::default() };
+        self.folder_page.folders.drag = Some(CardDrag { id: id.to_string(), start: at, at, started: false, grab, origin, rect: Spring::new(r), over: None, returning: false, last: None, slots, target, chip, list, touch: false, excluded, dwell: None, into: None });
     }
 
-    /// Touch: a long press on a document card picks it up at once (there is
+    /// Touch: a long press on a card or a folder page's row picks it up at once (there is
     /// no pointer to move 5pt first). Returns whether it did.
     fn touch_card_press(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         // A phone's page: the card's menu first; the finger moving on carries the card (`phone.rs`).
@@ -573,7 +587,7 @@ impl Workspace {
         }
     }
 
-    /// Touch: a document card's long press, which picks it up. The hitbox makes
+    /// Touch: a card's or a row's long press, which picks it up. The hitbox makes
     /// a menu or the sidebar's drawer over the card take the press instead.
     pub(crate) fn doc_card_hold(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, ws) = (id.to_string(), cx.entity());
@@ -655,7 +669,8 @@ impl Workspace {
         if !self.folder_page.folders.drag.as_ref().is_some_and(|d| d.started && !d.returning) { return; }
         // Only folders on the page now: bounds linger for cards of pages left behind.
         let shown = self.level_entries(self.folder_current.as_deref());
-        let takes = |id: &str| id != self.folder_page.folders.drag.as_ref().map_or("", |d| d.id.as_str()) && shown.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none());
+        // never into itself or a folder inside it
+        let takes = |id: &str| self.folder_page.folders.drag.as_ref().is_some_and(|d| id != d.id && !d.excluded.contains(id)) && shown.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none());
         let (over, target) = match self.folder_page.folders.drag.as_ref().filter(|d| !d.slots.is_empty()) {
             Some(d) => aim_reorder(d, at, &takes),
             None => (shown.iter().filter(|e| takes(&e.id))
@@ -668,8 +683,9 @@ impl Workspace {
         if over != d.over {
             // The folder notices: a small dip as its mouth opens.
             if let Some(f) = over.as_ref().and_then(|k| self.folder_page.folders.fx.get_mut(k)) { f.dip.v -= 1.6; }
-            // Touch: a tick as the card snaps to a folder.
+            // Touch: a tick as the card snaps to a folder, and the wait before it opens starts.
             if over.is_some() { crate::phone::haptic(crate::phone::Haptic::Light); }
+            d.dwell = over.clone().filter(|_| d.touch).map(|k| (k, Instant::now()));
             d.over = over;
         }
         cx.notify();
@@ -710,6 +726,18 @@ impl Workspace {
             self.reorder_page_item(&id, before, cx);
             return;
         }
+        // Let go on the page of a folder it opened (touch, held over that folder): it goes in there.
+        if target.is_none() && let Some(into) = d.into.clone() {
+            let id = d.id.clone();
+            self.folder_page.folders.drag = None;
+            let parent = self.entries.iter().find(|e| e.id == id).and_then(|e| e.meta.parent.clone());
+            if parent.as_deref() != Some(into.as_str()) {
+                crate::phone::haptic(crate::phone::Haptic::Medium);
+                self.move_into_folder(&id, &into, cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some((folder, b)) = target else {
             // Not over a folder, nor moved: the carried one flies back and becomes the card again.
             let Some(d) = self.folder_page.folders.drag.as_mut() else { return };
@@ -733,19 +761,44 @@ impl Workspace {
         self.move_into_folder(&id, &folder, cx);
     }
 
+    /// Touch: a card held over a folder long enough opens that folder under it, as
+    /// Finder's spring-loaded folders do; the drag goes on there (only into a folder
+    /// from then on, or into the opened folder itself where it is let go).
+    fn spring_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.folder_page.folders.drag.as_ref() else { return };
+        let Some((folder, since)) = d.dwell.clone() else { return };
+        if d.over.as_ref() != Some(&folder) { return; }
+        let left = SPRING - since.elapsed().as_secs_f32();
+        // still waiting: frames keep coming while the finger rests
+        if left > 0. { window.request_animation_frame(); return; }
+        log::info!("touch: card held over folder {folder}: opening it");
+        if let Some(f) = self.folder_page.folders.fx.get_mut(&folder) { f.dip.v += 4.; }
+        crate::phone::haptic(crate::phone::Haptic::Medium);
+        if !self.open_folder(&folder, window, cx) { if let Some(d) = self.folder_page.folders.drag.as_mut() { d.dwell = None; } return; }
+        let Some(d) = self.folder_page.folders.drag.as_mut() else { return };
+        // The page under it is another: no gap among the cards left behind, nothing held over yet.
+        d.slots.clear();
+        d.target = 0;
+        d.over = None;
+        d.dwell = None;
+        d.into = Some(folder);
+        cx.notify();
+    }
+
     pub(crate) fn render_card_drag_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !matches!(self.view, crate::app::View::Default | crate::app::View::Folder) { self.folder_page.folders.drag = None; return None; }
         let now = Instant::now();
         let dt = self.folder_page.folders.drag.as_ref().and_then(|d| d.last).map_or(1. / 120., |t| now.duration_since(t).as_secs_f32().min(0.032));
         // Touch: held near the grid's top or bottom, the grid scrolls under the
         // card, and the folder under it is looked for again.
-        if let Some(at) = self.folder_page.folders.drag.as_ref().filter(|d| d.touch && d.started && !d.returning).map(|d| d.at) {
-            let scroll = self.phone_grid_scroll().unwrap_or_else(|| self.page_grid_scroll());
+        if let Some((at, list)) = self.folder_page.folders.drag.as_ref().filter(|d| d.touch && d.started && !d.returning).map(|d| (d.at, d.list)) {
+            let scroll = self.phone_grid_scroll().unwrap_or_else(|| if list { self.folder_page.folder_list_scroll.0.borrow().base_handle.clone() } else { self.page_grid_scroll() });
             let (v, off, max) = (scroll.bounds(), scroll.offset(), scroll.max_offset());
             let dir = edge_scroll(f32::from(at.y), f32::from(v.top()), f32::from(v.bottom()));
             let y = (off.y - px(dir * EDGE_SPEED * dt)).clamp(-max.y, px(0.));
             if y != off.y { scroll.set_offset(point(off.x, y)); }
             self.move_card_drag(at, cx);
+            self.spring_open(window, cx);
         }
         let folder_bounds = self.folder_page.folders.drag.as_ref().and_then(|d| d.over.clone()).and_then(|f| self.folder_page.folders.bounds.borrow().get(&f).copied());
         let d = self.folder_page.folders.drag.as_mut().filter(|d| d.started)?;
@@ -1148,7 +1201,7 @@ mod tests {
         let slot = |i: usize| Some(Bounds::new(point(px(i as f32 * 120.), px(0.)), size(px(100.), px(120.))));
         let slots = ["A", "B", "C", "D"].iter().enumerate().map(|(i, k)| (k.to_string(), slot(i))).collect();
         CardDrag { id: "A".into(), start: point(px(50.), px(60.)), at: point(px(50.), px(60.)), started: true, grab: (0.5, 0.5), origin: slot(0).unwrap(),
-            rect: Spring::new([0.; 4]), over: None, returning: false, last: None, slots, target, chip: false, list: false, touch: false }
+            rect: Spring::new([0.; 4]), over: None, returning: false, last: None, slots, target, chip: false, list: false, touch: false, excluded: Default::default(), dwell: None, into: None }
     }
     fn aim(d: &CardDrag, x: f32) -> (Option<String>, Option<usize>) { aim_reorder(d, point(px(x), px(60.)), &|k| k == "C") }
 
