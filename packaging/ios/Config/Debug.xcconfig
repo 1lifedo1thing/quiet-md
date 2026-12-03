@@ -1,0 +1,4 @@
+#include "Base.xcconfig"
+// Development builds talk to staging.
+QUIET_CLOUD_API = https:/$()/staging.api.quiet.md
+CARGO_PROFILE = release
