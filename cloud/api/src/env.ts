@@ -14,6 +14,12 @@ export interface Env {
   ENVIRONMENT: string;
   /** Google OAuth client ids accepted as `aud`, comma-separated (desktop, web). */
   GOOGLE_CLIENT_IDS: string;
+  /** Sign in with Apple's client ids accepted as `aud`, comma-separated: the app's bundle id, later a Services ID. Unset: `/v1/auth/apple` is unavailable. */
+  APPLE_CLIENT_IDS?: string;
+  /** Secrets for trading Apple's authorization code and revoking on deletion (apple.ts): the .p8 key's PEM, its key id, the team id. Without them signing in works and both are skipped. */
+  APPLE_P8?: string;
+  APPLE_KEY_ID?: string;
+  APPLE_TEAM_ID?: string;
   /** `1` only in dev: `id_token` `dev:<email>` signs in without Google. Never set in staging or prod. */
   DEV_AUTH?: string;
   /**

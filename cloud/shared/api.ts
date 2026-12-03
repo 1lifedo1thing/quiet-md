@@ -13,6 +13,8 @@ export const H = protocol.headers;
 export interface ErrorBody { error: { code: ErrorCode; message: string; retry_after?: number; missing?: string[]; head?: Head } }
 
 export interface GoogleSignIn { id_token: string; device_id: string; device_name: string; platform: string }
+/** `POST /v1/auth/apple` (the iPhone and iPad app): Apple's identity token, its authorization code, the nonce in the clear (the token carries its SHA-256), and the name Apple gives only the first time. */
+export interface AppleSignIn { identity_token: string; authorization_code?: string; nonce: string; name?: string; device_id: string; device_name: string; platform: string }
 export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
 export interface SignedIn { token: string; user: User }
 export interface Usage { current: number; history: number; quota: number }

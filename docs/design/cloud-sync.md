@@ -253,6 +253,20 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 4. 把两个客户端 id 和 Web 客户端的 secret 交给同步线。secret 存进 Worker 的 secret，不进仓库。桌面客户端的 secret 按 Google 的规定不算机密，可以编进应用。
    落地：api 的 `GOOGLE_CLIENT_IDS` 写两个 id（逗号分隔）；web 的 `GOOGLE_WEB_CLIENT_ID` 写 Web 客户端 id；`npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env staging`（prod 同理），然后重新部署。
 
+
+### 4.5 Sign in with Apple（iPhone、iPad）
+
+App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in with Apple。服务端在 `cloud/api/src/apple.ts`，接口 `POST /v1/auth/apple`，body `{ identity_token, authorization_code?, nonce, name?, device_id, device_name, platform }`，返回和 `/v1/auth/google` 一样的 `SignedIn`。
+
+- **校验**：Apple JWKS（`https://appleid.apple.com/auth/keys`），`iss` = `https://appleid.apple.com`，`aud` 是 `APPLE_CLIENT_IDS` 之一（现在只有 bundle id `com.s1dashu.quietmd`，以后网页登录要加 Services ID）；客户端发 nonce 原文，token 里的 `nonce` 是它的 SHA-256（hex），对不上就拒。身份写进 `identities`，`provider = 'apple'`，`subject` = Apple 的 `sub`。
+- **和已有账号合并**：新身份的邮箱经提供方确认时（Google 一律要求 `email_verified`；Apple 要 `email_verified` 且不是 `@privaterelay.appleid.com` 转发地址），并入已有同邮箱的账号，否则另建账号。只并入**还没有同一提供方身份**的账号：回收再分配的邮箱不会接管别人的账号。Apple 的资料（转发地址、只给一次的名字）不覆盖账号已有的邮箱、名字、头像；Google 的照旧覆盖。
+- **封闭测试**：新账号同样要在白名单里；转发地址的人要按转发地址加（或加 `@privaterelay.appleid.com` 放行所有转发地址）。**App Store 审核员用自己的 Apple ID 登录，送审前必须放行**（白名单加审核员要用的地址，或审核期间对 `@privaterelay.appleid.com` 放行）。
+- **授权码换 refresh token**：用 `.p8` 签 ES256 的 client secret（`iss` 团队 id、`sub` client id、`aud` `https://appleid.apple.com`、5 分钟有效，`kid` 为 key id），调 `https://appleid.apple.com/auth/token`。refresh token 用 AES-GCM 加密存 `apple_tokens`（迁移 0004），密钥由 `.p8` 经 HKDF 派生：换了 `.p8`，旧 token 解不开，那些账号删除时的撤销跳过并记日志。换码失败不影响登录。
+- **删除账号**：`deleteAccount` 先对每个 Apple 身份调 `https://appleid.apple.com/auth/revoke`（`token_type_hint=refresh_token`），再删 `apple_tokens`、照常清除（审核 5.1.1(v)）。失败只记日志，不挡删除。
+- **密钥**（wrangler secret，api Worker，staging/prod 各一份）：`APPLE_P8`（.p8 文件全文）、`APPLE_KEY_ID`、`APPLE_TEAM_ID`。没配时校验和登录照常，换码和撤销跳过（日志 `apple: no .p8 key …`）。上架前必须配上，否则删号不会撤销 Apple 授权。
+- **staging 测试登录**：和 Google 一样，`identity_token` 为 `test:<TEST_AUTH_SECRET>:<email>` 时跳过 Apple 校验（只在 staging/dev），邮箱视为已确认。
+- **iOS 的 Google 登录**：iOS 专用 Google OAuth 客户端建好后，把它的 client id 追加进三个环境的 `GOOGLE_CLIENT_IDS`（逗号分隔）再部署 api。
+
 ---
 
 ## 5. 服务端细节

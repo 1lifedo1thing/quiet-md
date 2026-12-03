@@ -5,7 +5,8 @@
 // (Internal.signIn), with the nonce it sent Google.
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { P, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
+import { P, type AppleSignIn, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
+import { RELAY, keep, verify, type AppleIdentity } from "./apple";
 import type { Env } from "./env";
 import { ApiError, body, fail, newId, now, sha256hex } from "./http";
 import { clientIp, ipHash, limitSignIn } from "./limiter";
@@ -69,11 +70,46 @@ export async function signIn(env: Env, req: Request): Promise<SignedIn> {
 
 /** Finds or makes the account behind a Google id_token and opens a session of the platform's kind. */
 export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, nonce?: string, ip: string | null = null): Promise<SignedIn> {
-  const id = await google(env, b.id_token, nonce);
+  // Google's tokens are taken only with a verified email (google()), so a new Google identity may join.
+  return open(env, "google", { ...(await google(env, b.id_token, nonce)), join: true }, b, appVersion, ip);
+}
+
+/** `POST /v1/auth/apple` (apple.ts): Apple's token checked, then as for Google; the authorization code traded and kept for revoking. */
+export async function signInApple(env: Env, req: Request): Promise<SignedIn> {
+  const ip = clientIp(req);
+  await limitSignIn(env, ip);
+  const b = await body<AppleSignIn>(req);
+  const secret = env.TEST_AUTH_SECRET;
+  let id: AppleIdentity;
+  // The staging tests' sign-in, as for Google: `test:<secret>:<email>`, a verified email.
+  if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && typeof b.identity_token === "string" && b.identity_token.startsWith("test:")) {
+    const [, given, email] = b.identity_token.split(":");
+    if (!email || !/^[^@\s]+@[^@\s]+$/.test(email) || (await sha256hex(given ?? "")) !== (await sha256hex(secret))) fail("unauthorized", "bad test sign-in");
+    id = { subject: `test-${email}`, email, verified: true, client: "test" };
+  } else id = await verify(env, b);
+  const name = typeof b.name === "string" ? b.name.trim().slice(0, 200) : "";
+  const signed = await open(env, "apple", { subject: id.subject, email: id.email, name: name || id.email.split("@")[0], picture: null, join: id.verified && !!id.email && !RELAY.test(id.email) }, b, req.headers.get(P.headers.app) ?? "", ip);
+  await keep(env, signed.user.id, id, b.authorization_code);
+  return signed;
+}
+
+/**
+ * Finds or makes the account behind a provider's identity and opens a session of the platform's kind.
+ * `join`: the provider vouches for the email (Google's, Apple's verified and not its relay), so a new
+ * identity joins the account that already has that address instead of making a second one, but only
+ * an account without an identity of the same provider: a recycled address never takes over another's.
+ */
+async function open(env: Env, provider: "google" | "apple", id: Identity & { join?: boolean }, b: { device_id?: unknown; device_name?: unknown; platform?: unknown }, appVersion: string, ip: string | null): Promise<SignedIn> {
   const t = now();
-  let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = 'google' AND i.subject = ?").bind(id.subject).first<any>();
+  let row = await env.DB.prepare("SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = ? AND i.subject = ?").bind(provider, id.subject).first<any>();
   if (row?.deleted_at) fail("forbidden", "this account is being deleted");
+  if (!row && id.join) {
+    row = await env.DB.prepare("SELECT * FROM users u WHERE lower(u.email) = ? AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.provider = ?) ORDER BY u.created_at LIMIT 1").bind(id.email.toLowerCase(), provider).first<any>();
+    if (row) await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, id.subject, row.id, id.email, t).run();
+  }
   if (!row) {
+    // Apple shares the email only the first time the app is authorized: without it (an account deleted here meanwhile) there is nothing to make one with.
+    if (!id.email) fail("bad_request", "Apple didn't share an email: remove Quiet under Settings › Apple Account › Sign in with Apple, then sign in again");
     // The closed beta: a new account only for someone on the list (existing ones keep working).
     if (env.SIGNUP !== "open" && !(await invited(env, id.email))) fail("closed_beta", CLOSED_BETA);
     const uid = newId("u_");
@@ -81,20 +117,22 @@ export async function signInWith(env: Env, b: GoogleSignIn, appVersion: string, 
     if (quota !== P.quota_bytes) await env.ACCOUNT.get(env.ACCOUNT.idFromName(uid)).setQuota(quota);
     await env.DB.batch([
       env.DB.prepare("INSERT INTO users (id, email, name, picture, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(uid, id.email, id.name, id.picture, quota, t),
-      env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES ('google', ?, ?, ?, ?)").bind(id.subject, uid, id.email, t),
+      env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, id.subject, uid, id.email, t),
     ]);
     row = { id: uid, email: id.email, name: id.name, picture: id.picture, plan: "beta" };
-  } else if (row.email !== id.email || row.name !== id.name || row.picture !== id.picture) {
+  } else if (provider === "google" && (row.email !== id.email || row.name !== id.name || row.picture !== id.picture)) {
+    // Google's profile is the account's; Apple's (often a relay address, a name only once) never overwrites it.
     await env.DB.prepare("UPDATE users SET email = ?, name = ?, picture = ? WHERE id = ?").bind(id.email, id.name, id.picture, row.id).run();
+    row = { ...row, email: id.email, name: id.name, picture: id.picture };
   }
   const kind = b.platform === "cli" ? "cli" : b.platform === "web" ? "web" : "app";
   const token = `qs_${newId("")}${newId("")}`;
   await env.DB.batch([
     env.DB.prepare("INSERT INTO sessions (token_hash, user_id, kind, device_id, device_name, platform, app_version, created_at, last_seen, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(await sha256hex(token), row.id, kind, String(b.device_id ?? ""), String(b.device_name ?? "").slice(0, 200), String(b.platform ?? ""), appVersion.slice(0, 100), t, t, t + LIFETIME[kind]),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'sign_in', ?, ?, ?)").bind(row.id, kind, ip ? await ipHash(ip) : null, t),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'sign_in', ?, ?, ?)").bind(row.id, provider === "google" ? kind : `${kind} apple`, ip ? await ipHash(ip) : null, t),
   ]);
-  const user: User = { id: row.id, email: id.email, name: id.name, picture: id.picture, plan: row.plan ?? "beta" };
+  const user: User = { id: row.id, email: row.email, name: row.name, picture: row.picture, plan: row.plan ?? "beta" };
   return { token, user };
 }
 

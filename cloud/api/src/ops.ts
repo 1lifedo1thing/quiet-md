@@ -2,6 +2,7 @@
 // web Worker, which reaches them over a service binding (Internal) with the
 // user id of its own cookie session. Every query is scoped by that user id.
 
+import { revokeAll } from "./apple";
 import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type Me, type Revoked, type Session, type SignedIn, type Status } from "../../shared/api";
 import { signInWith } from "./auth";
 import type { Env } from "./env";
@@ -66,6 +67,8 @@ export async function deleteAccount(env: Env, user: string, confirm: unknown) {
     env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, user),
     env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user),
   ]);
+  // Sign in with Apple's authorizations revoked at Apple (App Store Review 5.1.1(v)); never holds up the deletion.
+  await revokeAll(env, user);
   await account(env, user).startPurge(user);
 }
 

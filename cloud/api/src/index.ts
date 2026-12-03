@@ -8,7 +8,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
-import { authenticate, signIn, type Who } from "./auth";
+import { authenticate, signIn, signInApple, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { blobKey } from "./jobs";
@@ -80,6 +80,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
+  if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
 
   const who = await authenticate(env, req, ctx);
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));

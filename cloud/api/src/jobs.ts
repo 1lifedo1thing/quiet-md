@@ -404,6 +404,7 @@ async function purge(a: Account, user: string, s: any): Promise<Step> {
         env.DB.prepare("DELETE FROM exports WHERE user_id = ?").bind(user),
         env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user),
         env.DB.prepare("DELETE FROM identities WHERE user_id = ?").bind(user),
+        env.DB.prepare("DELETE FROM apple_tokens WHERE user_id = ?").bind(user),
         env.DB.prepare("DELETE FROM audit WHERE user_id = ?").bind(user),
         env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user),
         // The only trace left: that this account id was deleted, and when.
