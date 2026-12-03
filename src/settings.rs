@@ -161,6 +161,10 @@ pub struct Preferences {
     /// 外观 › 文档字体: the family the note's body text and headings are drawn
     /// in (a system family name); empty follows the document theme.
     pub doc_family: String,
+    /// 外观 › 代码字体 (#495): the family inline code and code blocks are drawn in
+    /// (a system family name); empty follows the document theme's monospace face.
+    #[serde(default)]
+    pub code_family: String,
     /// 外观 › 正文字号: "small", "large" or "xlarge"; empty follows the
     /// document theme. Headings, tables and code keep the theme's ratio (themes::doc_len).
     #[serde(default)]
@@ -188,6 +192,8 @@ pub struct Preferences {
     pub recent_doc_fonts: Vec<String>,
     #[serde(default)]
     pub recent_ui_fonts: Vec<String>,
+    #[serde(default)]
+    pub recent_code_fonts: Vec<String>,
     /// 文档库 › 快速笔记保存到: the folder key quick notes go to; empty,
     /// or a top-level folder that is gone, is the first open top-level folder (2.8).
     #[serde(default, alias = "quick_note_root")]
@@ -248,7 +254,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
     }
 }
 
@@ -336,6 +342,7 @@ fn apply(p: Preferences) {
     themes::select(&p.theme_id());
     themes::set_doc_font(&p.doc_family);
     themes::set_doc_size(&p.doc_size);
+    themes::set_code_font(&p.code_family);
     theme::set_ui_family(&p.ui_family);
     *PREFS.write().unwrap() = Some(p);
 }
@@ -349,12 +356,13 @@ fn apply(p: Preferences) {
 pub fn check_fonts(cx: &App) {
     crate::fonts::check_cjk_punct(cx);
     let p = prefs();
-    if p.ui_family.trim().is_empty() && p.doc_family.trim().is_empty() { return }
+    if p.ui_family.trim().is_empty() && p.doc_family.trim().is_empty() && p.code_family.trim().is_empty() { return }
     crate::fonts::families(cx);
     load_downloaded(&p.doc_family, cx);
     crate::fonts::probe(&p.doc_family, cx);
     crate::fonts::probe(&p.ui_family, cx);
     themes::set_doc_font(&p.doc_family);
+    themes::set_code_font(&p.code_family);
     theme::set_ui_family(&p.ui_family);
 }
 
@@ -602,19 +610,23 @@ pub struct PrefMenu {
     on: std::rc::Rc<dyn Fn(&mut Workspace, usize, &mut Context<Workspace>)>,
 }
 
-/// Which family a font list picks: the note's text or the interface's.
+/// Which family a font list picks: the note's text, its code (#495) or the interface's.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum FontTarget { Doc, Ui }
+pub enum FontTarget { Doc, Code, Ui }
 
 impl FontTarget {
-    fn key(self) -> &'static str { match self { FontTarget::Doc => "doc", FontTarget::Ui => "ui" } }
+    fn key(self) -> &'static str { match self { FontTarget::Doc => "doc", FontTarget::Code => "code", FontTarget::Ui => "ui" } }
     /// The family in use ("" follows the theme / the platform).
-    fn current(self) -> String { match self { FontTarget::Doc => prefs().doc_family, FontTarget::Ui => prefs().ui_family } }
+    fn current(self) -> String { let p = prefs(); match self { FontTarget::Doc => p.doc_family, FontTarget::Code => p.code_family, FontTarget::Ui => p.ui_family } }
     /// Its 最近使用.
-    fn recent(self, p: &Preferences) -> &Vec<String> { match self { FontTarget::Doc => &p.recent_doc_fonts, FontTarget::Ui => &p.recent_ui_fonts } }
+    fn recent(self, p: &Preferences) -> &Vec<String> { match self { FontTarget::Doc => &p.recent_doc_fonts, FontTarget::Code => &p.recent_code_fonts, FontTarget::Ui => &p.recent_ui_fonts } }
     /// The first row of the list: put the setting back to the default.
     fn reset_label(self) -> &'static str {
-        match self { FontTarget::Doc => tr("跟随主题", "Theme default"), FontTarget::Ui => tr("跟随系统字体", "System font") }
+        match self { FontTarget::Doc | FontTarget::Code => tr("跟随主题", "Theme default"), FontTarget::Ui => tr("跟随系统字体", "System font") }
+    }
+    /// The family `family` is shown in for now (`Workspace::show_font`), or for good.
+    fn show(self, family: &str) {
+        match self { FontTarget::Doc => themes::set_doc_font(family), FontTarget::Code => themes::set_code_font(family), FontTarget::Ui => theme::set_ui_family(family) }
     }
 }
 
@@ -725,18 +737,21 @@ fn rank(i: &crate::font_classes::Info, lang: Lang) -> u8 {
 fn font_choices(term: &str, target: FontTarget, others: bool, cx: &App) -> Vec<Choice> {
     let downloads: Vec<&'static crate::font_downloads::Entry> = if target == FontTarget::Doc { crate::font_downloads::listed().collect() } else { vec![] };
     let p = prefs();
-    arrange(term, others, &crate::fonts::families(cx), &downloads, &p.font_favorites, target.recent(&p), lang())
+    arrange(term, others, &crate::fonts::families(cx), &downloads, &p.font_favorites, target.recent(&p), lang(), target == FontTarget::Code)
 }
 
 /// `font_choices` from its inputs.
-fn arrange(term: &str, others: bool, families: &[String], downloads: &[&'static crate::font_downloads::Entry], favorites: &[String], recent: &[String], lang: Lang) -> Vec<Choice> {
+/// `mono_first`: 代码字体's list leads with the monospace faces.
+#[allow(clippy::too_many_arguments)]
+fn arrange(term: &str, others: bool, families: &[String], downloads: &[&'static crate::font_downloads::Entry], favorites: &[String], recent: &[String], lang: Lang, mono_first: bool) -> Vec<Choice> {
     use crate::font_downloads as fd;
     // installed families, minus those the download list holds
     let mut all: Vec<(String, Option<&'static fd::Entry>)> = families.iter().filter(|f| !downloads.iter().any(|d| d.family.eq_ignore_ascii_case(f))).map(|f| (f.clone(), None)).collect();
     all.extend(downloads.iter().map(|d| (d.family.clone(), Some(*d))));
     let name = |f: &str, d: Option<&fd::Entry>| d.map_or_else(|| f.to_string(), |d| d.name().to_string());
     let font = |f: &str, d: Option<&'static fd::Entry>, flat: bool| Choice::Font { family: f.to_string(), dl: d.map(|d| d.id.as_str()), flat };
-    let order = class_order(lang);
+    let mut order = class_order(lang);
+    if mono_first && let Some(i) = order.iter().position(|c| *c == crate::font_classes::Class::Mono) { order[..=i].rotate_right(1); }
     let sort_key = |(f, d): &(String, Option<&'static fd::Entry>)| { let i = font_info(f, *d); (order.iter().position(|c| *c == i.class), rank(&i, lang), d.is_some(), crate::font_classes::known_rank(f), name(f, *d).to_lowercase()) };
     let term = term.trim().to_lowercase();
     if !term.is_empty() {
@@ -885,7 +900,7 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
     let dl = |n: f32| themes::doc_len_in(st, n);
     let (body, line) = (dl(st.num("page.size")), dl(st.num("page.line")));
     // 文档字体 follows into the sample: what the page shows is what the note looks like.
-    let (font, mono): (SharedString, SharedString) = (themes::doc_font_in(st, "page.font").into(), st.font("pre.font").into());
+    let (font, mono): (SharedString, SharedString) = (themes::doc_font_in(st, "page.font").into(), themes::doc_font_in(st, "pre.font").into());
     let gap = sc(st.num("p.gap")).clamp(px(4.), px(9.));
     let p = |c: Div| c.text_size(sc(body)).line_height(sc(line));
     let heading = |l: u8, s: &'static str| {
@@ -1146,10 +1161,10 @@ impl Workspace {
     /// The page in `family` for now (None: the saved choice again), without
     /// saving it.
     fn show_font(&mut self, target: FontTarget, family: Option<&str>, cx: &mut Context<Self>) {
-        let p = prefs();
-        let family = family.unwrap_or(match target { FontTarget::Doc => &p.doc_family, FontTarget::Ui => &p.ui_family });
+        let saved = target.current();
+        let family = family.unwrap_or(&saved);
         crate::fonts::probe(family, cx);
-        match target { FontTarget::Doc => themes::set_doc_font(family), FontTarget::Ui => theme::set_ui_family(family) }
+        target.show(family);
         refresh_all(self, cx);
     }
 
@@ -1245,7 +1260,7 @@ impl Workspace {
         window.focus(&self.focus, cx);
         let recent = family.clone();
         self.set_pref(move |p| {
-            let list = match target { FontTarget::Doc => &mut p.recent_doc_fonts, FontTarget::Ui => &mut p.recent_ui_fonts };
+            let list = match target { FontTarget::Doc => &mut p.recent_doc_fonts, FontTarget::Code => &mut p.recent_code_fonts, FontTarget::Ui => &mut p.recent_ui_fonts };
             if !recent.is_empty() {
                 list.retain(|f| !f.eq_ignore_ascii_case(&recent));
                 list.insert(0, recent.clone());
@@ -1253,6 +1268,7 @@ impl Workspace {
             }
             match target {
                 FontTarget::Doc => p.doc_family = family,
+                FontTarget::Code => p.code_family = family,
                 FontTarget::Ui => p.ui_family = family,
             }
         }, cx);
@@ -1431,8 +1447,9 @@ impl Workspace {
         if p.appearance != old.appearance { apply_appearance(&p.appearance); }
         if p.doc_family != old.doc_family { crate::fonts::probe(&p.doc_family, cx); }
         if p.ui_family != old.ui_family { crate::fonts::probe(&p.ui_family, cx); }
+        if p.code_family != old.code_family { crate::fonts::probe(&p.code_family, cx); }
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.ui_family != old.ui_family || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.code_family != old.code_family || p.ui_family != old.ui_family || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -1733,7 +1750,10 @@ impl Workspace {
                     // 文档字体: every family the system has, for the note's
                     // body text and headings (code keeps the theme's).
                     self.font_row(FontTarget::Doc, tr("文档字体", "Document font"),
-                        tr("正文和标题用这个字体，代码块仍用主题的等宽字体。", "Body text and headings use it; code keeps the theme's monospace face."), cx).into_any_element(),
+                        tr("正文和标题用这个字体；代码用下面的「代码字体」。", "Body text and headings use it; code has its own below."), cx).into_any_element(),
+                    // 代码字体 (#495): inline code and code blocks; the theme's monospace face until one is picked.
+                    self.font_row(FontTarget::Code, tr("代码字体", "Code font"),
+                        tr("行内代码和代码块用这个字体，建议选等宽字体。", "Inline code and code blocks use it; a monospace face suits best."), cx).into_any_element(),
                     // 正文字号: the note's text, headings and code together (themes::doc_len).
                     // Presets and 自定义: a custom size (12–28pt) steps by 1 under the presets; a size that
                     // is a preset's lights that preset unless 自定义 was picked this time.
@@ -2875,22 +2895,28 @@ mod tests {
     fn font_list_is_grouped_and_searched() {
         let all: Vec<String> = ["Georgia", "Helvetica", "Menlo", "PingFang SC", "Songti SC", "Kaiti SC", "Webdings", "LXGW WenKai"].map(String::from).to_vec();
         let dl: Vec<_> = ["lxgw-wenkai", "zhuque-fangsong"].iter().filter_map(|id| crate::font_downloads::entry(id)).collect();
-        let zh = arrange("", false, &all, &dl, &[], &[], Lang::Zh);
+        let zh = arrange("", false, &all, &dl, &[], &[], Lang::Zh, false);
         assert_eq!(zh[0], Choice::Reset);
         // English labels: tests read the interface in English (`load`)
         assert_eq!(headers(&zh), ["Chinese sans", "Chinese serif", "Kai & handwriting", "Monospace", "Sans serif", "Serif"]);
         assert_eq!(fonts(&zh), ["PingFang SC", "Songti SC", "\u{1}zhuque-fangsong", "Kaiti SC", "\u{1}lxgw-wenkai", "Menlo", "Helvetica", "Georgia"]);
         assert!(matches!(zh.last(), Some(Choice::Others(1, false))), "Webdings folded");
-        assert!(fonts(&arrange("", true, &all, &dl, &[], &[], Lang::Zh)).contains(&"Webdings".to_string()));
-        let en = arrange("", false, &all, &dl, &[], &[], Lang::En);
+        assert!(fonts(&arrange("", true, &all, &dl, &[], &[], Lang::Zh, false)).contains(&"Webdings".to_string()));
+        let en = arrange("", false, &all, &dl, &[], &[], Lang::En, false);
         assert_eq!(&fonts(&en)[..3], ["Helvetica", "Georgia", "Menlo"]);
-        let top = arrange("", false, &all, &dl, &["Georgia".into()], &["Menlo".into(), "Gone".into()], Lang::Zh);
+        let top = arrange("", false, &all, &dl, &["Georgia".into()], &["Menlo".into(), "Gone".into()], Lang::Zh, false);
         assert_eq!(&headers(&top)[..2], ["Favorites", "Recent"]);
         assert_eq!(&fonts(&top)[..2], ["Georgia", "Menlo"]);
-        let hits = arrange("song", false, &all, &dl, &[], &[], Lang::Zh);
+        let hits = arrange("song", false, &all, &dl, &[], &[], Lang::Zh, false);
         assert_eq!(fonts(&hits), ["Songti SC", "\u{1}zhuque-fangsong"], "Zhuque Fangsong matches too");
         assert!(!hits.contains(&Choice::Reset) && headers(&hits).is_empty());
-        assert_eq!(fonts(&arrange("朱雀", false, &all, &dl, &[], &[], Lang::Zh)), ["\u{1}zhuque-fangsong"]);
+        assert_eq!(fonts(&arrange("朱雀", false, &all, &dl, &[], &[], Lang::Zh, false)), ["\u{1}zhuque-fangsong"]);
+        // 代码字体 (#495): the monospace faces first, the rest in the language's order
+        let code = arrange("", false, &all, &[], &[], &[], Lang::Zh, true);
+        assert_eq!(headers(&code), ["Monospace", "Chinese sans", "Chinese serif", "Kai & handwriting", "Sans serif", "Serif"]);
+        assert_eq!(fonts(&code)[0], "Menlo");
+        let old: Preferences = serde_json::from_str("{\"theme\":\"craft\"}").unwrap();
+        assert!(old.code_family.is_empty() && old.recent_code_fonts.is_empty(), "older preferences follow the theme");
     }
 
     /// A preferences.json from before the font settings reads with both

@@ -69,7 +69,7 @@ pub fn callout_bg(name: &str) -> Option<gpui::Hsla> { style().palette("callout",
 pub fn callout_border(name: &str) -> Option<gpui::Hsla> { style().palette("border", hue(name)).or_else(|| if crate::settings::feishu() { crate::feishu_theme::callout_border(name) } else { crate::theme::callout_border(name) }) }
 pub fn callout_border_swatch(name: &str) -> Option<gpui::Hsla> { if crate::settings::feishu() { crate::feishu_theme::callout_border_swatch(name) } else { crate::theme::callout_border_swatch(name) } }
 
-pub fn mono_font() -> &'static str { style().font("pre.font") }
+pub fn mono_font() -> &'static str { crate::themes::doc_font("pre.font") }
 
 impl Theme {
     pub fn icon() -> gpui::Hsla { if crate::theme::dark() { Self::text_code() } else { crate::theme::Theme::icon() } }

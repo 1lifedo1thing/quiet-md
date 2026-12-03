@@ -1381,7 +1381,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("界面", "Arayüz"),
     ("界面字体", "Arayüz yazı tipi"),
     ("侧栏、菜单和设置页用这个字体；文档用下面的「文档字体」。", "Kenar çubuğu, menüler ve ayarlar bu yazı tipini kullanır; belge için aşağıdaki “Belge yazı tipi” geçerlidir."),
-    ("正文和标题用这个字体，代码块仍用主题的等宽字体。", "Metin ve başlıklar bu yazı tipini kullanır; kod blokları temanın eş aralıklı yazı tipini korur."),
     ("未使用资源", "Kullanılmayan kaynaklar"),
     ("资源文件夹里没有任何文档（含回收站、版本历史和单独打开过的文件）引用的图片和文件。检查后确认才会移出。", "Kaynak klasöründeki, hiçbir belgenin (Çöp Sepeti, sürüm geçmişi ve ayrı açılan dosyalar dahil) başvurmadığı görseller ve dosyalar. Siz onaylamadan hiçbir şey taşınmaz."),
     ("检查", "Denetle"),
@@ -1649,4 +1648,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已复制路径", "Yol kopyalandı"),
     ("已复制相对路径", "Göreli yol kopyalandı"),
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Notun üstündeki büyük başlık. Gizlendiğinde yalnızca imleç başlıktayken görünür; başlık ve dosya adı korunur."),
+    ("代码字体", "Kod yazı tipi"),
+    ("行内代码和代码块用这个字体，建议选等宽字体。", "Satır içi kod ve kod blokları bunu kullanır; eş aralıklı bir yazı tipi en uygunudur."),
+    ("正文和标题用这个字体；代码用下面的「代码字体」。", "Gövde metni ve başlıklar bunu kullanır; kodun kendi yazı tipi aşağıdadır."),
 ];

@@ -1360,7 +1360,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个字体没有安装，暂时用默认字体显示。", "Phông này chưa được cài đặt, tạm hiển thị bằng phông mặc định."),
     ("界面字体", "Phông chữ giao diện"),
     ("侧栏、菜单和设置页用这个字体；文档用下面的「文档字体」。", "Thanh bên, menu và trang cài đặt dùng phông này; tài liệu dùng “Phông chữ tài liệu” bên dưới."),
-    ("正文和标题用这个字体，代码块仍用主题的等宽字体。", "Nội dung chính và tiêu đề dùng phông này, khối mã vẫn dùng phông đơn cách của chủ đề."),
     ("未使用资源", "Tài nguyên không dùng"),
     ("检查", "Kiểm tra"),
     ("已移出 {} 个未使用资源", "Đã chuyển {} tài nguyên không dùng ra khỏi thư mục tài nguyên"),
@@ -1649,4 +1648,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已复制路径", "Đã sao chép đường dẫn"),
     ("已复制相对路径", "Đã sao chép đường dẫn tương đối"),
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Tiêu đề lớn ở đầu ghi chú. Khi ẩn, nó chỉ hiện khi con trỏ ở trong tiêu đề; tiêu đề và tên tệp vẫn giữ nguyên."),
+    ("代码字体", "Phông chữ mã"),
+    ("行内代码和代码块用这个字体，建议选等宽字体。", "Dùng cho mã trong dòng và khối mã; nên chọn phông chữ đơn cách."),
+    ("正文和标题用这个字体；代码用下面的「代码字体」。", "Dùng cho văn bản và tiêu đề; mã có phông chữ riêng ở bên dưới."),
 ];

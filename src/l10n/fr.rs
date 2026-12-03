@@ -621,7 +621,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文档主题", "Thème du document"),
     ("文档字体", "Police du document"),
     ("跟随主题", "Suivre le thème"),
-    ("正文和标题用这个字体，代码块仍用主题的等宽字体。", "Le texte et les titres utilisent cette police ; le code garde la police à chasse fixe du thème."),
     ("搜索字体", "Rechercher une police"),
     ("没有匹配的字体", "Aucune police correspondante"),
     ("主题 CSS", "CSS du thème"),
@@ -1649,4 +1648,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已复制路径", "Chemin copié"),
     ("已复制相对路径", "Chemin relatif copié"),
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "Le grand titre en haut d’une note. Masqué, il n’apparaît que lorsque le curseur s’y trouve ; le titre et le nom du fichier restent."),
+    ("代码字体", "Police du code"),
+    ("行内代码和代码块用这个字体，建议选等宽字体。", "Utilisée pour le code en ligne et les blocs de code ; une police à chasse fixe convient le mieux."),
+    ("正文和标题用这个字体；代码用下面的「代码字体」。", "Utilisée pour le texte et les titres ; le code a la sienne ci-dessous."),
 ];

@@ -600,7 +600,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文档主题", "Tema del documento"),
     ("文档字体", "Fuente del documento"),
     ("跟随主题", "Seguir el tema"),
-    ("正文和标题用这个字体，代码块仍用主题的等宽字体。", "El texto y los títulos usan esta fuente; el código mantiene la monoespaciada del tema."),
     ("搜索字体", "Buscar una fuente"),
     ("没有匹配的字体", "Ninguna fuente coincide"),
     ("主题 CSS", "CSS del tema"),
@@ -1638,4 +1637,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("已复制路径", "Ruta copiada"),
     ("已复制相对路径", "Ruta relativa copiada"),
     ("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "El título grande en la parte superior de una nota. Oculto, solo aparece cuando el cursor está en él; el título y el nombre del archivo se mantienen."),
+    ("代码字体", "Fuente del código"),
+    ("行内代码和代码块用这个字体，建议选等宽字体。", "Se usa en el código en línea y los bloques de código; una fuente monoespaciada es lo más adecuado."),
+    ("正文和标题用这个字体；代码用下面的「代码字体」。", "Se usa en el texto y los títulos; el código tiene la suya más abajo."),
 ];
