@@ -2179,7 +2179,11 @@ impl Workspace {
                     .when_some(em.clone(), |d, em| {
                         d.child(div().size(px(20.)).mr(px(4.)).flex_none().flex().items_center().justify_center().text_size(px(16.)).child(em))
                     })
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(name.clone()).optical())), 4.)
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(name.clone()).optical()))
+                    // Touch: a carried card held on a folder of the path goes back up there (`folder_card.rs`).
+                    .when(crate::design::touch() && self.view == View::Folder && self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none()), |d| d.relative()
+                        .when(self.up_lit(&id), |d| d.bg(crate::design::color::accent()))
+                        .child(self.up_target(&id))), 4.)
                     .on_click(cx.listener(move |w, _, window, cx| w.open(&id, window, cx)))
                     .into_any_element(),
             );

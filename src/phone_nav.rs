@@ -12,7 +12,7 @@
 use crate::app::{View, Workspace};
 use crate::settings::{display_title, tr};
 use crate::theme::Theme;
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -104,6 +104,11 @@ impl Workspace {
         nav.seen = Some(now);
     }
 
+    /// 「‹」 goes back to `folder`'s page (a carried card held on it goes back the same way).
+    pub(crate) fn phone_nav_back_to(&self, folder: &str) -> bool {
+        matches!(self.back_target(), Some(Place::Folder(id)) if id == folder)
+    }
+
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.back_target() else { return };
         if self.phone_nav.stack.last() == Some(&t) { self.phone_nav.stack.pop(); }
@@ -119,10 +124,16 @@ impl Workspace {
 
     /// 「‹ 上一级」: the chevron on the drawer's icon column, the page it goes back to beside it.
     pub(crate) fn back_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let name = self.nav_name(&self.back_target()?);
+        let target = self.back_target()?;
+        let name = self.nav_name(&target);
+        // Touch: a carried card held on it goes back a level (a folder's page only, never a document or the home page).
+        let up = match &target { Place::Folder(id) if crate::design::touch() => Some(id.clone()), _ => None };
+        let lit = up.as_ref().is_some_and(|id| self.up_lit(id));
         // The bar starts at TOUCH_BUTTON_X: the 22pt chevron centred where a 44pt button's glyph is.
-        Some(div().id("phone-back").flex_none().h(px(44.)).max_w(px(200.)).pl(px(crate::design::T.tool_h / 2. - 11.)).pr(px(8.))
+        Some(div().id("phone-back").relative().flex_none().h(px(44.)).max_w(px(200.)).pl(px(crate::design::T.tool_h / 2. - 11.)).pr(px(8.))
             .flex().items_center().gap(px(2.)).cursor_pointer().active(|s| s.opacity(0.5))
+            .when(lit, |d| d.rounded(px(crate::design::R)).bg(crate::design::color::accent()))
+            .when_some(up, |d, id| d.child(self.up_target(&id)))
             .text_size(px(17.)).text_color(crate::design::color::foreground())
             .child(crate::design::icon("chevron-left", 22., crate::design::color::foreground()).flex_none())
             .child(div().min_w_0().truncate().child(crate::editor_ui::ui_text(name)))
