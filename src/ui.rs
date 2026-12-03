@@ -527,14 +527,23 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
 
 thread_local! {
     /// `cap_height`'s answers, by font and size (measured once, then read every frame).
-    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Pixels>> = RefCell::new(std::collections::HashMap::new());
+    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Option<Pixels>>> = RefCell::new(std::collections::HashMap::new());
 }
 
-/// The capitals' height from an "H" (the font's own cap height where it has none).
-fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Pixels {
+/// The capitals' height from the outline of an "H", else the font's own cap height; None when
+/// neither is a height inside the font's ascent. CoreText and DirectWrite measure the outline;
+/// cosmic-text (Linux, the website) answers with the glyph's advance box, as wide as its advance
+/// (an outline is narrower: an H has side bearings) and as tall as its vertical advance, ascent +
+/// descent in a font without vertical metrics: taken as the cap height it pushed `optical` text
+/// down by the descent, 3 pt below the icons on its line.
+fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Option<Pixels> {
     let key = (id, f32::from(size).to_bits());
     if let Some(c) = CAPS.with(|m| m.borrow().get(&key).copied()) { return c }
-    let c = ts.typographic_bounds(id, size, 'H').map(|b| b.size.height.abs()).unwrap_or_else(|_| ts.cap_height(id, size));
+    let ascent = ts.ascent(id, size);
+    let fits = |c: &Pixels| *c > px(0.) && *c < ascent;
+    let advance = ts.advance(id, size, 'H').map(|a| a.width).unwrap_or_default();
+    let outline = ts.typographic_bounds(id, size, 'H').ok().filter(|b| b.size.width.abs() < advance - px(0.01));
+    let c = outline.map(|b| b.size.height.abs()).filter(fits).or_else(|| Some(ts.cap_height(id, size)).filter(fits));
     CAPS.with(|m| m.borrow_mut().insert(key, c));
     c
 }
@@ -618,10 +627,11 @@ impl Element for UiText {
                 // the capitals' height from an "H": PingFang's own cap height (0.86 em) is its ideographs',
                 // and taken at its word it pushed Latin text a point down instead of centring it
                 let id = ts.resolve_font(&run.font);
-                let cap = cap_height(&ts, id, layout.font_size);
                 // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
-                let sf = window.scale_factor();
-                origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                if let Some(cap) = cap_height(&ts, id, layout.font_size) {
+                    let sf = window.scale_factor();
+                    origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                }
             }
             if self.strut {
                 let ts = window.text_system().clone();
