@@ -146,7 +146,10 @@ impl Values<'_> {
                 (f != base.font(key)).then(|| font_stack(f, key == "pre.font"))
             }
             Kind::Len | Kind::Weight => {
-                let own = st.num(key) != base.num(key);
+                // the title and headings are one scale: a theme that sizes any of them gives all of their metrics (feishu's
+                // title is craft's 34, its h1 its own 26, and the page's 21px title came out smaller than the h1)
+                let scale = key.starts_with("title.") || key.starts_with('h') && key[1..].starts_with(|c: char| c.is_ascii_digit());
+                let own = st.num(key) != base.num(key) || scale && ["title.size", "h1.size", "h2.size", "h3.size", "h4.size", "h5.size"].iter().any(|k| st.num(k) != base.num(k));
                 let lit = literal.strip_suffix("px").and_then(|n| n.parse::<f32>().ok());
                 // a type metric keeps the page's own size until the theme changes it, and follows 正文字号 like the note
                 let n = match lit {
@@ -693,6 +696,8 @@ mod tests {
         let feishu = Style::plain(true);
         let css = crate::theme::light(|| sheet(&feishu));
         assert!(css.contains(".box.on { background: transparent;"), "{css}");
+        // its title is craft's size but its headings aren't: the title stays above the h1, as in the editor
+        assert!(css.contains("h1.title { font-size: 34px;") && css.contains(".h1 { font-size: 26px;"), "{css}");
         assert!(css.contains("hr{height:0;background:none;border-top:1px solid"));
     }
 

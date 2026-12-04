@@ -207,6 +207,8 @@ thread_local! {
     /// Rich labels' drawn widths by label, size and fonts, so typing measures
     /// only a formula row that changed.
     static RICH_W: RefCell<HashMap<(SharedString, bool, &'static str, u32), (f32, f32)>> = RefCell::default();
+    /// Where a cut rich label ends, by label, weight, room and fonts (`rich_cut`).
+    static RICH_CUT: RefCell<HashMap<(SharedString, bool, u32, &'static str, u32), usize>> = RefCell::default();
 }
 
 /// A rich label: the row's size and weight, inline formulas sized to the
@@ -265,6 +267,33 @@ fn rich_widths(entries: &[CatEntry], window: &mut Window, cx: &mut App) -> Vec<(
             }))
         }).collect()
     })
+}
+
+/// A rich label too wide for `avail`: as much of it as fits whole, then "…", so the cut falls between
+/// characters (a formula stays whole or goes) rather than through one, as a plain row's ellipsis does.
+fn rich_cut(e: &CatEntry, rich: &RichText, strong: bool, avail: f32, window: &mut Window, cx: &mut App) -> RichText {
+    let fonts = (theme::ui_family(), crate::editor_theme::body_size().to_bits());
+    let key = (e.text.clone(), strong, avail.to_bits(), fonts.0, fonts.1);
+    let end = RICH_CUT.with_borrow(|known| known.get(&key).copied()).unwrap_or_else(|| {
+        let with_dots = |end: usize| { let mut r = rich.slice(0..end); r.push("…", Marks::default()); r };
+        let mut w = |end: usize| {
+            let mut el = rich_label(e.id, &with_dots(end), Theme::text(), strong).into_any_element();
+            f32::from(el.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx).width)
+        };
+        // the longest prefix that fits with its "…": widths grow with the prefix, so halve the boundaries
+        let ends: Vec<usize> = rich.text.char_indices().map(|(i, _)| i).skip(1).collect();
+        let (mut lo, mut hi) = (0, ends.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if w(ends[mid - 1]) <= avail { lo = mid } else { hi = mid - 1 }
+        }
+        let end = if lo == 0 { 0 } else { ends[lo - 1] };
+        RICH_CUT.with_borrow_mut(|known| { if known.len() > 512 { known.clear() } known.insert(key, end); });
+        end
+    });
+    let mut r = rich.slice(0..end);
+    r.push("…", Marks::default());
+    r
 }
 
 impl Editor {
@@ -519,7 +548,7 @@ impl Editor {
         let scrolls = n as f32 * ROW_H + 22. > h;
         // a list that scrolls runs out to the side, its rows `room_for` clear of the shared scrollbar's lane
         let text_w = if scrolls { width - crate::design::scroll::room_for(0.) } else { width - 11. };
-        let list = uniform_list("catalogue-list", n, move |range, window, _| {
+        let list = uniform_list("catalogue-list", n, move |range, window, cx| {
             range
                 .map(|ix| {
                     let (e, parent) = &rows[ix];
@@ -591,9 +620,8 @@ impl Editor {
                                 .text_color(color)
                                 .hover(|s| s.text_color(Theme::text()))
                                 .whitespace_nowrap()
-                                .overflow_hidden()
                                 .map(|d| match &e.rich {
-                                    None => d.text_ellipsis().child(ui_text(e.text.clone())),
+                                    None => d.overflow_hidden().text_ellipsis().child(ui_text(e.text.clone())),
                                     // A formula row: the label drawn rich, clipped, and an ellipsis when it is cut,
                                     // in the colour a plain row's hover gives it.
                                     Some(rich) => {
@@ -607,8 +635,14 @@ impl Editor {
                                                     cx.notify();
                                                 }
                                             }))
-                                            .child(div().flex_1().min_w_0().overflow_hidden().child(rich_label(id, rich, hot, strong)))
-                                            .when(full_w > avail, |d| d.child(div().flex_none().child("…")))
+                                            // clipped in a box 6 taller each way than the row, so a fraction, taller than
+                                            // the 22pt line, is drawn whole into the gap between rows (GPUI's x-only
+                                            // overflow still clips y at the bounds)
+                                            .relative()
+                                            .child(
+                                                div().absolute().left_0().right_0().top(px(-6.)).h(px(34.)).flex().items_center().overflow_hidden()
+                                                    .child(rich_label(id, &if full_w > avail { rich_cut(e, rich, strong, avail, window, cx) } else { rich.clone() }, hot, strong)),
+                                            )
                                     }
                                 }),
                         )
