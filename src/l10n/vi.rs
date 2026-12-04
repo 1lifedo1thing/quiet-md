@@ -1739,8 +1739,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("导出数据", "Xuất dữ liệu"),
     ("退出登录", "Đăng xuất"),
     ("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Thư mục và tệp trên máy tính này vẫn giữ nguyên, chỉ không đồng bộ nữa."),
-    ("用量、找回删除的文件夹、导出和注销账号。", "Dung lượng đã dùng, khôi phục thư mục đã xoá, xuất dữ liệu và xoá tài khoản."),
-    ("管理账号…", "Quản lý tài khoản…"),
     ("注销账号", "Xoá tài khoản"),
     ("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Xoá vĩnh viễn tài khoản và mọi thư mục trên đám mây; tệp trên máy tính này vẫn được giữ."),
     ("注销账号…", "Xoá tài khoản…"),
