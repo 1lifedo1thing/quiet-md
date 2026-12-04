@@ -1,6 +1,7 @@
-//! Settings › Sync: signed out, one sentence and 用 Google 登录; signing in, 请在浏览器中完成登录
-//! and 取消; signed in, who, the space, this computer's top-level folders each with its switch and
-//! state, the folders in the cloud that aren't here (同步到这台电脑, one click), folders removed from
+//! Settings › Sync, where a folder is kept on this computer or in the cloud (the old 文件夹 and 账号
+//! pages in one, 2026-12-04): signed out, one sentence and 用 Google 登录; signing in, 请在浏览器中完成登录
+//! and 取消 — either way this computer's folders under it; signed in, who, the space, this computer's
+//! top-level folders each with where it is, its state, ⋯ and switch, then 添加文件夹, the folders in the cloud that aren't here (同步到这台电脑, one click), folders removed from
 //! the cloud in the last 30 days (找回), exporting everything as a zip, then 退出登录 and 注销账号. The
 //! account is managed here, not on a web page (docs/design/cloud-sync.md §0.2). Drawn from a
 //! [`CloudStatus`] alone, so the 组件库 panel shows every state.
@@ -11,16 +12,21 @@ use crate::settings::group;
 use fdl_core::remote::cloud::api::{DeletedLibrary, Export, Library};
 use gpui::prelude::FluentBuilder;
 
-/// The page's body under its title.
-pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
+/// What only this computer adds (`Workspace::local_folders`): each folder's place and its ⋯ by key, and
+/// 添加文件夹 under the list. None on the web and in the 组件库 panel.
+pub struct Local { pub rows: std::collections::HashMap<String, (String, AnyElement)>, pub add: AnyElement }
+
+/// The page's body under its title: signed out or signing in, the card that says why, then the
+/// folders all the same (each one's place, ⋯ and a switch that waits for a sign-in).
+pub fn page(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
     let g = geo();
     let body = div().w_full().flex().flex_col().gap(px(g.section_gap));
     match &s.account {
-        AccountState::SignedOut => body.child(signed_out(on)),
-        AccountState::SigningIn => body.child(signing_in(on)),
+        AccountState::SignedOut => body.child(signed_out(on)).children(local.map(|l| folders(s, on, Some(l)))),
+        AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, on, Some(l)))),
         AccountState::SignedIn { email, name, picture } => body
             .child(account(name, email, picture.clone(), s, on))
-            .child(folders(s, on))
+            .child(folders(s, on, local))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
             // the web client leaves these to its /settings/account
             .children((!s.deleted.is_empty() && !web()).then(|| deleted(&s.deleted, on)))
@@ -28,7 +34,7 @@ pub fn page(s: &CloudStatus, on: &OnAct) -> Div {
             .child(footer(true, on)),
         AccountState::Expired { email } => body
             .child(account("", email, None, s, on))
-            .child(folders(s, on))
+            .child(folders(s, on, local))
             .child(footer(false, on)),
     }
 }
@@ -90,13 +96,15 @@ pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus
     card
 }
 
-/// One of this computer's top-level folders: name, state, switch; under it what needs the person,
-/// or a first upload's progress with 暂停.
-pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAct) -> Div {
+/// One of this computer's top-level folders: name, where it is and its state, ⋯, switch; under it what
+/// needs the person, or a first upload's progress with 暂停.
+pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAct, local: Option<(String, AnyElement)>) -> Div {
     let g = geo();
     let synced = f.library.is_some();
     let attention = attention(f, quota);
     let line = match &attention { Some((s, _)) => crate::localized_format!("需要处理：{}", "Needs attention: {}", s), None => state_line(f) };
+    let (place, menu) = local.map_or((None, None), |(p, m)| (Some(p), Some(m)));
+    let line = match place { Some(p) => format!("{p} · {line}"), None => line };
     let id = SharedString::from(format!("sync-folder-{}", f.key));
     let (k, now) = (f.key.clone(), !synced);
     let switch = crate::settings::switch(id.clone(), synced).when(signed_in, |d| d.on_click(send(on, Act::Toggle(k, now)))).when(!signed_in, |d| d.opacity(0.5).cursor_default());
@@ -116,6 +124,7 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
                     .text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
                     .child(div().flex_1().min_w_0().child(crate::ui::ui_para(line)))))
+            .children(menu)
             .child(switch))
         .when_some(progress, |d, p| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().items_center().gap(px(12.))
             .child(Progress::new(p).id(SharedString::from(format!("{id}-progress"))).flex_1())
@@ -127,12 +136,14 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
 /// The web client (app.quiet.md): the folders are copies kept in this browser, not this computer's.
 fn web() -> bool { crate::cloud::web_client() }
 
-pub fn folders(s: &CloudStatus, on: &OnAct) -> Div {
+pub fn folders(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
     let quota = s.usage.map(|u| u.quota);
-    let rows: Vec<AnyElement> = if s.folders.is_empty() {
+    let (mut places, add) = local.map_or((Default::default(), None), |l| (l.rows, Some(l.add)));
+    let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
         vec![div().px(px(geo().item_px)).py(px(geo().item_py)).text_size(px(geo().text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on).into_any_element()).collect() };
+    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on, places.remove(&f.key)).into_any_element()).collect() };
+    rows.extend(add);
     group("sync-folders", Some(if web() { tr("在这个浏览器中打开的文件夹", "Folders open in this browser") } else { tr("这台电脑上的文件夹", "Folders on this computer") }), rows)
 }
 
@@ -212,6 +223,7 @@ fn footer(signed_in: bool, on: &OnAct) -> Div {
 impl Workspace {
     pub(crate) fn sync_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = self.cloud_on(cx);
-        page(Cloud::status(cx), &on).into_any_element()
+        let local = (!web()).then(|| self.local_folders(cx));
+        page(Cloud::status(cx), &on, local).into_any_element()
     }
 }

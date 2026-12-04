@@ -1220,7 +1220,7 @@ impl Store {
         shape::read(&shape::directory(root), &mut |_| {}).0
     }
 
-    /// 设置 › 文档库 › 未使用资源 (#237): the files at the top of the asset
+    /// A folder's ⋯ › 检查未使用资源 (#237): the files at the top of the asset
     /// folder that nothing mentions. Everything that can hold a reference is
     /// read: the documents (either layout, 画板 included) and their `.bak`
     /// copies; the 回收站 and the version history — restoring a page or an old
@@ -9133,7 +9133,7 @@ mod tests {
         eprintln!("导入文件夹 ({n} entries, list included): {:?}", t.elapsed());
     }
 
-    /// 设置 › 文档库 › 未使用资源 (#237): an asset file named `name`.
+    /// 检查未使用资源 (#237): an asset file named `name`.
     fn asset(lib: &Lib, name: &str) -> PathBuf {
         let dir = Store::assets_in(&lib.0);
         crate::vfs::create_dir_all(&dir).unwrap();

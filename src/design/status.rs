@@ -1,5 +1,5 @@
 //! Where something stands (shadcn's `Progress`, `Avatar`, `Spinner`, `Alert`), plus the dot that
-//! says a thing needs the person: cloud sync's pieces (Settings › Account, the sidebar's icons, the
+//! says a thing needs the person: cloud sync's pieces (Settings › Sync, the sidebar's icons, the
 //! conflict bar) and anything else that reports a state.
 //!
 //! ```ignore

@@ -44,7 +44,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         seg = seg.child(Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); })));
     }
     let live = div().flex().flex_col().gap(px(16.)).child(seg)
-        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), &on)));
+        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), &on, None)));
 
     // every sync state of a folder's row
     let states = vec![
@@ -67,7 +67,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let rows = |list: Vec<FolderSync>, id: &'static str| {
         let n = list.len();
         let mut c = Card::new(id).w(px(640.));
-        for (i, f) in list.iter().enumerate() { c = c.child(page::folder_row(f, quota, true, &on)); if i + 1 < n { c = c.child(Separator::new()); } }
+        for (i, f) in list.iter().enumerate() { c = c.child(page::folder_row(f, quota, true, &on, None)); if i + 1 < n { c = c.child(Separator::new()); } }
         c
     };
     let attention: Vec<FolderSync> = reasons.into_iter().enumerate().map(|(i, r)| folder(&format!("r{i}"), "Quiet Notes", SyncState::Attention(r))).collect();
