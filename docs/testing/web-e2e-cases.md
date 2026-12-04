@@ -440,3 +440,133 @@
 
 ### 待决策（沿用并更新）
 - 网页上仍显示：顶层文件夹菜单的「停止同步（本机文件保留）」「从侧栏移除」；Agent 设置页（npx skills / CLI 安装说明）；关于 › 「导入最新的开始指南」。要不要在网页上藏起来。
+
+## 第四轮（merge/0.2.2 @67ff881b，staging）
+
+2026-12-05 07:00–07:50（本地），ego lite（taskSpace 38，视口 1410×883，后台）。截图在 `/private/tmp/claude-501/s/448908605560/scratchpad/r4/`（下面只写文件名）。
+
+**build**：第一次打开拿到的是 Service Worker 缓存的旧 build（wasm `37e7936c118a`、worker `e29e6af80586`，H4 的老现象），第二次加载起是 67ff881b：wasm `quiet_md_bg.86c949004a05`、js `quiet_md.6aaedefdc490`、sync-worker `c2d8f692218a`。C5b 在旧 build 上跑过一遍，最后在新 build 上重跑，结论以新 build 为准。
+
+**账号和做法**
+- 开始时浏览器里还登着修复会话的 `e2e-r3-fix-1`，「R3 测试」显示「1 处改动待确认」。退出前先读了 OPFS 里的记录（见文末「冲突调查」）。
+- `e2e-web-r4-1@example.com`：CLI 先建库「E2E 网页四轮」（美人鱼.xml：中文、日文、混排的流程图和时序图；段落.xml 带一张 CLI 图；子文件夹/子文档.xml）并上传，网页全新登录后自动下载打开。D、E、F 组和冲突调查都在这里做。另建「R4 删除天数」测 F7。
+- CLI：merge-022 的 `quiet`（`nice -n 10`，`CARGO_BUILD_JOBS=4`），临时 `QUIET_MD_HOME` / `QUIET_CLOUD_HOME` / `QUIET_MD_FOLDERS`，staging 测试登录。
+- **5xx 和断网用 CDP Fetch**：页面 target 上的 `Fetch.enable` 拦得到它的专用 sync worker 发的请求（第三轮以为管不到，其实只是 `Network.emulateNetworkConditions` 管不到）。三种注入：请求阶段 `Fetch.fulfillRequest` 502（不发到服务器）；响应阶段（`requestStage: Response`）先放行，再把服务器的 200 换成 502；请求阶段 `Fetch.failRequest InternetDisconnected`（断网）。脚本在 `scratchpad/r4tools/`（fault.mjs、exp.mjs、exp4.mjs）。
+- 同一个浏览器里还有修复会话（taskSpace 37）留下的 staging 标签页，它的 sync worker 和本轮共用 OPFS 和 cookie。第一次注入离线时误把它也设成了离线（约 1 分钟），已恢复；做冲突实验时确认只剩本轮的一个 worker。
+
+**汇总**：61 条用例里本轮跑了 40 条：通过 34、通过但有附注 5（A9、B5、D5、F7、H4）、失败 1（F5「一个浏览器一个设备」）；A2 需用户本人；另 20 条不在本轮范围、也没有相关改动，沿用第三轮结论（A6、A10、B1、B4、C1、C4、C7、C9–C11、D4、D6、D9、D10、E3、F8、G2、H1、H3、I1）。第三轮失败的 C5 和新加的 C5b、C6b 都通过了；第三轮新发现 1–8 里，除 F5 的「一个浏览器一个设备」只修好一半，其余都已修好。冲突调查确认：**提交到了服务器、但响应丢了（5xx）之后，只要在下一轮同步前又改了同一个文件，就会生成假冲突**；改的是本浏览器自己的元数据分片时，会留下一条永远处理不掉的「改动待确认」。这是真 bug，见文末。
+
+### A 加载、登录、退出
+- A1 通过：退出后马上回到「Quiet 指南 + 登录」（A8-800.png、A5A7.png）。
+- A2 **需用户本人**（不在本轮范围）。
+- A3 通过：新账号登录后只有「新建文件夹…」空状态，没有「Quiet 指南 · 只在这台电脑上」（A3-signedin.png）。
+- A4 通过（冒烟）：已登录状态下多次刷新都直接回到原处，不重新下载。
+- A5 通过：账号菜单 › 退出登录，约 1 秒回到未登录页（A5-1000.png）。
+- A7 通过：退出后 `quiet/` 只剩 48 个指南文件；再登录重新下载（A7-resignin.png）。
+- A8 通过：「这个浏览器」那一行的「退出」，0.8 秒内回到未登录页（A8-800.png）。
+- A9 通过（附注）：两支都测了。
+  - 有未上传改动：先在 worker 里注入离线，再编辑段落、粘贴图片；然后 CLI `logout --everywhere`，恢复联网。下一次请求后 3 秒内弹出「登录已失效」（A9b-grid.png）。**对话框只列出用户自己的文件**（`.assets/e61caea7-offline-yellow-r3.png`、`段落.xml`），不再有 `.quiet/meta/…` 和 `device.json`。「下载这些文件」得到 `Quiet — not uploaded 2026-12-05.zip`，用的是本地日期（UTC 那时还是 12-04）；zip 里也只有这两个文件，UTF-8 文件名。「清除」后回到未登录页。
+  - 空闲：CLI `logout --everywhere`，3 秒内回到未登录页，提示「这个浏览器已在别处退出登录…」（A9d-grid.png）。
+  - 附注：zip 里的路径带内部目录前缀 `Cloud/E2E 网页四轮/…`；条目时间是 `1980-00-00 00:00`（月、日都是 0）。对话框弹出时，侧栏文件夹名旁边还挂着离线图标。
+
+### B 侧边栏与文件夹
+- B2 通过：顶层文件夹收起后约 0.2 秒就刷新，收起状态也保留了（B2-strip.png，第三轮 <0.6 秒会丢）。
+- B3 通过。
+- B5 通过（附注）：子文件夹删空后马上显示「这个文件夹还是空的」。**但刷新后这个空文件夹从侧栏消失了**，OPFS 里 `子文件夹/` 目录其实还在（F3-back.png）。D5 的「位置」和恢复因此出问题，见 D5。CLI 那边同步后空文件夹也被删了。
+
+### C 文档显示
+- C2、C3 通过：CLI 放的图片、粘贴的图片、粘贴的 PDF 卡片都正常显示（D1-open.png、D2-paste.png）。
+- C5 通过：指南里的表格、分栏、代码块正常（C5b-grid.png）。
+- C5b ★ 通过：在新 build 上把「表格、分栏、代码与公式」从头滚到尾（60 次滚轮，每次 500 px）。rAF 最长间隔 42 ms，没有一次超过 100 ms；控制台没有 panic，也没有字体错误。「常用写法」里 `pmatrix` 的圆括号、`cases` 的大括号都随内容变高；「在正文中写数学」的行内公式和居中公式都画出来了（C5b2-zoom.png）。滚完后 ⌘J 马上弹出（C5b2-cmdj.png），点击也有反应。旧 build 上同样通过（C5b-zoom*.png、C5b-cmdj.png）。
+- C6b 通过：流程图「开始写作 → 同期する → Sync 完成 ✓ → 日本語のラベル → Mixed 中英 labels 长一点的文字」、时序图「网页 Web / サーバー Server」、消息「上传改动 commit」「同期しました OK」都是字不是方框，框宽贴合文字（C6b-zoom.png，新 build 上的 C6b-newbuild.png）。
+- C6 通过（同上，图都画出来了）。
+- C8 通过：网页上新建画板；粘贴、拖入图片都正常（见 D2、I2）。本轮没测缩放。
+- C12 通过：长指南连续滚动不卡（见 C5b）。
+
+### D 编辑与同步（e2e-web-r4-1）
+- D1 通过：网页上打字，CLI `sync now` 拉到（6 down），内容一致；⌥⌘N 新建文档、打标题和正文都正常。
+- D2 通过：
+  - 粘贴图片文件：**保留原名** `2d11eec4-paste-blue-r4.png`（第三轮是纯 UUID）；
+  - 画板上一次粘贴两张图片文件：两张都进来了（D2-board-drop.png）；
+  - 画板上用 CDP 拖入：图片落在松手的位置（中心 500,650）。
+- D3 通过：粘贴 PDF 插入预览卡片 `report-r4.pdf`，路径 `.assets/files/<uuid>/report-r4.pdf`。
+- D5 通过（附注）：
+  - 根目录文档删除后，回收站「位置」显示「E2E 网页四轮」（第三轮是「我的文档」）；子文件夹里的文档显示「子文件夹」（D5-trash.png）。确认框写「30 天后自动彻底删除」。
+  - **问题**：子文件夹删空、刷新以后（见 B5），回收站里子文档的「位置」变成「E2E 网页四轮」（F3-trash-zoom.png）。点「恢复」（确认框写「确认后将恢复至原位置」），文档回到的是顶层，不是原来的「子文件夹」（CLI 拉下来就是 `E2E 网页四轮/子文档.xml`）。
+- D7 通过：同一浏览器两个标签页轮流在同一行打字（T0–T3），两边都完整，没有冲突记录（D7-cmp.png）。
+- D8 通过：worker 里断网（failRequest）时打的「offline-2」，恢复后补传，CLI 拉到了。
+
+### E 跨端（e2e-web-r4-1 + CLI）
+- E1 通过：网页改动 CLI 拉到。
+- E2 通过：CLI 加一段并同步，网页 3 秒内出现，不用刷新（E2-3s.png）。
+- E3：真冲突本轮没有重测。冲突条（「保留这台设备的 / 用 … 的 / 都保留」）在冲突调查里出现过，「保留这台设备的」能用（XB2-cmp.png）。
+- E4 通过：网页删除子文档后 CLI 同步，文件也删了；恢复后 CLI 又拉回来（落点见 D5）。
+
+### F 设置
+- F1 通过：九页都能打开（F1-grid.png）。
+- F2 ★ 通过：切成深色后约 0.25 秒就刷新，深色也保留了（F2-dark-quick-reload.png），已改回跟随系统。
+- F3 ★ 通过：停在回收站时刷新，还在回收站（F3-reload-trash.png）；打开「段落」后约 0.25 秒就刷新，还是「段落」（F3-quick-doc.png）；设置里点 ←，回到之前的文档（F7-opened.png）。
+- F4 通过：「已同步 · 刚刚」；冲突实验前没有冲突记录。实验之后显示「3 处改动待确认」，这是下面说的 bug，不是 F4 的问题。
+- F5 **失败（一个浏览器一个设备只修好一半）**。设备列表本身正常，只有一个「Chrome on macOS」和 CLI。但库里的网页设备目录：
+  - 账号菜单 › 退出登录，再登录：`.quiet/meta/` 多了一个设备目录（69ec32d7 → 又多了 3b93f2a0）；OPFS 里的 `quiet/tmp/quiet-md/device.json` 换了新 id。
+  - A9 对话框里点「清除」，再登录：又换了新 id（3b93f2a0 → 9cb39529）。
+  - 只有「别处退出、这里没有未上传改动」这一种，id 保留了（9cb39529 不变）。
+  - 原因：9d4d0945 只改了 worker 的 `forget()`（`web/sync-worker.js` 的 `clearExcept`，保留 device.json）。页面自己的退出（账号菜单、设置 › 同步 › 退出登录、「这个浏览器」那一行的退出，以及 A9 的「清除」）走的是 `src/cloud/web.rs` 的 `forget_here()`：它先 `terminate()` worker，再由 `clear_copies()` 把整个 OPFS `quiet/` 递归删掉，device.json 也一起删了。worker 的 `forget()` 只在 `expired()` 且没有未上传文件时才会走到。
+  - 附注：CLI 设备的「上次使用 24 分钟前」不随同步更新（沿用第三轮）。
+- F6 通过：导出 `Quiet export 2026-12-05.zip`（135 个文件、60 KB），zip 里时间是本地时间。
+- F7 通过（附注）：网页「从云端删除」后，列表写「删除于 刚刚 · 30 天后彻底删除」，和确认框的「30 天」一致（F7-cmp.png）。**但「最近从云端删除」要刷新页面才出现**：删完 8 秒、来回切设置页都没有（F7-30days*.png）。CLI 新建的云端文件夹也一样，「云端的其他文件夹」要刷新才列出来（F7-sync2/3.png）。
+
+### G 搜索与导航
+- G1 通过：⌘J（C5b2-cmdj.png）。
+- G3 通过：⌥⌘N 新建文档。
+
+### H 性能与资源
+- H2 通过：已下载后刷新约 1 秒可用。
+- H4 通过（附注）：第一次加载是 SW 缓存的旧 build，第二次就是新 build（见开头）。
+
+### I 异常
+- I1：本轮没测「断网打开」。断网时的文案现在和 5xx 统一成「暂时连不上云端 · 改动稍后自动补传」（`SyncState::Offline`，f2c996f4），侧栏悬停能看到（I1-offline-hover-zoom.png），恢复后补传。
+- I2 通过：往画板上拖 27 MB 的 png，底部提示「上传图片大小不能超过 20 MB」，没有插入（I2-board-big-700.png）。
+- I3 ★ 通过：所有 `/v1` 请求都在请求阶段返回 502，持续 100 秒，期间改了一段。8 秒内侧栏悬停和 设置 › 同步 都写「暂时连不上云端 · 改动稍后自动补传」，一直到 80 秒都没有服务器原文、没有「暂停」（I3-grid.png、I3-sync-zoom.png）。停止注入后约 60 秒内变回「已同步 · 刚刚」，改动补传了。重试节奏：commit 一次，之后 changes 每 20–40 秒一次。
+
+### 冲突调查：5xx 会不会造成假冲突
+
+**结论：会，是真 bug。** 条件是：提交（`POST /v1/libraries/<id>/commit`）已经在服务器上生效，但浏览器收到的是 5xx（或连接在响应前断了），**而且**在下一轮同步前又改了同一个文件。
+
+**修复会话留下的那条记录**（e2e-r3-fix-1，「R3 测试」）：`quiet/tmp/quiet-md/roots/l_ttjnjreaqwzg3gy5frcekyfvzy/conflicts/64dfa9c7d6280ebc/1796424121629.json`。`path` 是 `.quiet/meta/36918dbc-…/2f.json`（这个浏览器自己的元数据分片），`theirs_device` 是「Chrome on macOS」（就是它自己），`regions` 为空（整文件）。`theirs` 是同一分片的早先版本（断网笔记.xml 的 modified）。
+
+**实验**（e2e-web-r4-1，「段落.xml」，CDP Fetch 只拦本页 worker）：
+
+| # | 注入 | 期间又编辑 | 服务器上的请求 | 结果 |
+|---|---|---|---|---|
+| A | commit 在请求阶段 502（不发到服务器），持续 70 秒 | 同一段又打了 A2、A3 | commit×4 都被拦，changes 放行 | 无冲突；停止后 A1–A3 都补传了 |
+| B1 | commit 响应 200→502（只换一次） | 无 | 下一轮 changes 200，没有再提交 | 无冲突；提交只有一次 |
+| B2 | commit 响应 200→502（一次） | 2.6 秒时提交被换掉，5 秒时在**同一段**再打「B2b」 | commit 200→502 → commit **409**（head 已经是自己那次提交）→ changes → log → objects → commit 200 | **两条假冲突**：段落.xml（ours「…B2a B2b」，theirs「…B2a」，theirs_device 是这个浏览器自己），以及自己的元数据分片 `.quiet/meta/9cb39529…/0e.json`（regions 为空）。文档里出现「这一段在 Chrome on macOS 上也改过」，设置显示「2 处改动待确认」（XB2-cmp.png） |
+| B5 | 同 B2 | 5 秒时在**另一段**打字 | 同 B2 | 文档干净合并，**只多了一条元数据分片的假冲突**。用户看到「改动待确认」，却没有任何地方能处理；记录会越积越多（到最后是 3 条） |
+| B3 | changes 响应 200→502（两次），同时 CLI 提交，制造 409 | 同一段打字 | changes 502×2、commit 409×2，然后正常 | 无冲突 |
+| B4a | 大推送（一次粘贴 45 张图片，走 missing + upload + commit）：`/v1/objects/upload` 响应 200→502 | 同一段打字 | upload 502 → missing → commit 200 | 无冲突 |
+| B4b | 大推送最后的 commit 响应 200→502 | 打字（落在新的一行） | missing、upload、commit 200→502 → missing → commit 409 → changes → commit 200 | 元数据分片假冲突 |
+| D7 | 不注入，两个标签页轮流改同一行 | — | — | 无冲突 |
+
+**机制**（`crates/core/src/remote/engine.rs` 的 `round()`）：
+1. 推送前先把 `state.commit = head`、`state.files = remote_files` 存盘，然后调 `remote.commit()` / `commit_sent()`。这一步出错（5xx）就直接 `?` 返回。`state.files` / `state.mine` 不会记上这次推上去的内容，但服务器的 head 已经移到这次提交上了。
+2. 下一轮，`remote.changed(旧 head, 新 head)` 把**自己刚推的版本**当成「对方的改动」。本地如果没再改，就是 `l == r`，没事（B1）。本地又改过，就是 `l ≠ b`、`r ≠ b`，走 `Act::Merge`：
+   - 文档（DocMerger / merge3）：同一块里的文字不合并（D14），同一段两边都改就是冲突，`record_conflict` 写一条，`theirs_device` 取那次提交的设备名，也就是自己；
+   - `.quiet/meta/<本设备>/*.json`（`Kind::Other` → `KeepBoth`）：内容不同就是冲突、`regions` 为空。只要打字更新了 modified 就会中，哪怕改的是别的段落。这个分片只有本设备会写，冲突必然是自己和自己冲突，界面上也没有入口处理。
+3. `crates/core/src/remote/cloud/client.rs` 的 `put()`：小推送 `push()` 遇到 502，直接把错误交回给 engine。提交的 sha 是本地算出来的、确定的，重试时服务器回 409 `head_moved`，而 `failed()` 里的 head 其实就是这次提交，可是没有人拿它去比对。
+
+**修法方向**（供参考）：
+- (a) `put()` / `round()`：commit 或 head 请求出 5xx、网络错误，或者收到 409 而 head 正好等于自己这次算出的 commit sha，都当成推送成功，照常更新 `state.files` / `state.mine` / `state.commit`。或者推送前把「准备推的 commit sha 和文件」记进 state，下一轮发现 head 是它就直接前进，不去合并。
+- (b) 不管 a 修没修，`.quiet/meta/<本设备 id>/` 都不该和自己冲突：本设备的分片永远取本地的版本。现有的这类记录也应该清掉，否则「N 处改动待确认」会一直挂着。
+- (c) 可以加单元测试：engine 的 FakeRemote 让 commit 落盘后返回 `Error::Http(502)`，再改同一块，断言 `out.conflicts` 为空。
+
+请求阶段的失败（A）、只丢 changes 或 upload 的响应（B3、B4a）、两个标签页（D7）都不会产生假冲突。
+
+### 第四轮新发现
+1. **5xx 后的假冲突**（见上，真 bug）。复现：网页打开一篇文档打字 → 用 CDP `Fetch.enable({patterns:[{urlPattern:"*/v1/libraries/*/commit", requestStage:"Response"}]})`，把第一次 commit 的 200 换成 502 → 5 秒内在同一段再打几个字 → 停止拦截 → 约 10 秒后出现「这一段在 <本浏览器> 上也改过」，设置 › 同步 显示「2 处改动待确认」。如果打字改的是别的段落，只会留下一条处理不掉的元数据分片记录。
+2. **一个浏览器一个设备只修了「别处退出」这一条路**（F5）。页面自己的退出和 A9 的「清除」走 `forget_here()` → `clear_copies()`，删掉了整个 `quiet/`，device.json 也没了，每退出、登录一次就多一个网页设备目录。修法：`clear_copies()` 也保留 `quiet/tmp/quiet-md/device.json`，或者改成走 worker 的 `clearExcept`。
+3. 空文件夹刷新后从网页侧栏消失（OPFS 里目录还在）。之后回收站里原属那个文件夹的文档，「位置」显示顶层文件夹名，「恢复至原位置」也恢复到顶层（B5、D5）。
+4. 设置 › 同步 的「云端的其他文件夹」「最近从云端删除」不会自己刷新，要刷新整个页面才出现（F7）。
+5. CLI：`logout --everywhere` 之后再 `quiet sync now`，提示「`quiet sync on E2E 网页四轮` turns it on」。照着做会**新建一个同名库**，而不是重新连回原来的库（应该提示 `--join <库 id>`）。本轮因此在 r4-1 下多出一个重复库 `l_braoytrxfxsvdy2bozlda7obn4`，导出 zip 里显示成「E2E 网页四轮 (2)」，没有删。
+6. CLI：`quiet sync history` / `sync devices` 打印的时间比本地时间快 8 小时（本地 07:46 显示成 15:19）。`crates/cli/src/sync.rs:319` 的 `fmt_time` 先加了一次 `local_offset()`，`fdl_core::time::civil` 里又加了一次。
+7. A9 的 zip：条目带 `Cloud/` 前缀，时间是 `1980-00-00`（小问题）。
