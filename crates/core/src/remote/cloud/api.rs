@@ -98,7 +98,8 @@ pub fn error_from(status: u16, body: &[u8], now: u64) -> Error {
         ("too_large" | "quota_exceeded", _) | (_, 413) => Error::Quota(msg),
         ("upgrade_required", _) | (_, 426) => Error::Upgrade,
         ("rate_limited", _) | (_, 429) => Error::RateLimited { reset: retry.map(|r| now + r) },
-        (_, 503) => Error::Offline(msg),
+        // the service's own trouble passes, as the network's does: tried again, never put to the person
+        (_, 500..=599) => Error::Offline(msg),
         _ => Error::Other(msg),
     }
 }

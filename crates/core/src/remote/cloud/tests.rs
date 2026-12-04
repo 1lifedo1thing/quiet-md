@@ -611,6 +611,16 @@ fn closed_beta_is_its_own_sign_in_error() {
     assert!(matches!(api::error_from(403, br#"{"error":{"code":"forbidden","message":"no"}}"#, 0), Error::Auth(m) if m == "no"));
 }
 
+/// The service's own trouble (any 5xx) is passing, as the network's is: retried, never "needs attention"
+/// with the server's words in it.
+#[test]
+fn server_errors_are_passing_trouble() {
+    for status in [500, 502, 503, 504] {
+        assert!(matches!(api::error_from(status, br#"{"error":{"code":"internal","message":"injected 500"}}"#, 0), Error::Offline(_)), "{status}");
+        assert!(matches!(local::folder_state(&status::SyncState::Synced { at: 1 }, &Err(api::error_from(status, b"", 0))), status::SyncState::Offline), "{status}");
+    }
+}
+
 /// A file's history is asked for with the path in the body: the service's logs keep addresses, never file names.
 #[test]
 fn history_keeps_the_path_out_of_the_address() {
