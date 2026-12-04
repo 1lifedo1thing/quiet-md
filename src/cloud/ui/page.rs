@@ -178,7 +178,7 @@ pub fn devices(list: &[Session], on: &OnAct) -> Div {
     let mut rows: Vec<AnyElement> = list.iter().map(|d| {
         let kind = match d.kind.as_str() { "app" => tr("Quiet 应用", "Quiet app"), "cli" => tr("命令行", "Command line"), "web" => tr("网页", "Web"), k => k };
         let name = if d.device_name.is_empty() { kind.to_string() } else { d.device_name.clone() };
-        let used = if d.current { if web() { tr("这个浏览器", "This browser") } else { tr("这台电脑", "This computer") }.to_string() } else { crate::localized_format!("上次使用 {}", "Last used {}", ago(d.last_seen)) };
+        let used = if d.current { if web() { tr("这个浏览器", "This browser") } else if phone_like() { tr("这台设备", "This device") } else { tr("这台电脑", "This computer") }.to_string() } else { crate::localized_format!("上次使用 {}", "Last used {}", ago(d.last_seen)) };
         let desc = [kind.to_string(), d.app_version.clone(), used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let item = Item::new(name).description(Some(desc));
         div().w_full().child(if d.current { item } else {
@@ -186,7 +186,7 @@ pub fn devices(list: &[Session], on: &OnAct) -> Div {
         }).into_any_element()
     }).collect();
     rows.push(div().w_full().child(Item::new(tr("退出所有设备", "Sign out everywhere").to_string())
-        .description(Some(if web() { tr("包括这个浏览器（这里的副本会被清除）。其他设备上的文件夹都会保留，重新登录后接着同步。", "This browser too (its copies are cleared). Folders stay on every other device and sync again once you sign in there.") } else { tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.") }.to_string()))
+        .description(Some(if web() { tr("包括这个浏览器（这里的副本会被清除）。其他设备上的文件夹都会保留，重新登录后接着同步。", "This browser too (its copies are cleared). Folders stay on every other device and sync again once you sign in there.") } else if phone_like() { tr("包括这台设备。各设备上的文件夹都会保留，重新登录后接着同步。", "This device too. Folders stay on every device and sync again once you sign in there.") } else { tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.") }.to_string()))
         .child(Button::destructive("sync-sign-out-everywhere").sized(ButtonSize::Sm).label(tr("全部退出", "Sign out all")).on_click(send(on, Act::SignOutEverywhere)))).into_any_element());
     group("sync-devices", Some(tr("登录的设备", "Where you’re signed in")), rows)
 }
@@ -250,7 +250,8 @@ fn footer(signed_in: bool, on: &OnAct) -> Div {
 impl Workspace {
     pub(crate) fn sync_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = self.cloud_on(cx);
-        let local = (!web()).then(|| self.local_folders(cx));
+        // Not on iOS either: a phone's folders are the account's, added and removed in the cloud (no path, no 添加…).
+        let local = (!web() && !crate::cloud::sync_first()).then(|| self.local_folders(cx));
         // A made-up status (`QUIET_CLOUD_FAKE`) lends its states to this computer's folders, in
         // order, so a harness run shows each one's place and ⋯ too.
         if cx.global::<Cloud>().fake && let Some(l) = &local {

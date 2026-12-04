@@ -1796,4 +1796,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Klasörlerin bu cihaza kendiliğinden eşitlenir ve geldikçe burada görünür."),
     ("这个文件夹还有改动没同步完，等同步好了再删除", "Bu klasörde henüz eşitlenmemiş değişiklikler var; eşitlendikten sonra sil"),
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Klasör buluttan silinir ve hiçbir cihazında artık eşitlenmez; bu cihazdaki kopya da kaldırılır, diğer cihazlarındaki dosyalar kalır. 30 gün içinde Ayarlar › Eşitleme'den geri getirebilirsin."),
+    ("这台设备", "Bu cihaz"),
+    ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Quiet eşitleme kapalı betada ve bu hesap henüz listede değil."),
 ];

@@ -1760,7 +1760,10 @@ impl Workspace {
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             // The bar only drags the window; the page title heads the centred column.
             .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
-                .when(!self.sidebar_open, |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
+                // A phone's page goes back to 设置's list, as iOS pushes one (the drawer holds the documents' sidebar).
+                .when(phone, |d| d.pl(px(crate::sidebar::TOUCH_BUTTON_X)).child(crate::ui::header_icon("settings-back", "arrow-left").tip(tr("返回", "Back"), None)
+                    .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx)))))
+                .when(!phone && !self.sidebar_open, |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
             .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
                 .child(div().w_full().flex().flex_col().items_center().px(px(if phone { 16. } else { 32. })).pb(px(64.))
                     .child(div().w_full().max_w(px(COLUMN_W)).flex().flex_col().gap(px(28.))
@@ -1803,9 +1806,11 @@ impl Workspace {
                 row(tr("启动时打开", "On launch"), desc(tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.")),
                     segmented("pref-start", &[tr("上次文档", "Last document"), tr("文档文件夹", "Documents folder")], p.start_folder as usize,
                         |w, i, cx| w.set_pref(|p| p.start_folder = i == 1, cx), cx)).into_any_element(),
-                row(tr("单独打开的文件收起侧栏", "No sidebar for files opened alone"), desc(tr("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Markdown files opened with Open File… or the system’s Open With get a window without the sidebar.")),
-                    switch("pref-local-sidebar", p.local_sidebar_closed).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.local_sidebar_closed = !p.local_sidebar_closed, cx)))).into_any_element(),
-            ]))
+            ].into_iter().chain((!cfg!(target_os = "ios")).then(|| {
+                // iOS opens no file on its own in a window of its own
+                    row(tr("单独打开的文件收起侧栏", "No sidebar for files opened alone"), desc(tr("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Markdown files opened with Open File… or the system’s Open With get a window without the sidebar.")),
+                    switch("pref-local-sidebar", p.local_sidebar_closed).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.local_sidebar_closed = !p.local_sidebar_closed, cx)))).into_any_element()
+            })).collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
                 // user's habit, so it is a preference rather than a constant.
@@ -1935,14 +1940,15 @@ impl Workspace {
                     row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: folding, selection and hover animate too.").into()),
                         segmented("motion", &[tr("克制", "Low"), tr("丰富", "High")], usize::from(prefs().motion == "high"),
                             |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element(),
-                    // 窗口背景: the sidebar sits on the desktop material by
-                    // default; a busy wallpaper behind it can be distracting.
-                    row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
-                        switch("pref-opaque", prefs().opaque_window).on_click(cx.listener(|w, _, window, cx| {
-                            w.set_pref(|p| p.opaque_window = !p.opaque_window, cx);
-                            window.refresh();
-                        }))).into_any_element(),
-                ]))
+                ].into_iter().chain((!cfg!(target_os = "ios")).then(|| {
+                        // 窗口背景: the sidebar sits on the desktop material by
+                        // default; a busy wallpaper behind it can be distracting.
+                        row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
+                            switch("pref-opaque", prefs().opaque_window).on_click(cx.listener(|w, _, window, cx| {
+                                w.set_pref(|p| p.opaque_window = !p.opaque_window, cx);
+                                window.refresh();
+                            }))).into_any_element()
+                })).collect()))
                 // 界面, then 文档: each font before its size, and the document theme last, right above
                 // the sample it shapes (the user's order, 2026-11-25)
                 .child(group("group-interface", Some(tr("界面", "Interface")), vec![
