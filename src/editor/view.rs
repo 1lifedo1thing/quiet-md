@@ -324,6 +324,8 @@ pub struct Editor {
     /// The caption field holding focus this frame: it shows its source while
     /// the other captions render their inline formulas.
     pub(super) caption_editing: Option<BlockId>,
+    /// Code blocks' language buttons, window bounds as last drawn: the language menu hangs from them.
+    pub(super) lang_btns: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
@@ -569,6 +571,7 @@ impl Editor {
             tables: Default::default(),
             captions: HashMap::new(),
             caption_editing: None,
+            lang_btns: Rc::default(),
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),

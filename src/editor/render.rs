@@ -874,6 +874,10 @@ impl R<'_> {
                 .child(div().px(px(4.)).child(SharedString::from(lang.to_string())))
                 .child(icon("caret-down", 14., Theme::icon()))
                 .child(sep(-8.))
+                .child({
+                    let m = self.ed.lang_btns.clone();
+                    canvas(move |b, _, _| { m.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().inset_0()
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |e, _, window, cx| {
@@ -2564,6 +2568,10 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                 .child(div().px(px(4.)).child(SharedString::from(lang.to_string())))
                 .child(icon("caret-down", 14., Theme::icon()))
                 .child(sep(-8.))
+                .child({
+                    let m = self.ed.lang_btns.clone();
+                    canvas(move |b, _, _| { m.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().inset_0()
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |e, _, window, cx| {
