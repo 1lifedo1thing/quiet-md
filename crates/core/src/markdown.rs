@@ -1570,6 +1570,8 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
             Align::Left => " --- |",
             Align::Center => " :---: |",
             Align::Right => " ---: |",
+            // Markdown has no justified column; the cell loses it (Loss::Align).
+            Align::Justify => " --- |",
         }
     };
     let mut lines = vec![];
@@ -1914,9 +1916,11 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
         if !cell && round_trips(b) { continue; }
         let mut add = |l| { out.insert(l); };
         if b.bg.is_some() { add(Loss::Colors); }
-        // An image reads back centred; table cells take their column's alignment.
+        // An image reads back centred; table cells take their column's alignment,
+        // which has no justified form.
         let plain_align = if matches!(b.kind, BlockKind::Image { .. }) { Align::Center } else { Align::Left };
         if !cell && b.align != plain_align { add(Loss::Align); }
+        if cell && b.align == Align::Justify { add(Loss::Align); }
         match &b.kind {
             BlockKind::Text if !b.children.is_empty() => add(Loss::Indent),
             BlockKind::Heading { level, seq_auto } => {
@@ -3139,6 +3143,21 @@ mod tests {
         let src = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |";
         let doc = parse_file(src, "t", None);
         assert_eq!(write_file(&doc, "", None).trim_end(), "| a | b | c |\n| --- | :---: | ---: |\n| 1 | 2 | 3 |");
+    }
+
+    /// 两端对齐的表格列在 Markdown 里没有写法：列回退为 `---`，
+    /// 转换为 Markdown 时记一条 Loss::Align。
+    #[test]
+    fn justified_table_cells_lose_their_alignment() {
+        let cell = |s: &str, align: Align| {
+            let mut b = Block::new(BlockKind::Text, RichText::plain(s));
+            b.align = align;
+            TableCell { blocks: vec![b], ..TableCell::empty() }
+        };
+        let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("h", Align::Left)], vec![cell("1", Align::Justify)]] };
+        let doc = Document { title: RichText::plain("t"), blocks: vec![Block::new(BlockKind::Table(t), RichText::default())], ..Default::default() };
+        assert_eq!(write_file(&doc, "", None).trim_end(), "| h |\n| --- |\n| 1 |");
+        assert!(losses(&doc).contains(&Loss::Align), "{:?}", losses(&doc));
     }
 
     /// `![[a.png]]`, as Obsidian and its exports write it: beside the page,

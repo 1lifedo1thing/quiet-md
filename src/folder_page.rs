@@ -309,7 +309,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
             // `thumb_blocks` put the file found in `src` ("" when there is none).
             let path = (!src.is_empty()).then(|| std::path::PathBuf::from(src.to_string()));
             let ratio = width.unwrap_or(690.).max(1.) / height.unwrap_or(460.).max(1.);
-            node = match b.align { crate::model::Align::Left => node.items_start(), crate::model::Align::Center => node.items_center(), crate::model::Align::Right => node.items_end() };
+            node = match b.align { crate::model::Align::Left | crate::model::Align::Justify => node.items_start(), crate::model::Align::Center => node.items_center(), crate::model::Align::Right => node.items_end() };
             // Reserve the proportional height at the available width before loading.
             let media = div().relative().flex_none().w_full().max_w_full().overflow_hidden().when_some(*width, |d, w| d.w(px(w * s)))
                 .map(|mut d| { d.style().aspect_ratio = Some(ratio); d });

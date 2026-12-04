@@ -249,6 +249,7 @@ impl Writer<'_> {
             Align::Left => "",
             Align::Center => " style=\"text-align:center\"",
             Align::Right => " style=\"text-align:right\"",
+            Align::Justify => " style=\"text-align:justify\"",
         };
         match &b.kind {
             BlockKind::Text => {
@@ -695,5 +696,14 @@ mod tests {
         assert!(css.contains("hr{height:0;background:none;border-top:1px solid"));
     }
 
+    /// 两端对齐随正文段落导出。
+    #[test]
+    fn exports_justified_paragraphs() {
+        let mut p = Block::new(BlockKind::Text, RichText::plain("x"));
+        p.align = Align::Justify;
+        let doc = Document { title: RichText::plain("T"), blocks: vec![p], ..Default::default() };
+        let h = to_html(&doc, &Options { sub_pages: &[], style: crate::themes::active() });
+        assert!(h.contains("<div class=\"b\" style=\"text-align:justify\">x</div>"), "{h}");
+    }
 }
 

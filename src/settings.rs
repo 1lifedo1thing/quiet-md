@@ -2050,6 +2050,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "左对齐" => "Align left",
         "居中对齐" => "Align center",
         "右对齐" => "Align right",
+        "两端对齐" => "Justify",
         "正文" => "Text",
         "一级标题" => "Heading 1",
         "二级标题" => "Heading 2",

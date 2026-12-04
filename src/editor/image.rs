@@ -1027,7 +1027,7 @@ impl R<'_> {
             .w_full()
             .flex()
             .map(|d| match b.align {
-                Align::Left => d.justify_start(),
+                Align::Left | Align::Justify => d.justify_start(),
                 Align::Center => d.justify_center(),
                 Align::Right => d.justify_end(),
             })

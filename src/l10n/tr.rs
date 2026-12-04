@@ -169,6 +169,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("左对齐", "Sola Hizala"),
     ("居中对齐", "Ortala"),
     ("右对齐", "Sağa Hizala"),
+    ("两端对齐", "İki Yana Yasla"),
     ("正文", "Metin"),
     ("一级标题", "Başlık 1"),
     ("二级标题", "Başlık 2"),

@@ -424,6 +424,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "AlignLeft" => (4, "左对齐", "Align left"),
         "AlignCenter" => (4, "居中对齐", "Align center"),
         "AlignRight" => (4, "右对齐", "Align right"),
+        "AlignJustify" => (4, "两端对齐", "Justify"),
         _ => return None,
     })
 }
