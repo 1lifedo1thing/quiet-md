@@ -32,7 +32,8 @@ pub fn pick_images(me: &mut BoardView, window: &mut Window, cx: &mut Context<Boa
 /// elements in where it fell (upstream replaces the scene with a dropped
 /// file; inside a document we add to it instead); images go in as images.
 pub fn drop_files(me: &mut BoardView, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<BoardView>) {
-    let at = me.scene_point(me.pointer);
+    // where it was let go: a file drag moves no mouse, so `pointer` is where the mouse last was
+    let at = me.scene_point(window.mouse_position());
     let read: Vec<(String, Vec<u8>)> = paths.iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), fdl_core::vfs::read(p).ok()?))).collect();
     let files: Vec<DroppedFile> = read.iter().map(|(n, b)| DroppedFile { name: n, mime_type: "", bytes: b }).collect();
     match route_drop(&files, Some(&me.scene)) {

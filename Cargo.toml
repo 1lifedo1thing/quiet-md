@@ -101,6 +101,8 @@ objc = "0.2"
 # editor::text::tests drives the macOS text system directly.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_apple = { path = "vendor/zed/crates/gpui_apple", features = ["font-kit"] }
+# The web's text system (cosmic-text, no system fonts) for the formula fonts test (src/editor/math.rs).
+gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 
 # A window-less text system for the bundled emoji font test (src/editor/emoji.rs)
 # and the system font test (src/theme.rs).
