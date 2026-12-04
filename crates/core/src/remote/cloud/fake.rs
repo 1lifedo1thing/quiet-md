@@ -92,6 +92,12 @@ impl FakeCloud {
 }
 
 impl Http for FakeCloud {
+    /// The body told as it goes out, a little at a time (as a real connection does).
+    fn send_counted(&self, req: Request, sent: &dyn Fn(u64)) -> Result<Response> {
+        let n = req.body.as_ref().map_or(0, |b| b.len() as u64);
+        for k in 1..=8 { sent(n * k / 8) }
+        self.send(req)
+    }
     fn send(&self, req: Request) -> Result<Response> {
         let path = req.url.split_once("://").map_or(req.url.as_str(), |(_, r)| r.find('/').map_or("/", |i| &r[i..])).to_string();
         if req.method == "POST" && (path.ends_with("/head") || path.ends_with("/commit")) {

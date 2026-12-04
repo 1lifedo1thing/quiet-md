@@ -103,6 +103,13 @@ impl Response {
 /// ([`Error::Offline`] / [`Error::Other`]); any status is a response.
 pub trait Http {
     fn send(&self, req: Request) -> Result<Response>;
+    /// [`send`](Self::send), told how many bytes of the body have gone out as they go (where the client can tell; else all at the end).
+    fn send_counted(&self, req: Request, sent: &dyn Fn(u64)) -> Result<Response> {
+        let n = req.body.as_ref().map_or(0, |b| b.len() as u64);
+        let r = self.send(req)?;
+        sent(n);
+        Ok(r)
+    }
 }
 
 /// A file a commit changed (compare `from...to`).
@@ -129,6 +136,10 @@ pub struct Entry {
 
 /// What sync needs of a remote: one branch of one repository, read and
 /// moved forward a commit at a time. Paths are relative, with `/`.
+/// How far a push has got: files whose contents are all up (or were there already), and bytes, each of all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sent { pub files: (u64, u64), pub bytes: (u64, u64) }
+
 pub trait SyncRemote {
     /// The branch's head; None when the branch (or the whole repository) is empty.
     fn head(&self, branch: &str) -> Result<Option<Sha>>;
@@ -152,6 +163,8 @@ pub trait SyncRemote {
     /// moved to it without force. [`Error::Rejected`] when the branch is no
     /// longer at `parent`.
     fn commit(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha>;
+    /// [`commit`](Self::commit) in small requests, told after each how far the upload has got (a first upload's progress).
+    fn commit_sent(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str, _sent: &dyn Fn(Sent)) -> Result<Sha> { self.commit(branch, parent, changes, message) }
     /// The messages of the commits after `from` up to `to`, newest first
     /// (for their trailers, [`engine::KEPT_MINE`]); empty where not known.
     fn messages(&self, _from: &str, _to: &str) -> Result<Vec<String>> { Ok(vec![]) }

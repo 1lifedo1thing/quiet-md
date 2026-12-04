@@ -331,12 +331,12 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         // The link as it is now (merge chosen, paused …).
         let link = ctx.home.load().link(&key).cloned().unwrap_or_else(|| link.clone());
         let last = Mutex::new(Instant::now() - Duration::from_secs(1));
-        let progress = |p: Phase, done: u64, total: u64| {
+        let progress = |p: Phase, done: u64, total: u64, bytes: Option<(u64, u64)>| {
             if total == 0 || !matches!(p, Phase::FirstUpload | Phase::FirstDownload) { return }
             let mut l = last.lock().unwrap();
-            if l.elapsed() < Duration::from_millis(250) && done < total { return }
+            if l.elapsed() < Duration::from_millis(100) && done < total { return }
             *l = Instant::now();
-            report(SyncState::Syncing { phase: p, done, total, bytes: None });
+            report(SyncState::Syncing { phase: p, done, total, bytes });
         };
         let sync = if edit { local::sync_edit } else { local::sync_folder };
         let r = sync(&ctx.run(), &link, &|| paused.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst), &progress);

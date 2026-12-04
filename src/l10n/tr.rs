@@ -1670,5 +1670,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 账号 里找回。", "Klasör buluttan kaldırılır ve diğer bilgisayarlarınız değişikliklerini almaz; bu bilgisayardaki dosyalar kalır. 30 gün boyunca Ayarlar › Hesap’tan geri getirebilirsiniz."),
     ("管理账号…", "Hesabı yönet…"),
     ("账号", "Hesap"),
+    ("正在上传…", "Yükleniyor…"),
     ("用量、找回删除的文件夹、导出和注销账号。", "Kullanım, kaldırılan klasörleri geri getirme, dışa aktarma ve hesabı silme."),
 ];

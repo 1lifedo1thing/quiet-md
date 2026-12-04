@@ -118,7 +118,7 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
                     .child(div().flex_1().min_w_0().child(crate::ui::ui_para(line)))))
             .child(switch))
         .when_some(progress, |d, p| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().items_center().gap(px(12.))
-            .child(Progress::new(p).flex_1())
+            .child(Progress::new(p).id(SharedString::from(format!("{id}-progress"))).flex_1())
             .child(Button::outline(SharedString::from(format!("{id}-pause"))).sized(ButtonSize::Sm).label(if paused { tr("继续", "Resume") } else { tr("暂停", "Pause") })
                 .on_click(send(on, Act::Pause(f.key.clone(), !paused))))))
         .when_some(attention, |d, (_, fixes)| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().gap(px(8.)).children(fix_buttons(&id, fixes, on))))

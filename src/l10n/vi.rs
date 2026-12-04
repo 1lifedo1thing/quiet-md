@@ -955,6 +955,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("通用", "Chung"),
     ("外观", "Giao diện"),
     ("账号", "Tài khoản"),
+    ("正在上传…", "Đang tải lên…"),
     ("关于", "Giới thiệu"),
     ("按下新的组合键…", "Nhấn tổ hợp phím mới…"),
     ("Quiet 是一款", "Quiet là một "),

@@ -97,9 +97,12 @@ pub fn state_line(f: &FolderSync) -> String {
         SyncState::Off => tr("只在这台电脑上", "Only on this computer").to_string(),
         SyncState::Synced { at } => crate::localized_format!("已同步 · {}", "Synced · {}", ago(*at)),
         SyncState::Syncing { phase: Phase::Checking, .. } => tr("正在检查…", "Checking…").to_string(),
+        // Changes seen, how many not yet counted: no "0 of 0".
+        SyncState::Syncing { phase: Phase::Uploading | Phase::FirstUpload, total: 0, bytes: None, .. } => tr("正在上传…", "Uploading…").to_string(),
         SyncState::Syncing { phase, done, total, bytes } => {
             let up = matches!(phase, Phase::Uploading | Phase::FirstUpload);
-            let (a, b) = match bytes { Some((a, b)) => (size(*a), size(*b)), None => (count(*done), count(*total)) };
+            // An upload counts files (the bar goes by bytes); a download of large files counts bytes.
+            let (a, b) = match bytes { Some((a, b)) if !up => (size(*a), size(*b)), _ => (count(*done), count(*total)) };
             if up { crate::localized_format!("正在上传 {} / {}", "Uploading {} of {}", a, b) } else { crate::localized_format!("正在下载 {} / {}", "Downloading {} of {}", a, b) }
         }
         SyncState::Offline => tr("离线 · 联网后自动补传", "Offline · changes upload when you’re back online").to_string(),

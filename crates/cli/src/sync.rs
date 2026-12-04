@@ -110,7 +110,7 @@ fn size(b: u64) -> String { if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u
 /// One sync of a linked folder, its progress on stderr; the status it leaves is kept for the app and `status`.
 fn sync_one(run: &Run, link: &Link, out: &mut String) -> R<SyncState> {
     let last = std::cell::Cell::new(0u64);
-    let progress = |p: Phase, done: u64, total: u64| if total > 0 && done != last.get() { last.set(done); eprintln!("{} {done}/{total}", if p == Phase::FirstDownload { "downloading" } else { "uploading" }) };
+    let progress = |p: Phase, done: u64, total: u64, _: Option<(u64, u64)>| if total > 0 && done != last.get() { last.set(done); eprintln!("{} {done}/{total}", if p == Phase::FirstDownload { "downloading" } else { "uploading" }) };
     let r = local::sync_folder(run, link, &|| false, &progress);
     let prev = run.home.last_state(&link.key).unwrap_or_default();
     let state = local::folder_state(&prev, &r);
@@ -325,7 +325,7 @@ fn clone(run: &Run, lib: &Library, dest: &Path, entries: Vec<TopFolderEntry>) ->
     local::empty_dest(dest)?;
     let temp = format!("clone-{}", uuid::Uuid::new_v4().simple());
     let link = Link { key: temp.clone(), path: dest.to_path_buf(), library: lib.id.clone(), merge: false, paused: false };
-    let first = local::sync_folder(run, &link, &|| false, &|_, d, t| if t > 0 { eprintln!("downloading {d}/{t}") });
+    let first = local::sync_folder(run, &link, &|| false, &|_, d, t, _| if t > 0 { eprintln!("downloading {d}/{t}") });
     if let Err(e) = first { let _ = std::fs::remove_dir_all(run.home.state_dir(&temp)); return Err(e) }
     let mut tops = TopFolders::open_with(entries, false, crate::session::open_top);
     let key = tops.add(dest).map_err(|e| Error::Local(e.to_string()))?;

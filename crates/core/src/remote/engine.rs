@@ -406,13 +406,15 @@ pub struct Options<'a> {
     pub record_conflict: Option<&'a dyn Fn(&Found) -> Result<()>>,
     /// Told how many files this round has taken from the remote so far (a first download's progress).
     pub on_file: Option<&'a dyn Fn(u64)>,
+    /// Set: the push goes in small requests, this told after each (a first upload's progress).
+    pub on_sent: Option<&'a dyn Fn(super::Sent)>,
 }
 
 impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, on_sent: None }
     }
 }
 
@@ -666,7 +668,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         message += "\n";
         for k in kept { message += &format!("\n{KEPT_MINE}{k}") }
     }
-    let commit = remote.commit(&state.branch, head.as_deref(), &changes, &message)?;
+    let commit = match o.on_sent { Some(f) => remote.commit_sent(&state.branch, head.as_deref(), &changes, &message, f)?, None => remote.commit(&state.branch, head.as_deref(), &changes, &message)? };
     for (p, bytes) in changes {
         match bytes {
             Some(b) => {

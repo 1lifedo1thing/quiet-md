@@ -1,9 +1,10 @@
 //! Where something stands (shadcn's `Progress`, `Avatar`, `Spinner`, `Alert`), plus the dot that
-//! says a thing needs the person: cloud sync's pieces (Settings › Sync, the sidebar's icons, the
+//! says a thing needs the person: cloud sync's pieces (Settings › Account, the sidebar's icons, the
 //! conflict bar) and anything else that reports a state.
 //!
 //! ```ignore
 //! Progress::new(0.15).then(0.02)        // used, and a second lighter run after it
+//! Progress::new(p).id("upload")          // moving to each new value instead of jumping
 //! Avatar::new("H").picture(url)          // the initial under the picture
 //! Spinner::new(12.)                       // a thin ring turning
 //! Notice::new("Cloud storage is full.").action(button)
@@ -18,15 +19,39 @@ use gpui::*;
 /// `bg-primary`). `then` adds a second run right after the first in `primary/45`: a total split in
 /// two (storage: current files, then what only older versions hold).
 #[derive(IntoElement)]
-pub struct Progress { base: Div, value: f32, then: f32 }
+pub struct Progress { base: Div, value: f32, then: f32, id: Option<ElementId> }
 impl Styled for Progress { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl Progress {
-    pub fn new(value: f32) -> Self { Progress { base: div(), value, then: 0. } }
+    pub fn new(value: f32) -> Self { Progress { base: div(), value, then: 0., id: None } }
     pub fn then(mut self, value: f32) -> Self { self.then = value; self }
+    /// Kept from frame to frame under `id`: a new value is reached in a short ease, not a jump
+    /// (shadcn's indicator has `transition-all`); going back (a new run) is at once.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self { self.id = Some(id.into()); self }
 }
+/// How long the bar takes to reach a new value: a little longer than progress comes in, so it keeps moving.
+const EASE: std::time::Duration = std::time::Duration::from_millis(400);
 impl RenderOnce for Progress {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let a = self.value.clamp(0., 1.);
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let target = self.value.clamp(0., 1.);
+        let a = match self.id {
+            None => target,
+            Some(id) => {
+                // (from, to, since): the value shown moves from `from` to `to`
+                let st = window.use_keyed_state((id, "progress"), cx, |_, _| (target, target, None::<web_time::Instant>));
+                let (from, to, at) = *st.read(cx);
+                let k = at.map_or(1., |at| (at.elapsed().as_secs_f32() / EASE.as_secs_f32()).min(1.));
+                let shown = from + (to - from) * (1. - (1. - k) * (1. - k));
+                if target != to {
+                    let from = if target < shown { target } else { shown };
+                    st.update(cx, |s, _| *s = (from, target, Some(web_time::Instant::now())));
+                    window.request_animation_frame();
+                    from
+                } else {
+                    if k < 1. { window.request_animation_frame() }
+                    shown
+                }
+            }
+        };
         let b = self.then.clamp(0., 1. - a);
         let mut d = self.base;
         let caller = std::mem::take(d.style());

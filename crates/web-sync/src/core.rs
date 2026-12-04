@@ -238,7 +238,7 @@ impl Worker {
         let link = self.home.load().link(id).cloned().ok_or_else(|| Error::NotFound(format!("{id} isn't open here")))?;
         let dir = Dir(link.path.clone());
         let folder = Noting { dir: &dir, before: RefCell::default() };
-        let r = { let run = self.run()?; local::sync_in(&run, &link, &folder, edit, &|| false, &|_, _, _| {}) };
+        let r = { let run = self.run()?; local::sync_in(&run, &link, &folder, edit, &|| false, &|_, _, _, _| {}) };
         // Whatever went in, even if the sync failed after writing: each write a new generation.
         let before = folder.before.into_inner();
         let n = before.len();
