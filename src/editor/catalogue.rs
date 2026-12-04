@@ -8,7 +8,8 @@ use crate::model::*;
 use crate::feishu_theme::{self as theme, Theme};
 use crate::editor_ui::{TipExt, TipSide, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// PAGE_MAIN_PADDING: the page's minimum side margin.
@@ -98,7 +99,14 @@ fn cat_width(w: f32) -> f32 {
 #[derive(Clone, Debug)]
 pub struct CatEntry {
     pub id: BlockId,
+    /// The label as text: inline objects read as their words, formulas as
+    /// `$source$` (the tooltip of a row that draws them).
     pub text: SharedString,
+    /// Set when the label holds an inline formula: the row draws it with the
+    /// editor's rich-text element, other inline objects as their words.
+    pub rich: Option<RichText>,
+    /// A rich label's drawn width, normal and semibold (`update_catalogue`).
+    pub w: (f32, f32),
     /// 1 for the title and the top heading level present.
     pub level: usize,
     pub h1: bool,
@@ -106,11 +114,43 @@ pub struct CatEntry {
     pub item: usize,
 }
 
+/// A heading's outline label: newlines become spaces, a file, button,
+/// reminder, mention or footnote its words, and an inline formula stays a
+/// formula in the rich label (`None` when there is none).
+fn label(text: &RichText) -> (String, Option<RichText>) {
+    let (mut plain, mut rich, mut math) = (String::new(), RichText::default(), false);
+    for (range, marks) in text.spans() {
+        let Some(obj) = marks.inline.as_ref() else {
+            let s = text.text[range].replace('\n', " ");
+            plain.push_str(&s);
+            rich.push(&s, Marks::default());
+            continue;
+        };
+        if let Some(src) = obj.equation() {
+            math = true;
+            plain.push_str(&format!("${src}$"));
+            rich.push(&text.text[range], Marks { inline: Some(obj.clone()), ..Marks::default() });
+            continue;
+        }
+        let words = match &obj.kind {
+            InlineKind::File(f) => f.name.clone(),
+            InlineKind::Button(b) => b.text.clone(),
+            InlineKind::Reminder(r) => r.label(" "),
+            InlineKind::DocLink(l) => l.title.clone(),
+            InlineKind::Footnote(id) => format!("[^{id}]"),
+            InlineKind::Equation(_) | InlineKind::Other { .. } => crate::docxml::raw_summary(&obj.xml).0.replace('\n', " "),
+        };
+        plain.push_str(&words);
+        rich.push(&words, Marks::default());
+    }
+    (plain, math.then_some(rich))
+}
+
 /// The title plus every heading outside tables and callouts, in page order.
 /// Levels are ranks among the heading levels present, so a document of h2
 /// and h4 indents only once.
 pub fn entries(doc: &Document) -> Vec<CatEntry> {
-    fn walk(list: &[Block], item: &mut usize, shown: bool, raw: &mut Vec<(BlockId, String, u8, usize)>) {
+    fn walk<'a>(list: &'a [Block], item: &mut usize, shown: bool, raw: &mut Vec<(BlockId, &'a RichText, u8, usize)>) {
         if list.is_empty() {
             return;
         }
@@ -124,7 +164,7 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
                 *item += 1;
             }
             if let BlockKind::Heading { level, .. } = b.kind {
-                raw.push((b.id, b.text.text.clone(), level, *item));
+                raw.push((b.id, &b.text, level, *item));
             }
             match b.kind {
                 BlockKind::Table(_) | BlockKind::Callout { .. } => {}
@@ -139,27 +179,23 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
     }
     // Numbered headings read "1.2 Title".
     let orders = super::core::heading_orders(&doc.blocks);
-    for r in &mut raw {
-        if let Some(o) = orders.get(&r.0) {
-            r.1 = format!("{o} {}", r.1);
-        }
-    }
     let mut levels: Vec<u8> = raw.iter().map(|r| r.2).collect();
     levels.sort();
     levels.dedup();
-    let title = crate::settings::display_title(&doc.title.text);
     // The 文档图标 leads the title entry.
-    let title = match &doc.icon {
-        Some(icon) => format!("{icon} {title}"),
-        None => title.to_string(),
+    let lead = |s: Option<String>, (text, rich): (String, Option<RichText>)| match s {
+        Some(s) => (format!("{s} {text}"), rich.map(|r| { let mut t = RichText::plain(format!("{s} ")); t.append(&r); t })),
+        None => (text, rich),
     };
-    let mut out = vec![CatEntry { id: TITLE, text: title.into(), level: 1, h1: false, item: 0 }];
-    out.extend(raw.into_iter().map(|(id, text, l, item)| CatEntry {
-        id,
-        text: text.replace('\n', " ").into(),
-        level: levels.iter().position(|x| *x == l).unwrap_or(0) + 1,
-        h1: l == 1,
-        item,
+    let (text, rich) = match label(&doc.title) {
+        (t, None) => (crate::settings::display_title(&t), None),
+        l => l,
+    };
+    let (text, rich) = lead(doc.icon.clone(), (text, rich));
+    let mut out = vec![CatEntry { id: TITLE, text: text.into(), rich, w: (0., 0.), level: 1, h1: false, item: 0 }];
+    out.extend(raw.into_iter().map(|(id, text, l, item)| {
+        let (text, rich) = lead(orders.get(&id).map(|o| o.to_string()), label(text));
+        CatEntry { id, text: text.into(), rich, w: (0., 0.), level: levels.iter().position(|x| *x == l).unwrap_or(0) + 1, h1: l == 1, item }
     }));
     out
 }
@@ -168,6 +204,67 @@ thread_local! {
     /// Last pane size any editor was laid out at, so a newly opened document
     /// gets its margins right on the first frame.
     static PANE: Cell<Size<Pixels>> = const { Cell::new(size(px(1012.), px(736.))) };
+    /// Rich labels' drawn widths by label, size and fonts, so typing measures
+    /// only a formula row that changed.
+    static RICH_W: RefCell<HashMap<(SharedString, bool, &'static str, u32), (f32, f32)>> = RefCell::default();
+}
+
+/// A rich label: the row's size and weight, inline formulas sized to the
+/// text and kept in the 22px line (as captions), drawn only (`inert`).
+fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super::text::RichTextElement {
+    let mut spec = super::text::TextSpec::body();
+    spec.size = if id == TITLE { 14. } else { 13. };
+    spec.line_height = ROW_H - 8.;
+    spec.wrap = false;
+    spec.doc_font = false;
+    spec.caption_math = true;
+    spec.color = color;
+    spec.weight = if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+    super::text::RichTextElement {
+        id,
+        text: text.clone(),
+        spec,
+        align: Align::Left,
+        placeholder: None,
+        placeholder_color: None,
+        placeholder_dx: 0.,
+        selection: None,
+        caret: None,
+        caret_row_end: false,
+        marked: None,
+        cache: Default::default(),
+        show_caret: false,
+        block_caret: false,
+        line_select: false,
+        highlight: None,
+        found: vec![],
+        eq_counter: 0,
+        button_edit: None,
+        scroll: None,
+        fit_content: true,
+        inert: true,
+    }
+}
+
+/// Every rich label's drawn width, measured once per label, size and fonts
+/// (`RICH_W`), so typing in a heading costs a lookup per formula row.
+fn rich_widths(entries: &[CatEntry], window: &mut Window, cx: &mut App) -> Vec<(f32, f32)> {
+    let fonts = (theme::ui_family(), crate::editor_theme::body_size().to_bits());
+    RICH_W.with_borrow_mut(|known| {
+        if known.len() > 512 {
+            known.clear();
+        }
+        entries.iter().filter_map(|e| {
+            let rich = e.rich.as_ref()?;
+            Some(*known.entry((e.text.clone(), e.id == TITLE, fonts.0, fonts.1)).or_insert_with(|| {
+                let mut w = |strong| {
+                    let mut el = rich_label(e.id, rich, Theme::text(), strong).into_any_element();
+                    f32::from(el.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx).width)
+                };
+                (w(false), w(true))
+            }))
+        }).collect()
+    })
 }
 
 impl Editor {
@@ -205,10 +302,19 @@ impl Editor {
     }
 
     /// Recomputes the outline and the page margins for this frame.
-    pub(super) fn update_catalogue(&mut self, window: &mut Window) {
+    pub(super) fn update_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cat_generation != Some(self.core.generation) {
             self.cat_generation = Some(self.core.generation);
             self.cat_entries = Rc::new(entries(&self.core.doc));
+        }
+        // Formula rows: their drawn width, for the outline's width and the ellipsis.
+        if self.cat_entries.iter().any(|e| e.rich.is_some()) {
+            let ws = rich_widths(&self.cat_entries, window, cx);
+            if self.cat_entries.iter().filter(|e| e.rich.is_some()).zip(&ws).any(|(e, w)| e.w != *w) {
+                let entries = Rc::make_mut(&mut self.cat_entries);
+                entries.iter_mut().filter(|e| e.rich.is_some()).zip(ws).for_each(|(e, w)| e.w = w);
+                self.cat_width.0 = None;
+            }
         }
         let key = (self.core.generation, theme::ui_family());
         if self.cat_width.0 != Some(key) {
@@ -229,8 +335,11 @@ impl Editor {
         style.font_weight = FontWeight::SEMIBOLD;
         let widest = self.cat_entries.iter().map(|e| {
             let size = if e.id == TITLE { 14. } else { 13. };
-            let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
-            INDENT * (e.level - 1) as f32 + f32::from(window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width)
+            let w = if e.rich.is_some() { e.w.1 } else {
+                let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
+                f32::from(window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width)
+            };
+            INDENT * (e.level - 1) as f32 + w
         }).fold(0., f32::max);
         // the 4 inset, the 16 fold arrow, the list's 11 trailing, and 2 to spare the ellipsis
         cat_width(widest + 33.)
@@ -403,6 +512,7 @@ impl Editor {
         style.font_family = theme::ui_family().into();
         let entity = cx.entity();
         let right = self.layout.right;
+        let hover = self.cat_hover;
         let n = rows.len();
         let rows = Rc::new(rows);
         let h = (n as f32 * ROW_H + 22.).min(max_h.max(ROW_H));
@@ -418,10 +528,16 @@ impl Editor {
                     let size = if title { 14. } else { 13. };
                     let indent = INDENT * (e.level - 1) as f32;
                     let avail = text_w - indent - 16.;
-                    let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
-                    let full_w = window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width;
                     // The outline: quiet secondary rows, the current one in full text colour.
                     let on = Some(e.id) == active;
+                    let strong = title || e.h1 || on;
+                    let full_w = match &e.rich {
+                        Some(_) => if strong { e.w.1 } else { e.w.0 },
+                        None => {
+                            let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
+                            f32::from(window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width)
+                        }
+                    };
                     let color = if on { Theme::text() } else { Theme::text_caption() };
                     let (id, ent, ent2) = (e.id, entity.clone(), entity.clone());
                     let group = SharedString::from(format!("cat-row-{ix}"));
@@ -465,21 +581,39 @@ impl Editor {
                         )
                         .child(
                             div()
+                                .id(("cat-label", ix))
                                 .flex_1()
                                 .min_w_0()
                                 .h(px(22.))
                                 .text_size(px(size))
                                 .line_height(px(22.))
-                                .when(title || e.h1 || on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
                                 .text_color(color)
                                 .hover(|s| s.text_color(Theme::text()))
                                 .whitespace_nowrap()
                                 .overflow_hidden()
-                                .text_ellipsis()
-                                .child(ui_text(e.text.clone())),
+                                .map(|d| match &e.rich {
+                                    None => d.text_ellipsis().child(ui_text(e.text.clone())),
+                                    // A formula row: the label drawn rich, clipped, and an ellipsis when it is cut,
+                                    // in the colour a plain row's hover gives it.
+                                    Some(rich) => {
+                                        let ent = entity.clone();
+                                        let hot = if hover == Some(id) { Theme::text() } else { color };
+                                        d.flex()
+                                            .on_hover(move |h, _, cx| ent.update(cx, |ed, cx| {
+                                                let next = if *h { Some(id) } else { ed.cat_hover.filter(|x| *x != id) };
+                                                if ed.cat_hover != next {
+                                                    ed.cat_hover = next;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(div().flex_1().min_w_0().overflow_hidden().child(rich_label(id, rich, hot, strong)))
+                                            .when(full_w > avail, |d| d.child(div().flex_none().child("…")))
+                                    }
+                                }),
                         )
                         .on_click(move |_, _, cx| ent.update(cx, |ed, cx| ed.jump_to_heading(id, cx)));
-                    if f32::from(full_w) > avail { row.tip_label(e.text.to_string(), if right { TipSide::Below } else { TipSide::Right }) } else { row }
+                    if full_w > avail { row.tip_label(e.text.to_string(), if right { TipSide::Below } else { TipSide::Right }) } else { row }
                 })
                 .collect()
         })
@@ -495,10 +629,66 @@ impl Editor {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::{CAT_MIN, CatMode, PageLayout, UNFOLD, cat_width, page_layout};
+    use super::{CAT_MIN, CatMode, PageLayout, UNFOLD, cat_width, entries, page_layout};
+    use crate::model::*;
+
+    #[test]
+    fn outline_labels_keep_inline_formulas() {
+        let mut heading = RichText::plain("Energy ");
+        heading.push(
+            "\u{fffc}",
+            Marks {
+                inline: Some(Inline { kind: InlineKind::Equation("E=mc^2".into()), xml: "E=mc^2".into() }),
+                ..Marks::default()
+            },
+        );
+        heading.push(" flow", Marks::default());
+        let mut doc = Document::default();
+        doc.title = RichText::plain("Doc");
+        doc.blocks = vec![Block::new(BlockKind::Heading { level: 1, seq_auto: false }, heading)];
+        let rows = entries(&doc);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].text, "Energy $E=mc^2$ flow");
+        let rich = rows[1].rich.as_ref().unwrap();
+        assert_eq!(rich.text, "Energy \u{fffc} flow");
+        assert!(rich.runs.iter().any(|r| r.marks.inline.as_ref().and_then(Inline::equation) == Some("E=mc^2")));
+        assert!(rows[0].rich.is_none());
+    }
+
+    #[test]
+    fn kept_inline_objects_show_their_words() {
+        let mut heading = RichText::plain("By ");
+        heading.push(
+            "\u{fffc}",
+            Marks {
+                inline: Some(Inline {
+                    kind: InlineKind::Other { tag: "cite".into() },
+                    xml: "<cite type=\"user\">R&amp;D <b>张三</b></cite>".into(),
+                }),
+                ..Marks::default()
+            },
+        );
+        let mut doc = Document::default();
+        doc.title = RichText::plain("Doc");
+        doc.blocks = vec![Block::new(BlockKind::Heading { level: 1, seq_auto: false }, heading)];
+        let rows = entries(&doc);
+        // Words only: a plain row, with its ellipsis and tooltip.
+        assert_eq!(rows[1].text, "By R&D 张三");
+        assert!(rows[1].rich.is_none());
+    }
+
+    #[test]
+    fn a_plain_title_with_icon_and_spaces_stays_plain() {
+        let mut doc = Document::default();
+        doc.title = RichText::plain("  Doc  ");
+        doc.icon = Some("📄".into());
+        doc.blocks = vec![Block::new(BlockKind::Heading { level: 1, seq_auto: false }, RichText::plain("Body"))];
+        let rows = entries(&doc);
+        assert_eq!(rows[0].text, "📄 Doc");
+        assert!(rows[0].rich.is_none());
+    }
 
     #[test]
     fn outline_fits_in_the_margin_without_moving_the_text() {

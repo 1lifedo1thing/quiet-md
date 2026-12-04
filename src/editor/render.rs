@@ -278,6 +278,7 @@ impl R<'_> {
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
             fit_content: false,
+            inert: false,
         }
     }
 
@@ -1691,7 +1692,7 @@ impl Editor {
             .is_some_and(|b| b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom());
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
-        self.update_catalogue(window);
+        self.update_catalogue(window, cx);
         let catalogue = self.render_catalogue(window, cx);
         // Reads last frame's bar segments.
         self.table_autoscroll(window);

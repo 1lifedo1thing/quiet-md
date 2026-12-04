@@ -288,6 +288,8 @@ pub struct Editor {
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
+    /// The outline row with a formula under the pointer: its rich label takes the hover colour.
+    pub(super) cat_hover: Option<BlockId>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -550,6 +552,7 @@ impl Editor {
             cat_entries: Rc::default(),
             cat_generation: None,
             cat_width: (None, 0.),
+            cat_hover: None,
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
