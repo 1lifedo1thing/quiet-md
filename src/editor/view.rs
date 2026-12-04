@@ -319,6 +319,8 @@ pub struct Editor {
     pub(super) drop_flash: Option<(Vec<BlockId>, web_time::Instant)>,
     /// The fold arrow turning after a click: block → start.
     pub(super) fold_anim: Option<(BlockId, web_time::Instant)>,
+    /// 放大 / 缩小 gliding to its size (`tick_zoom`).
+    pub(super) zoom_anim: Option<super::render::ZoomAnim>,
     /// Column widths easing to the document's after a column was added:
     /// grid → (widths before, start).
     pub(super) col_anim: HashMap<BlockId, (Vec<f32>, web_time::Instant)>,
@@ -577,6 +579,7 @@ impl Editor {
             rendered_top: Cell::new(None),
             drop_flash: None,
             fold_anim: None,
+            zoom_anim: None,
             col_anim: HashMap::default(),
             tables: Default::default(),
             captions: HashMap::new(),
