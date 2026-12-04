@@ -181,6 +181,13 @@ impl Inner {
             let (token, user) = self.sign_in(email);
             return ok(&SignedIn { token, user });
         }
+        if m == "POST" && parts == ["v1", "auth", "apple"] {
+            let b: api::AppleSignIn = body(req)?;
+            let Some(email) = b.identity_token.strip_prefix("fake:") else { return Err((401, "unauthorized", "bad identity_token".into())) };
+            if b.nonce.is_empty() || b.authorization_code.is_empty() { return Err((400, "bad_request", "nonce and authorization_code".into())) }
+            let (token, user) = self.sign_in(email);
+            return ok(&SignedIn { token, user });
+        }
         let token = header(req, "Authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
         let Some(user) = self.sessions.get(token).cloned() else { return Err((401, "unauthorized", "sign in".into())) };
         match (m, parts.as_slice()) {

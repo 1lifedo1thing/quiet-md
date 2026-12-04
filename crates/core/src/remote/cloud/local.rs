@@ -16,7 +16,7 @@ use super::status::{Phase, Reason, SyncState};
 use super::{QuietCloud, Session, now};
 use super::super::engine::{self, Dir, First, Folder, Local, Options, Outcome, State};
 use super::super::{Entry, Error, Http, Request, Result, SyncRemote, safe_path};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 use super::super::UreqHttp;
 use crate::vfs::PathExt;
 use serde::{Deserialize, Serialize};
@@ -32,9 +32,12 @@ pub const BATCH_BYTES: u64 = 200 * 1024 * 1024;
 #[cfg(not(target_family = "wasm"))]
 const KEYCHAIN_SERVICE: &str = "md.quiet.cloud";
 
-/// The service: `QUIET_CLOUD_API`, else `https://api.quiet.md`; no trailing `/`.
+/// The service: `QUIET_CLOUD_API`, else the one the build was made for (`QUIET_CLOUD_API` at
+/// compile time: a phone build for staging, which an app on a phone can't be told at launch), else
+/// `https://api.quiet.md`; no trailing `/`.
 pub fn api_base() -> String {
-    std::env::var("QUIET_CLOUD_API").ok().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_API.into())
+    let clean = |s: &str| Some(s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty());
+    std::env::var("QUIET_CLOUD_API").ok().and_then(|s| clean(&s)).or_else(|| option_env!("QUIET_CLOUD_API").and_then(clean)).unwrap_or_else(|| DEFAULT_API.into())
 }
 
 /// `api.quiet.md` from `https://api.quiet.md`, a name for a folder.
@@ -48,17 +51,18 @@ pub fn web_base(base: &str) -> String {
     if base.contains("://api.") || base.contains(".api.") { base.replacen("api.", "app.", 1) } else { base.to_string() }
 }
 
-/// `macos`, `windows` or `linux`; `web` in the browser.
+/// `macos`, `windows`, `linux` or `ios`; `web` in the browser.
 pub fn platform() -> &'static str {
     if cfg!(target_family = "wasm") { return "web" }
-    match std::env::consts::OS { "macos" => "macos", "windows" => "windows", _ => "linux" }
+    match std::env::consts::OS { "macos" => "macos", "windows" => "windows", "ios" => "ios", _ => "linux" }
 }
 
 /// `Quiet-App`: `<version>/<platform>` (the CLI says `cli`).
 pub fn app_header(platform: &str) -> String { format!("{}/{platform}", env!("CARGO_PKG_VERSION")) }
 
 /// HTTP for `base`, through `proxy` (`http://host:port`, the system's) when given; plain `http://` only for a local `wrangler dev`.
-#[cfg(not(target_family = "wasm"))]
+/// iOS brings its own (NSURLSession, which follows the system's proxy and network settings by itself).
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub fn http_for(base: &str, proxy: Option<&str>) -> Arc<dyn Http + Send + Sync> {
     if base.starts_with("http://") { Arc::new(UreqHttp::local()) } else { Arc::new(UreqHttp::new(proxy)) }
 }
@@ -148,7 +152,9 @@ impl Home {
     pub fn objects(&self, user: &str) -> PathBuf { self.dir().join("objects").join(user) }
 
     pub fn load(&self) -> Config {
-        crate::vfs::read(self.config_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut c: Config = crate::vfs::read(self.config_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for l in &mut c.folders { l.path = crate::paths::rehome(std::mem::take(&mut l.path)) }
+        c
     }
 
     pub fn save(&self, c: &Config) -> Result<()> {
@@ -191,7 +197,14 @@ impl Home {
 
     fn token_file(&self) -> PathBuf { self.dir().join("session") }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(target_os = "ios")]
+    fn entry(&self) -> Option<keyring_core::Entry> {
+        static STORE: std::sync::OnceLock<Option<Arc<keyring_core::CredentialStore>>> = std::sync::OnceLock::new();
+        if !self.keychain { return None }
+        let store = STORE.get_or_init(|| apple_native_keyring_store::protected::Store::new().ok().map(|s| s as Arc<keyring_core::CredentialStore>));
+        keyring_core::Entry::new_in_store(store.as_ref()?, KEYCHAIN_SERVICE, &host(&self.base)).ok()
+    }
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
     fn entry(&self) -> Option<keyring::Entry> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, &host(&self.base)).ok() } else { None } }
     /// The browser keeps the session in an HttpOnly cookie: no token here at all.
     #[cfg(target_family = "wasm")]
@@ -279,6 +292,11 @@ impl Api {
         let b = api::GoogleSignIn { id_token: id_token.into(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
         self.call("POST", "/v1/auth/google", Some(serde_json::to_value(b).expect("encodes")))
     }
+    /// Sign in with Apple's answer (`fake:<email>` as the identity token with [`super::FakeCloud`]).
+    pub fn sign_in_apple(&self, a: &Apple, device: &Device, platform: &str) -> Result<SignedIn> {
+        let b = api::AppleSignIn { identity_token: a.identity_token.clone(), authorization_code: a.authorization_code.clone(), nonce: a.nonce.clone(), name: a.name.clone(), device_id: device.id.clone(), device_name: device.name.clone(), platform: platform.into() };
+        self.call("POST", "/v1/auth/apple", Some(serde_json::to_value(b).expect("encodes")))
+    }
     pub fn logout(&self) -> Result<()> { self.call::<serde_json::Value>("POST", "/v1/auth/logout", None).map(|_| ()) }
     pub fn me(&self) -> Result<Me> { self.call("GET", "/v1/me", None) }
     /// Where the account is signed in, most recently used first.
@@ -308,10 +326,25 @@ impl Api {
     pub fn log(&self, library: &str, limit: usize) -> Result<Log> { self.call("GET", &format!("/v1/libraries/{library}/log?limit={limit}"), None) }
 }
 
+/// What Sign in with Apple's sheet gave (the identity token and code as text, the raw nonce).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Apple { pub identity_token: String, pub authorization_code: String, pub nonce: String, pub name: Option<String> }
+
 /// Signs in with `id_token` and keeps the session; returns who it is.
 pub fn sign_in(home: &Home, http: Arc<dyn Http + Send + Sync>, id_token: &str, platform: &str) -> Result<User> {
     let device = home.device()?;
     let s = home.api(http, platform).sign_in(id_token, &device, platform)?;
+    keep(home, s)
+}
+
+/// Signs in with Sign in with Apple's answer and keeps the session; returns who it is.
+pub fn sign_in_apple(home: &Home, http: Arc<dyn Http + Send + Sync>, a: &Apple, platform: &str) -> Result<User> {
+    let device = home.device()?;
+    let s = home.api(http, platform).sign_in_apple(a, &device, platform)?;
+    keep(home, s)
+}
+
+fn keep(home: &Home, s: SignedIn) -> Result<User> {
     home.set_token(&s.token)?;
     let user = s.user.clone();
     home.update(|c| { c.user = Some(user); c.expired = false })?;

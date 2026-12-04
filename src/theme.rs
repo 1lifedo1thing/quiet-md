@@ -496,6 +496,8 @@ impl Theme {
 /// 外观 › 界面字号: the sidebar and the settings page scale together.
 /// Module level on purpose — callers reach it as `theme::ui_font()`.
 pub fn ui_font() -> f32 {
+    // Touch: the HIG's 17pt body, whatever the desktop size is set to.
+    if crate::design::touch() { return crate::phone::text(17.) }
     match crate::settings::prefs().ui_font.as_str() { "small" => 12., "large" => 15., _ => 13. }
 }
 
@@ -604,6 +606,9 @@ pub fn callout_border_swatch(name: &str) -> Option<Hsla> {
 
 /// The sidebar is 273pt wide plus its 7pt inset; the sunken
 /// sidebar keeps that footprint.
+/// A phone-sized pane on iOS: the page drops its wide margins and the top bar
+/// shows only the title. Desktop windows never count, however narrow.
+pub fn compact(width: f32) -> bool { cfg!(target_os = "ios") && width < 600. }
 pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const SIDEBAR_MIN: f32 = 240.0;
 pub const SIDEBAR_MAX: f32 = 800.0;

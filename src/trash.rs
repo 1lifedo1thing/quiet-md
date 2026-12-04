@@ -52,6 +52,8 @@ pub(crate) fn page_header(ws: &Workspace, title: &'static str, left: f32, cx: &m
 
 /// `page_header` with any title element (a folder page puts its breadcrumbs there).
 pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    // iOS: the drawer's button on its icon column (回收站's 展开侧栏 places its own)
+    let ios = cfg!(target_os = "ios");
     div()
         .id("page-header")
         .h(px(crate::app::HEADER_H))
@@ -59,7 +61,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         .flex()
         .items_center()
         // Clear of the traffic lights, like the document header.
-        .pl(if ws.sidebar_open { px(left) } else { px(theme::traffic_lights_w()) })
+        .pl(if ws.sidebar_open { px(left) } else if ios && ws.view != crate::app::View::Trash { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(theme::traffic_lights_w()) })
         .pr(px(crate::ui::header_right_inset()))
         .title_bar()
         // 回收站 (设置's sidebar): 展开侧栏, as 设置's own header; a folder's page: the toggle. Either
@@ -69,8 +71,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
             .child(div().ml(px(12.)).mr(px(16.)).child(crate::design::Separator::new().vertical().h(px(18.)))))
         .when(!ws.sidebar_open && ws.view != crate::app::View::Trash, |d| {
             d.child(
-                crate::ui::sidebar_opener("open-sidebar")
-                    .ml(px(4.))
+                if ios { Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false)) } else { crate::ui::sidebar_opener("open-sidebar").ml(px(4.)) }
                     .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
             )
@@ -458,8 +459,12 @@ impl Workspace {
             }
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
-            Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
-            Confirm::RemoveFromCloud(key, _) => crate::cloud::Cloud::remove_from_cloud(&key, cx),
+            Confirm::RemoveFolder(key, _) => {
+                // a phone's folder removed from the cloud elsewhere: its link goes too, so nothing waits on it
+                if crate::cloud::sync_first() && crate::cloud::Cloud::folder(&key, cx).is_some() { crate::cloud::Cloud::set_folder(&key, false, cx) }
+                self.remove_folder(&key, window, cx)
+            }
+            Confirm::RemoveFromCloud(key, _) => self.remove_from_cloud(&key, cx),
             Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
@@ -501,7 +506,32 @@ impl Workspace {
 
     /// The confirmation dialog: a `Dialog` with its title, one line of body,
     /// 取消 and the action button on the right.
-    pub(crate) fn render_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// A phone's confirmation of a destructive step (HIG action sheet): the
+    /// question small and centred over the red action, 取消 apart below it,
+    /// both clear of the home indicator; the scrim cancels.
+    fn action_sheet(&self, title: String, body: String, action: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let bottom = f32::from(window.insets().safe_area.bottom).max(8.);
+        let card = || div().w_full().flex().flex_col().rounded(px(crate::design::R + 2.)).bg(crate::design::color::popover()).overflow_hidden();
+        let row = |id: &'static str| div().id(id).h(px(56.)).w_full().flex().items_center().justify_center().text_size(px(19.)).cursor_pointer();
+        let sheet = div().absolute().left(px(8.)).right(px(8.)).bottom(px(bottom)).flex().flex_col().gap(px(8.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(card()
+                .child(div().px(px(16.)).py(px(14.)).flex().flex_col().items_center().gap(px(4.)).text_center()
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::muted_foreground()).child(ui_text(title)))
+                    .child(div().text_size(px(13.)).line_height(px(18.)).text_color(crate::design::color::muted_foreground()).child(ui_text(body))))
+                .child(div().h(px(0.5)).bg(crate::design::color::border()))
+                .child(row("confirm-ok").text_color(crate::design::color::destructive()).child(ui_text(action.to_string()))
+                    .on_click(cx.listener(|w, _, window, cx| w.confirm_ok(window, cx)))))
+            .child(card().child(row("confirm-cancel").font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::foreground()).child(crate::settings::text("取消"))
+                .on_click(cx.listener(|w, _, _, cx| w.dismiss_confirm(cx)))));
+        deferred(
+            crate::design::scrim().id("confirm-mask")
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| { cx.stop_propagation(); w.dismiss_confirm(cx); }))
+                .child(sheet),
+        ).with_priority(3).into_any_element()
+    }
+
+    pub(crate) fn render_confirm(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
         let title_of = |id: &str| {
             self.entries
@@ -576,11 +606,23 @@ impl Workspace {
                     false,
                 )
             }
+            Confirm::RemoveFolder(_, name) if crate::cloud::sync_first() => (
+                crate::localized_format!("移除「{}」？", "Remove “{}”?", name),
+                crate::settings::tr("它会从列表里去掉，文件不会删除，仍可以在「文件」App 的「我的 iPhone › Quiet」里找到。", "It leaves the list; nothing is deleted, and its files stay in the Files app under On My iPhone › Quiet.").to_string(),
+                crate::settings::tr("移除", "Remove"),
+                false,
+            ),
             Confirm::RemoveFolder(_, name) => (
                 crate::localized_format!("从侧栏移除「{}」？", "Remove “{}” from the sidebar?", name),
                 crate::settings::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶、历史版本和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins, history and Trash are still there.").to_string(),
                 crate::settings::tr("移除", "Remove"),
                 false,
+            ),
+            Confirm::RemoveFromCloud(_, name) if crate::cloud::sync_first() => (
+                crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
+                crate::settings::tr("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and stops syncing on all your devices; the copy on this device goes too, and files already on your other devices stay. You can restore it in Settings › Sync for 30 days.").to_string(),
+                crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
             ),
             Confirm::RemoveFromCloud(_, name) => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
@@ -598,6 +640,12 @@ impl Workspace {
                     false,
                 )
             }
+            Confirm::DeleteAccount(email) if crate::cloud::sync_first() => (
+                crate::settings::tr("注销账号？", "Delete your account?").to_string(),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回；用 Apple 登录的，也会解除对 Quiet 的授权。这台设备上的文件仍在「文件」App 里。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored; if you signed in with Apple, Quiet’s access is revoked too. Files on this device stay in the Files app.", email),
+                crate::settings::tr("注销账号", "Delete Account"),
+                true,
+            ),
             Confirm::DeleteAccount(email) => (
                 crate::settings::tr("注销账号？", "Delete your account?").to_string(),
                 crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored. Folders and files on this computer stay.", email),
@@ -649,18 +697,28 @@ impl Workspace {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
             _ => None,
         };
+        // A phone confirms a destructive step it started as iOS does: an action sheet up from the bottom.
+        if danger && no_ask.is_none() && theme::compact(f32::from(window.viewport_size().width)) {
+            return Some(self.action_sheet(title, body, action, window, cx));
+        }
         // The focus goes to the button ↩ answers (`autofocus`): 取消 on one that deletes or empties (Radix's
         // AlertDialog focuses Cancel), so a stray ↩ never throws anything away; the action on the others.
         let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"))
             .when(!danger, |b| b.autofocus());
         // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys, Tab stays inside;
         // ↩ on a button Tab moved to clicks that one.
+
         let dialog = Dialog::alert("confirm-dialog")
             .key_context("Confirm")
             .map(|d| crate::design::focus::trap(d, &self.confirm_focus))
             .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
-            .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_)) { 520. } else { 400. }))
+            .w(px({
+                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_)) { 520. } else { 400. };
+                // A phone keeps 16pt clear on each side.
+                let vw = f32::from(window.viewport_size().width);
+                if theme::compact(vw) { w.min(vw - 32.) } else { w }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .title(title)
             .description(body)

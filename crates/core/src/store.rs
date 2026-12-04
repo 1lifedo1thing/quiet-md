@@ -282,6 +282,9 @@ pub struct Settings {
     /// Folder pages: list instead of grid, and the sort order ("visited" …); `home_*` on disk.
     #[serde(default, rename = "home_list", skip_serializing_if = "std::ops::Not::not")]
     pub page_list: bool,
+    /// A phone shows folder pages as cards whatever `page_list` says; this asks for its list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_phone_list: bool,
     #[serde(default, rename = "home_sort", skip_serializing_if = "Option::is_none")]
     pub page_sort: Option<String>,
     /// 升序 / 降序 for `page_sort`; absent in settings from before it existed.
@@ -1115,7 +1118,7 @@ impl Store {
     /// own in the user's Documents, where they can see and back it up.
     pub fn legacy_dir() -> PathBuf {
         std::env::var_os("QUIET_MD_HOME").map(PathBuf::from)
-            .unwrap_or_else(|| Self::chosen(crate::vfs::read(Self::location_file()).ok().and_then(|b| serde_json::from_slice::<Location>(&b).ok()).map(|l| l.path), Self::default_dir))
+            .unwrap_or_else(|| Self::chosen(crate::vfs::read(Self::location_file()).ok().and_then(|b| serde_json::from_slice::<Location>(&b).ok()).map(|l| crate::paths::rehome(l.path)), Self::default_dir))
     }
 
     /// Whether `root` is where every build, earlier ones too, finds the library without

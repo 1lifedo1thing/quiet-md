@@ -136,7 +136,7 @@ impl TopFolders {
     }
 
     /// The list in `path`, if it is there and reads.
-    fn read_list(path: &Path) -> Option<Vec<TopFolderEntry>> { serde_json::from_slice::<FolderList>(&crate::vfs::read(path).ok()?).ok().map(|f| f.folders) }
+    fn read_list(path: &Path) -> Option<Vec<TopFolderEntry>> { serde_json::from_slice::<FolderList>(&crate::vfs::read(path).ok()?).ok().map(|f| f.folders.into_iter().map(|e| TopFolderEntry { path: crate::paths::rehome(e.path), ..e }).collect()) }
 
     /// The top-level folders as last left; the first run with top-level folders takes the library
     /// builds before it used, and the folders it had opened in place. With
@@ -153,8 +153,9 @@ impl TopFolders {
             let path = PathBuf::from(home);
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
-        // The web client: the cloud libraries open in this browser, listed by the page.
-        if web_listed() { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
+        // The web client: the cloud libraries open in this browser, listed by the page. iOS
+        // likewise: a phone holds only cloud folders it has opened, so nothing is made for it.
+        if web_listed() || cfg!(target_os = "ios") { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }
         if cfg!(target_family = "wasm") {
             let path = Store::default_dir();
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);

@@ -16,7 +16,7 @@ pub fn tip(f: &FolderSync) -> Option<String> { f.library.as_ref().map(|_| state_
 /// The mark for folder `f`, if it shows one. `open` runs on a click on the amber dot, with where
 /// to hang the explanation.
 pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) -> Option<AnyElement> {
-    f.library.as_ref()?;
+    if f.library.is_none() && !matches!(f.state, SyncState::Attention(Reason::LocalOnly)) { return None }
     let id = SharedString::from(format!("sync-mark-{}", f.key));
     let slot = || div().id(id.clone()).size(px(SLOT)).flex_none().flex().items_center().justify_center();
     let line = state_line(f);
@@ -58,7 +58,8 @@ impl Workspace {
 
     /// The mark beside top-level folder `key`'s name in the sidebar.
     pub(crate) fn cloud_mark(&self, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let f = Cloud::folder(key, cx)?.clone();
+        // a phone's folder only on this device has no library and still shows the dot
+        let f = Cloud::status(cx).folders.iter().find(|f| f.key == key && (f.library.is_some() || matches!(f.state, SyncState::Attention(Reason::LocalOnly)))).cloned()?;
         let k = f.key.clone();
         let me = cx.entity().downgrade();
         mark(&f, move |pos, _, cx| { let _ = me.update(cx, |w, cx| { w.cloud_pop = if w.cloud_pop.as_ref().is_some_and(|p| p.0 == k) { None } else { Some((k.clone(), pos)) }; cx.notify(); }); })

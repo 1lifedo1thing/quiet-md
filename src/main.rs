@@ -73,6 +73,8 @@ mod tree_keys;
 mod page_keys;
 mod printing;
 mod search;
+mod phone;
+mod phone_nav;
 mod siyuan;
 #[cfg(not(target_family = "wasm"))]
 mod selftest;
@@ -100,6 +102,12 @@ mod themes;
 mod fonts;
 mod font_classes;
 mod font_downloads;
+#[cfg(target_os = "ios")]
+mod url_session;
+#[cfg(target_os = "ios")]
+mod ios_auth;
+#[cfg(target_os = "ios")]
+mod ios_apple;
 mod gallery;
 mod shortcuts;
 #[allow(dead_code, unused_imports)]
@@ -303,8 +311,10 @@ fn main() {
     // opening the top-level folders (the guides come in the current format,
     // so a new library has nothing to upgrade) run beside GPUI's own
     // start-up, which takes longer; `start` waits for them.
-    let seed = (fixed || !existed) && (!scripted || selftest::active());
-    let first = !existed && !scripted && !fixed;
+    // iOS holds only the account's cloud folders (`cloud::sync_first`): no library of its own, no guides.
+    let local = !cloud::sync_first() || fixed;
+    let seed = local && (fixed || !existed) && (!scripted || selftest::active());
+    let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {
         if seed && let Err(err) = guides::initialize(&root, chinese) {

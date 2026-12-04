@@ -189,7 +189,9 @@ impl Workspace {
         };
         // A header "+" sits at the right edge, so its menu hangs by its right edge.
         let header_new = self.folder_page.anchor("create-folder").is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos);
-        let corner = if header_new { Anchor::TopRight } else { Anchor::TopLeft };
+        // A phone's 新建 sits at the bottom right: its menu rises from it.
+        let phone_new = self.folder_page.anchor("phone-new").is_some_and(|b| point(b.right(), b.top() - px(8.)) == pos);
+        let corner = if header_new { Anchor::TopRight } else if phone_new { Anchor::BottomRight } else { Anchor::TopLeft };
         // Only a folder's "+" opens this menu: the sidebar's opens a folder straight away.
         let parent = Some(parent?);
         let (sel, sub, n) = (nav.sel, nav.sub, Self::create_list().len());
@@ -366,6 +368,15 @@ impl Workspace {
     }
 
     /// The folder shown when no page is picked (`View::Default`): the documents folder, else the first top-level folder.
+    /// iOS: the top-level folder the window opens on (there is no page above them): the one read in
+    /// last, else the first that syncs, else the default folder (`default_folder`).
+    pub(crate) fn start_top(&self, cx: &App) -> Option<String> {
+        let tops = self.store.shown_tops();
+        let synced = |k: &str| cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(k, cx).is_some());
+        let last = self.entries.iter().filter(|e| e.meta.opened > 0 && tops.iter().any(|t| t.0 == e.top)).max_by_key(|e| e.meta.opened).map(|e| e.top.clone());
+        last.or_else(|| tops.iter().find(|t| synced(&t.0)).map(|t| t.0.clone())).map(|k| crate::shared_store::top_row(&k)).or_else(|| self.default_folder())
+    }
+
     pub(crate) fn default_folder(&self) -> Option<String> {
         let tops = self.store.shown_tops();
         let docs = crate::store::Store::legacy_dir();
@@ -380,8 +391,15 @@ impl Workspace {
         let children = self.level_entries(Some(&id));
         // the grid scrolls right up to the header: its 8 above the cards is inside the list (`render_page_grid`),
         // not a band between, where a scrolling row was cut off 8 under the header
-        let grid = self.folder_page.grid && !children.is_empty();
-        let body = if children.is_empty() {
+        // a phone's 批量管理 keeps the cards its page had (`shows_grid`)
+        let grid = self.shows_grid(window) && !children.is_empty();
+        let body = if children.is_empty() && self.first_downloading(&id, cx) {
+            // its folder still coming down (a first download): the grid's skeleton cards, not 还是空的
+            let avail = (f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. } - 48.).max(1.);
+            let n = (((avail + 16.) / (200. + 16.)).floor() as usize).clamp(1, 6);
+            let col_w = (avail - 16. * (n - 1) as f32) / n as f32;
+            div().pt(px(8.)).px(px(24.)).child(self.skeleton_cards(n * 2, 0, n, col_w, col_w * 6. / 5., 16., window)).into_any_element()
+        } else if children.is_empty() {
             crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
         } else {
             let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };

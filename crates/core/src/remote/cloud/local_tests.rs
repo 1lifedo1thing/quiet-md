@@ -65,6 +65,20 @@ fn signing_in_and_out_keeps_the_session_here() {
     assert!(matches!(gone.me(), Err(Error::Auth(_))));
 }
 
+/// Sign in with Apple: the same account as Google's for the same email; a sheet's answer missing the nonce is refused.
+#[test]
+fn signing_in_with_apple_keeps_the_session_here() {
+    let cloud = Arc::new(FakeCloud::new());
+    let home = Home::at(&temp("apple-home"), BASE);
+    let a = Apple { identity_token: "fake:a@example.com".into(), authorization_code: "c".into(), nonce: String::new(), name: Some("A".into()) };
+    assert!(sign_in_apple(&home, cloud.clone(), &a, "ios").is_err());
+    assert!(home.token().is_none());
+    let u = sign_in_apple(&home, cloud.clone(), &Apple { nonce: "n".into(), ..a }, "ios").unwrap();
+    assert_eq!(u.email, "a@example.com");
+    assert_eq!(home.load().user.unwrap().email, "a@example.com");
+    assert_eq!(home.api(cloud.clone(), "ios").me().unwrap().user.email, "a@example.com");
+}
+
 #[test]
 fn two_devices_offline_and_back() {
     let cloud = Arc::new(FakeCloud::new());

@@ -84,6 +84,15 @@ web-sys = { version = "0.3", features = ["Window", "Navigator", "Location", "Doc
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 
+# The status bar's colour follows the look (`gpui_ios::ios::set_status_bar_style`).
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui_ios = { path = "vendor/zed/crates/gpui_ios" }
+futures = "0.3"
+# Font downloads without curl (src/url_session.rs).
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 core-foundation = "=0.10.0"

@@ -24,6 +24,8 @@ fn the(cx: &mut App) -> Option<&mut Runtime> { if cx.has_global::<Rt>() { Some(&
 pub fn init(cx: &mut App) {
     let (rt, rx) = Runtime::start();
     cx.set_global(Rt(rt));
+    // The first frame already knows who was signed in (iOS draws its first page from it).
+    if cx.has_global::<crate::shared_store::SharedStore>() { rebuild(cx) }
     // The system's proxy, found off the main thread.
     let proxy = cx.background_spawn(async { crate::update::proxy_url() });
     cx.spawn(async move |cx| {
@@ -35,10 +37,14 @@ pub fn init(cx: &mut App) {
             let events: Vec<Event> = rx.try_iter().collect();
             ticks = ticks.wrapping_add(1);
             cx.update(|cx| {
+                // iOS: the sign-in sheet closed before Google answered; the port stops waiting.
+                #[cfg(target_os = "ios")]
+                if crate::ios_auth::take_closed() && the(cx).is_some_and(|rt| rt.signing_in.is_some()) { cancel_sign_in(cx) }
                 let changed = !events.is_empty();
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx) } else if changed { rebuild(cx) }
+                if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -83,6 +89,10 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::AccountDeleted => { sign_out(false, cx); }
+        // A phone holds only the cloud's folders: one removed from the cloud leaves it too.
+        Event::RemovedFromCloud(key) => if super::sync_first() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |w, window, cx| w.drop_removed_folder(&key, window, cx));
+        },
         Event::Restored(lib) => if let Some(rt) = the(cx) {
             let keys: Vec<String> = rt.home.load().folders.iter().filter(|l| l.library == lib).map(|l| l.key.clone()).collect();
             for k in keys { rt.states.insert(k.clone(), SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }); rt.sync_now(Some(&k)) }
@@ -136,6 +146,14 @@ fn adopt_downloads(cx: &mut App) {
     if adopted { rt.reconcile(); rt.refresh_account(true) }
 }
 
+/// iOS keeps every folder of the account on the device: one in the cloud and not here yet (just
+/// signed in, or made on a computer since) starts coming down at once, nothing to tap.
+fn join_all(cx: &mut App) {
+    if !matches!(cx.global::<Cloud>().status.account, AccountState::SignedIn { .. }) { return }
+    let libs: Vec<(String, String)> = cx.global::<Cloud>().status.elsewhere.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
+    for (id, name) in libs { download(&id, super::default_place(&name), cx) }
+}
+
 /// The status from the runtime, the config and the sidebar's folders.
 pub fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
@@ -145,21 +163,29 @@ pub fn rebuild(cx: &mut App) {
     let account = match &c.user {
         _ if rt.signing_in.is_some() => AccountState::SigningIn,
         Some(u) if c.expired => AccountState::Expired { email: u.email.clone() },
-        Some(u) if rt.token.is_some() => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
+        // iOS, while the keychain is still being read: someone this config says is signed in sees their
+        // folders' page at once (skeletons until the account answers), not a blank window; if the keychain
+        // has no session after all, the sign-in page follows.
+        Some(u) if rt.token.is_some() || (rt.device.is_none() && super::sync_first()) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
-    let folders = tops.iter().map(|(key, name, _, _)| {
+    let folders = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key);
         let linking = link.is_none() && rt.linking.contains(key);
+        // added to come down from the cloud and not linked yet: its first download, from the start
+        let joining = link.is_none().then(|| rt.joining.iter().find(|(p, _)| p == path || (p.canonicalize().ok().is_some_and(|c| path.canonicalize().ok() == Some(c)))).map(|(_, l)| l.clone())).flatten();
         let state = match link {
+            None if joining.is_some() => SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None },
             None if linking => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None }),
+            // a phone holds only the cloud's folders: one only here (an older build's) asks to be uploaded or taken off
+            None if super::sync_first() && signed_in && !rt.states.get(key).is_some_and(|s| matches!(s, SyncState::Attention(_))) => SyncState::Attention(Reason::LocalOnly),
             None => rt.states.get(key).filter(|s| matches!(s, SyncState::Attention(_))).cloned().unwrap_or_default(),
             Some(_) if c.expired => SyncState::Attention(Reason::SignIn),
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
             Some(_) => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
         };
-        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
+        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
     }).collect();
     let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
     let sign_in_error = if signed_in { None } else { rt.sign_in_error.clone() };
@@ -178,14 +204,31 @@ pub fn sign_in(cx: &mut App) {
         Ok(url) => {
             rt.signing_in = Some(cancel);
             rt.sign_in_error = None;
-            if let Some(url) = url { cx.open_url(&url) }
+            #[cfg(target_os = "ios")]
+            if let Some((url, scheme)) = url && !crate::ios_auth::present(&url, &scheme) { cx.open_url(&url) }
+            #[cfg(not(target_os = "ios"))]
+            if let Some((url, _)) = url { cx.open_url(&url) }
         }
         Err(m) => rt.sign_in_error = Some(m),
     }
     changed(cx)
 }
 
+/// Sign in with Apple (iOS): the system's sheet; the status goes SigningIn, then SignedIn.
+#[cfg(target_os = "ios")]
+pub fn sign_in_apple(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let cancel = Arc::new(AtomicBool::new(false));
+    match super::auth::sign_in_apple(rt.home.clone(), rt.http.clone(), cancel.clone(), rt.events.clone()) {
+        Ok(()) => { rt.signing_in = Some(cancel); rt.sign_in_error = None }
+        Err(m) => rt.sign_in_error = Some(m),
+    }
+    changed(cx)
+}
+
 pub fn cancel_sign_in(cx: &mut App) {
+    #[cfg(target_os = "ios")]
+    crate::ios_auth::close();
     if let Some(rt) = the(cx) && let Some(c) = rt.signing_in.take() { c.store(true, Ordering::SeqCst) }
     changed(cx)
 }
@@ -263,10 +306,11 @@ pub fn download(library: &str, into: PathBuf, cx: &mut App) {
     if rt.token.is_none() || rt.joining.iter().any(|(_, l)| l == library) || rt.home.load().folders.iter().any(|l| l.library == library) { return }
     if let Err(e) = std::fs::create_dir_all(&into) { runtime::log(&format!("cloud: {}: {e}", into.display())); return }
     rt.joining.push((into.clone(), library.into()));
-    // Added as a folder picked in 添加文件夹 is; linked once it is listed.
-    if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, window, cx| w.add_folders(&[into], window, cx));
-    }
+    // Added as a folder picked in 添加文件夹 is; linked once it is listed. Deferred: the ask may come
+    // from inside the window (the phone's folder list), which can't be updated while it is.
+    cx.defer(move |cx| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+        let _ = h.update(cx, |w, window, cx| w.add_download_folder(&into, window, cx));
+    });
     adopt_downloads(cx);
     changed(cx)
 }
@@ -282,7 +326,11 @@ pub fn remove_from_cloud(key: &str, cx: &mut App) {
         let mut api = home.api(http, local::platform());
         api.token = Some(token);
         match api.remove(&link.library) {
-            Ok(()) => { let _ = local::turn_off(&home, &link.key); let _ = home.update(|c| { c.former.remove(&link.key); }); home.set_last_state(&link.key, &SyncState::Off); let _ = tx.send(Event::Folder(link.key.clone(), SyncState::Off)); }
+            Ok(()) => {
+                let _ = local::turn_off(&home, &link.key); let _ = home.update(|c| { c.former.remove(&link.key); }); home.set_last_state(&link.key, &SyncState::Off);
+                let _ = tx.send(Event::Folder(link.key.clone(), SyncState::Off));
+                let _ = tx.send(Event::RemovedFromCloud(link.key.clone()));
+            }
             Err(e) => { let _ = tx.send(Event::Folder(link.key.clone(), local::folder_state(&SyncState::Off, &Err(e)))); }
         }
     });
@@ -406,5 +454,10 @@ fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCl
     let s = fdl_core::remote::cloud::Session { base: ctx.home.base.clone(), token: ctx.token.clone(), device_id: ctx.device.id.clone(), device_name: ctx.device.name.clone(), app: local::app_header(local::platform()) };
     fdl_core::remote::cloud::QuietCloud::new(ctx.http.clone(), s, lib).with_cache(ctx.home.objects(&ctx.user))
 }
+
+/// The keychain has been read (`Event::Boot`): signed in or not is known.
+/// Whether the account is known well enough to draw: once the keychain was read, or on iOS at once
+/// (the config says who was signed in; see `rebuild`), so the first screen never waits on the keychain.
+pub fn ready(cx: &App) -> bool { super::sync_first() || cx.try_global::<Rt>().is_none_or(|r| r.0.device.is_some()) }
 
 pub fn sign_in_error(cx: &App) -> Option<String> { cx.try_global::<Rt>().and_then(|r| r.0.sign_in_error.clone()) }

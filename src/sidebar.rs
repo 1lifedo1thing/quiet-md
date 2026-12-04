@@ -36,7 +36,18 @@ const _: () = assert!(row_sub_top(0.) == 232.5);
 /// labels start at 54pt; groups are 16pt apart, a section header is 34pt
 /// (6 above its 28pt label).
 pub(crate) const SB_X: f32 = 14.;
-pub(crate) const ROW_H: f32 = 30.;
+
+/// The sidebar button's glyph: a phone's drawer opens and closes on the
+/// three bars, the desktop's panel on its show / hide pair.
+pub(crate) fn toggle_glyph(_open: bool) -> &'static str {
+    if crate::design::touch() { "menu" } else { "sidebar" }
+}
+
+/// Where the sidebar button starts on a touch screen: its glyph centred on
+/// the nav's icon column (`SB_X` + a row's 6 + half its 20pt icon box).
+pub(crate) const TOUCH_BUTTON_X: f32 = SB_X + 6. + 10. - crate::design::T.tool_h / 2.;
+/// 44pt on touch (the HIG's smallest target).
+pub(crate) const ROW_H: f32 = if crate::design::touch() { 44. } else { 30. };
 
 /// How far each level of the tree steps in (rows, and dragging a row across levels): 14 (the
 /// maintainer's pick, 2026-11-25, after trying 12, 14 and 18).
@@ -45,7 +56,7 @@ pub(crate) const INDENT: f32 = 14.;
 const DOC_ROW_H: f32 = ROW_H;
 pub(crate) const ROW_R: f32 = 9.;
 pub(crate) const ROW_GAP: f32 = crate::design::G.sidebar_gap;
-pub(crate) const ROW_ICON: f32 = 18.;
+pub(crate) const ROW_ICON: f32 = if crate::design::touch() { 22. } else { 18. };
 pub(crate) const GROUP_GAP: f32 = 16.;
 /// Room above each top-level folder's heading after the first: the groups stand apart.
 pub(crate) const TOP_GAP: f32 = 12.;
@@ -208,8 +219,38 @@ impl Workspace {
 
     pub(crate) fn sidebar_w(&self, window: &Window) -> f32 {
         let vw = f32::from(window.viewport_size().width);
+        // A phone's drawer: most of the width, for its 17pt rows.
+        if self.drawer(window) { return (vw * 0.8).min(300.) }
         let max = theme::SIDEBAR_MAX.min(vw - theme::SIDEBAR_MIN_CONTENT).max(theme::SIDEBAR_MIN);
         self.sidebar_width.clamp(theme::SIDEBAR_MIN, max)
+    }
+
+    /// A phone (`theme::compact`): the sidebar is a drawer over the note
+    /// instead of a column beside it.
+    pub(crate) fn drawer(&self, window: &Window) -> bool { theme::compact(f32::from(window.viewport_size().width)) }
+
+    /// What the sidebar takes from the pane's width: nothing when closed or a drawer.
+    pub(crate) fn sidebar_room(&self, window: &Window) -> f32 {
+        if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
+    }
+
+    /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.
+    pub(crate) fn render_drawer(&self, sidebar: AnyElement, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        div().absolute().inset_0()
+            .child(div().id("drawer-scrim").absolute().inset_0().bg(crate::design::color::overlay()).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| { cx.stop_propagation(); w.sidebar_open = false; cx.notify(); })))
+            .child(div().id("drawer").absolute().top_0().left_0().h_full().w(px(self.sidebar_w(window))).flex()
+                .bg(Theme::window()).shadow(crate::design::shadow::dialog()).occlude()
+                // The window's own press tracking sits behind the scrim: a row's tap opens it here.
+                .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| w.track_sidebar_press(ev, window, cx)))
+                .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
+                    // A document tapped closes the drawer even when it is the one open.
+                    let doc = w.pressed_row().is_some_and(|id| w.entries.iter().any(|e| e.id == id && e.meta.folder.is_none()));
+                    w.finish_sidebar_click(window, cx);
+                    if doc { w.sidebar_open = false; cx.notify(); }
+                }))
+                .child(sidebar))
+            .into_any_element()
     }
 
     /// The window's header over the sidebar (macOS Notes): clear of the traffic lights, then
@@ -219,9 +260,9 @@ impl Workspace {
     /// by the traffic lights.
     /// Windows and Linux have no traffic lights (their caption buttons are at the right): the
     /// toggle starts the row at the window's left padding, where it also waits with the sidebar
-    /// hidden, 添加文件夹 after it, the 更新 pill after that.
-    pub(crate) fn sidebar_header(&self, first: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        let toggle = crate::ui::header_icon("collapse-sidebar", "sidebar")
+    /// hidden, 添加文件夹 after it, the 更新 pill after that. A phone's drawer has no `first`.
+    pub(crate) fn sidebar_header(&self, first: Option<impl IntoElement>, cx: &mut Context<Self>) -> Div {
+        let toggle = crate::ui::header_icon("collapse-sidebar", toggle_glyph(true))
             .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
             .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)));
         let head = div()
@@ -231,9 +272,11 @@ impl Workspace {
             .flex()
             .items_center()
             .title_bar();
+        if crate::design::touch() { return head.pl(px(TOUCH_BUTTON_X)).pr(px(SB_X + 4.)).child(div().flex_1())
+            .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).children(first).child(toggle)); }
         if !theme::traffic_lights() {
             return head.pl(px(theme::traffic_lights_w() + 4.)).pr(px(SB_X + 4.))
-                .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(toggle).child(first))
+                .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(toggle).children(first))
                 .children(crate::settings::update_pill(cx).map(|p| div().ml(px(8.)).flex().child(p)))
                 .child(div().flex_1());
         }
@@ -242,7 +285,7 @@ impl Workspace {
             .child(div().flex_1())
             .children(crate::settings::update_pill(cx))
             .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
-                .child(first)
+                .children(first)
                 .child(toggle))
     }
 
@@ -252,8 +295,10 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
-        let header = self.sidebar_header(crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))), cx);
+        // Not in a phone's drawer: folders aren't added there.
+        let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
+        let header = self.sidebar_header(add, cx);
 
         let nav = div().flex_none();
 
@@ -312,19 +357,21 @@ impl Workspace {
             Button::ghost(id).w(px(36.)).h(px(32.)).icon(if on { format!("{name}-filled") } else { name.to_string() }).selected(on).disabled(!enabled).tip(tip, None)
         };
         let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
+        // The web client and iOS: who is signed in, shadcn's NavUser, 设置 in its menu (`account_row`).
+        let nav_user = crate::cloud::web_client() || crate::cloud::sync_first();
         // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
         let footer = div()
             .flex_none()
             .flex()
             .flex_col()
-            .when(self.batch.is_none() && !crate::cloud::web_client(), |d| {
+            .when(self.batch.is_none() && !nav_user, |d| {
                 d.child(footer_slot(
                     footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                         .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),
                 ))
             })
-            // The web client: who is signed in (设置 is in their menu), or 登录.
-            .when(self.batch.is_none() && crate::cloud::web_client(), |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
+            // The web client and iOS: who is signed in (设置 is in their menu), or 登录.
+            .when(self.batch.is_none() && nav_user, |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
             // 批量操作 toolbar: 创建副本 | 移动到 | 删除, minus the cloud ones.
             .when(self.batch.is_some(), |d| {
                 d.child(
@@ -345,7 +392,8 @@ impl Workspace {
             .child(nav)
             .child(fixed)
             .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
-            .children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify())))
+            // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
+            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()))))
             .child(footer)
             .into_any_element()
     }
@@ -677,7 +725,10 @@ impl Workspace {
         let lib_batch = self.batch.is_some() && key == "doc";
         let float = key == "doc" && !lib_batch && self.rename.as_ref().is_none_or(|r| r.id != e.id);
         let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == e.id && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:"))) || (folder && self.create_menu.as_ref().is_some_and(|(p, _, _)| p.as_deref() == Some(e.id.as_str())));
-        let give = if float { (if folder { 52. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
+        // Touch: a long press is the row's menu (`phone.rs`), so "…" goes; a folder keeps its "+".
+        let touch = crate::design::touch();
+        let pulled = if touch && key == "doc" { self.swiped(&e.id, true) } else { 0. };
+        let give = if float { (if folder && !touch { 52. } else if touch && !folder { 0. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let selected = (self.view == View::Doc && (self.current.as_deref() == Some(e.id.as_str()) || (note.is_some() && self.current.as_deref() == note))) || (self.view == View::Folder && self.folder_current.as_deref() == Some(e.id.as_str()))
             // the open page is inside this folded folder (`here_row`, #556)
             || (key == "doc" && self.sidebar_here.as_deref() == Some(e.id.as_str()));
@@ -740,8 +791,13 @@ impl Workspace {
             let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
             let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
             let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
+            // on its first download: the name shimmers as the page's skeleton cards do, until it is here
+            let coming = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx))
+                .is_some_and(|f| matches!(f.state, fdl_core::remote::cloud::status::SyncState::Syncing { phase: fdl_core::remote::cloud::status::Phase::FirstDownload, .. }));
             let name = div().pl(px(2.)).min_w_0().flex_shrink(1.).text_size(px(theme::ui_font())).line_height(px(DOC_ROW_H))
                 .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(Theme::sidebar_section()).font_weight(FontWeight::SEMIBOLD)
+                .when(coming, |d| d.opacity(0.35 + 0.5 * crate::cloud::ui::mobile::shimmer(0.))
+                    .child(canvas(|_, _, _| {}, |_, _, window, _| window.request_animation_frame()).absolute().size_0()))
                 .child(ui_text(display_title(&e.title)));
             div().flex_1().min_w_0().mr(px(give)).flex().items_center()
                 .child(match sync_tip { Some(t) => name.id(SharedString::from(format!("sync-name-{}", e.id))).tip(&t, None).into_any_element(), None => name.into_any_element() })
@@ -763,12 +819,22 @@ impl Workspace {
         let batch = self.batch.as_ref().filter(|_| key == "doc" && self.in_batch_scope(&e.id));
         let checked = batch.is_some_and(|b| b.contains(&e.id));
         let blocked = batch.is_some_and(|b| !checked && b.len() >= BATCH_LIMIT);
+        // Touch: a long press lifts a 我的文档 row, as a press and a move does with the mouse.
+        let hold = (key == "doc" && batch.is_none() && !renaming).then(|| self.sidebar_row_hold(&e.id, cx));
+        // Touch: pulled left, the row gives up its right end to 置顶 / 删除 (glyphs alone), its icon
+        // and name staying where they are, as a list's row does (`phone.rs`).
+        let swipe = (touch && hold.is_some()).then(|| self.drawer_row_swipe(&e.id, cx));
+        let strip = (pulled > 0.).then(|| self.swipe_strip(e, pulled, cx));
         self.row_base(e, key, cx)
             .h(px(DOC_ROW_H))
             .w_full()
             .relative()
             // the keyboard's cursor row (`tree_keys`)
             .when(key == "doc" && self.tree_lit.as_deref() == Some(e.id.as_str()), |d| d.child(crate::design::focus::ring(ROW_R)))
+            .children(hold)
+            .children(swipe)
+            .when(pulled > 0., |d| d.pr(px(pulled)))
+
             .children(crate::devtools::row_probe(display_title(&e.title)))
             .flex()
             .items_center()
@@ -835,9 +901,12 @@ impl Workspace {
             // menu's last entry, so a separate new-folder button would be a third entry).
             .when(float, |d| {
                 let end = div().absolute().top_0().bottom_0().right_0().flex().items_center();
-                d.child(if folder { end.child(self.more_button(e, key, cx).mr(px(0.))).child(self.add_button(e, key, cx).ml(px(2.)).mr(px(4.))) }
+                d.child(if folder && touch { end.child(self.add_button(e, key, cx).mr(px(4.))) }
+                    else if folder { end.child(self.more_button(e, key, cx).mr(px(0.))).child(self.add_button(e, key, cx).ml(px(2.)).mr(px(4.))) }
+                    else if touch { end }
                     else { end.child(self.more_button(e, key, cx)) })
             })
+            .children(strip)
             .when(!renaming && key != "doc" && batch.is_none(), |d| d.child(self.more_button(e, key, cx)))
     }
 
@@ -1013,5 +1082,34 @@ impl Workspace {
             self.row_sub_bounds.set(None);
         }
         out
+    }
+}
+
+/// The drawer closes once another document or page opens from it. `from`:
+/// what was shown when it opened (`None` while it is closed). True: it stays.
+pub(crate) fn drawer_stays<K: Clone + PartialEq>(from: &mut Option<K>, open: bool, current: &K) -> bool {
+    if !open { *from = None; return false }
+    let stays = from.get_or_insert_with(|| current.clone()) == current;
+    if !stays { *from = None; }
+    stays
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drawer_stays;
+
+    #[test]
+    fn the_drawer_closes_once_another_document_opens() {
+        let (a, b) = (Some("a".to_string()), Some("b".to_string()));
+        let mut from = None;
+        assert!(!drawer_stays(&mut from, false, &a) && from.is_none());
+        // Opened over a: stays while a is open, also after a frame or two.
+        assert!(drawer_stays(&mut from, true, &a) && drawer_stays(&mut from, true, &a));
+        // b chosen in it: closes, and forgets a.
+        assert!(!drawer_stays(&mut from, true, &b) && from.is_none());
+        // Opened again over b, or with nothing open, then a document chosen.
+        assert!(drawer_stays(&mut from, true, &b));
+        assert!(!drawer_stays(&mut from, false, &b) && from.is_none());
+        assert!(drawer_stays(&mut from, true, &None) && !drawer_stays(&mut from, true, &a));
     }
 }

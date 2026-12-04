@@ -8,7 +8,11 @@
 //! `QUIET_GOOGLE_DESKTOP_CLIENT_ID`; its secret (not secret for a desktop
 //! client, by Google's rules, but kept out of the repository) comes from
 //! `QUIET_GOOGLE_DESKTOP_SECRET` or is built in at compile time from the same
-//! variable. Automated runs sign in with `QUIET_CLOUD_TEST_SECRET` and
+//! variable. On iOS, [`begin_mobile`] uses the app's own "iOS" client instead
+//! (no secret; Google sends the answer to the client's reversed id as a URL
+//! scheme, which the system's sign-in sheet catches), and Sign in with Apple
+//! hands the service Apple's token with the nonce made by [`apple_nonce`].
+//! Automated runs sign in with `QUIET_CLOUD_TEST_SECRET` and
 //! `QUIET_CLOUD_TEST_EMAIL` instead (staging only).
 
 use super::super::{Error, Http, Request, Result};
@@ -70,6 +74,62 @@ pub fn begin() -> Result<Pending> {
     let url = format!("{AUTH}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={challenge}&code_challenge_method=S256&state={state}&nonce={nonce}&prompt=select_account",
         query(&client.0), query(&redirect), query("openid email profile"));
     Ok(Pending { listener, redirect, verifier, state, nonce, client, url })
+}
+
+/// A sign-in in the system's sheet with an "iOS" OAuth client: Google sends the
+/// answer to `<reversed client id>:/oauth2redirect`, the scheme the sheet waits for.
+pub struct Mobile {
+    client: String,
+    redirect: String,
+    verifier: String,
+    state: String,
+    nonce: String,
+    /// Google's page, to open in the sheet.
+    pub url: String,
+    /// The scheme the sheet closes on.
+    pub scheme: String,
+}
+
+/// The URL scheme Google answers an iOS client on: its id turned round
+/// (`123-abc.apps.googleusercontent.com` → `com.googleusercontent.apps.123-abc`).
+pub fn reversed_client_id(id: &str) -> String { id.split('.').rev().collect::<Vec<_>>().join(".") }
+
+/// Starts a sign-in with the iOS client `client_id`: PKCE, `state` and `nonce` as on the desktop.
+pub fn begin_mobile(client_id: &str) -> Result<Mobile> {
+    let client = client_id.trim().to_string();
+    if client.is_empty() { return Err(Error::Other("Google sign-in isn't set up in this build yet".into())) }
+    let scheme = reversed_client_id(&client);
+    let redirect = format!("{scheme}:/oauth2redirect");
+    let (verifier, state, nonce) = (random(), random(), random());
+    let challenge = b64url(&sha2::Sha256::digest(verifier.as_bytes()));
+    let url = format!("{AUTH}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={challenge}&code_challenge_method=S256&state={state}&nonce={nonce}&prompt=select_account",
+        query(&client), query(&redirect), query("openid email profile"));
+    Ok(Mobile { client, redirect, verifier, state, nonce, url, scheme })
+}
+
+impl Mobile {
+    /// The sheet came back on `callback` (`<scheme>:/oauth2redirect?state=…&code=…`): checks
+    /// the state, trades the code for the id token (no secret: an iOS client has none) and
+    /// checks its nonce.
+    pub fn finish(&self, http: &dyn Http, callback: &str) -> Result<String> {
+        let p = params(callback);
+        let get = |k: &str| p.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+        if get("state") != Some(self.state.as_str()) { return Err(Error::Auth("the sign-in came back for someone else's request".into())) }
+        if let Some(e) = get("error") { return Err(Error::Other(if e == "access_denied" { "cancelled".into() } else { format!("Google said {e}") })) }
+        let code = get("code").ok_or_else(|| Error::Auth("Google sent no code".into()))?;
+        let form = [("code", code), ("client_id", &self.client), ("redirect_uri", &self.redirect), ("grant_type", "authorization_code"), ("code_verifier", &self.verifier)];
+        let t = token_call(http, &form)?.map_err(|(e, _)| Error::Auth(format!("Google refused the sign-in: {e}")))?;
+        if id_claim(&t, "nonce").as_deref() != Some(self.nonce.as_str()) { return Err(Error::Auth("the sign-in came back for someone else's request".into())) }
+        Ok(t)
+    }
+}
+
+/// Sign in with Apple's nonce: the raw one (sent to the service) and its SHA-256 in hex
+/// (put in Apple's request; Apple's token carries it, the service compares the two).
+pub fn apple_nonce() -> (String, String) {
+    let raw = random();
+    let hash = sha2::Sha256::digest(raw.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    (raw, hash)
 }
 
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Quiet</title><body style=\"font:16px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:90vh;color:#222\"><p>";
@@ -205,6 +265,47 @@ mod tests {
         assert_eq!(params("/?state=a%2Bb&code=4%2F0Ab_c&scope=openid+email"), vec![("state".into(), "a+b".into()), ("code".into(), "4/0Ab_c".into()), ("scope".into(), "openid email".into())]);
         assert_eq!(unescape("%E4%B8%AD%"), "中%");
         assert_eq!(String::from_utf8(form(&[("a", "x/y z"), ("b", "")])).unwrap(), "a=x%2Fy%20z");
+    }
+
+    #[test]
+    fn ios_clients_answer_on_their_reversed_id() {
+        assert_eq!(reversed_client_id("314-abc.apps.googleusercontent.com"), "com.googleusercontent.apps.314-abc");
+        let m = begin_mobile("314-abc.apps.googleusercontent.com").unwrap();
+        assert_eq!(m.scheme, "com.googleusercontent.apps.314-abc");
+        assert!(m.url.contains("redirect_uri=com.googleusercontent.apps.314-abc%3A/oauth2redirect"), "{}", m.url);
+        assert!(m.url.contains("code_challenge_method=S256") && !m.url.contains("client_secret"));
+        assert!(begin_mobile(" ").is_err());
+    }
+
+    /// The sheet's answer: wrong state and errors refused; the code traded without a secret.
+    #[test]
+    fn the_sheets_answer_is_traded_without_a_secret() {
+        struct Google(String);
+        impl Http for Google {
+            fn send(&self, req: Request) -> Result<super::super::super::Response> {
+                let body = String::from_utf8(req.body.unwrap()).unwrap();
+                assert!(body.contains("code=good") && body.contains("code_verifier=") && !body.contains("client_secret"), "{body}");
+                assert!(body.contains("redirect_uri=com.googleusercontent.apps.c"), "{body}");
+                let jwt = format!("h.{}.s", b64url(format!(r#"{{"nonce":"{}"}}"#, self.0).as_bytes()));
+                Ok(super::super::super::Response { status: 200, headers: vec![], body: serde_json::to_vec(&serde_json::json!({ "id_token": jwt })).unwrap() })
+            }
+        }
+        let m = begin_mobile("c.apps.googleusercontent.com").unwrap();
+        let g = Google(m.nonce.clone());
+        let base = format!("{}:/oauth2redirect", m.scheme);
+        assert!(m.finish(&g, &format!("{base}?state=wrong&code=good")).is_err());
+        assert!(matches!(m.finish(&g, &format!("{base}?state={}&error=access_denied", m.state)), Err(Error::Other(e)) if e == "cancelled"));
+        let t = m.finish(&g, &format!("{base}?state={}&code=good", m.state)).unwrap();
+        assert_eq!(id_claim(&t, "nonce").as_deref(), Some(m.nonce.as_str()));
+        assert!(m.finish(&Google("other".into()), &format!("{base}?state={}&code=good", m.state)).is_err());
+    }
+
+    #[test]
+    fn apples_nonce_is_its_sha256() {
+        let (raw, hash) = apple_nonce();
+        assert_eq!(hash.len(), 64);
+        assert_eq!(hash, sha2::Sha256::digest(raw.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        assert_ne!(apple_nonce().0, raw);
     }
 
     #[test]

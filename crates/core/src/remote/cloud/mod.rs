@@ -17,12 +17,11 @@ pub mod api;
 mod client;
 pub mod conflict;
 mod fake;
-#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+#[cfg(not(target_family = "wasm"))]
 pub mod live;
-#[cfg(not(target_os = "ios"))]
 pub mod local;
 pub mod object;
-#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+#[cfg(not(target_family = "wasm"))]
 pub mod signin;
 pub mod status;
 
