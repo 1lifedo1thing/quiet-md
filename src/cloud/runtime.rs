@@ -32,7 +32,7 @@ const FULL_SCAN: Duration = Duration::from_secs(3600);
 const POLL: Duration = Duration::from_secs(60);
 const LIVE_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const PING: Duration = Duration::from_secs(45);
-/// A file sync just wrote, reported by the watcher within this, is sync's own write.
+/// A file sync just wrote, reported by the watcher within this and still as sync left it, is sync's own write.
 const OWN_WRITE: Duration = Duration::from_secs(5);
 /// What quitting waits for an upload under way.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
@@ -295,8 +295,10 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
     let mut blocked = false;
     let mut scanned = Instant::now();
     let mut state = ctx.home.last_state(&key).unwrap_or_default();
-    // Files sync wrote, and when: their watcher events are its own.
-    let mut own: HashMap<String, Instant> = HashMap::new();
+    // Files sync wrote, when, and as what (modified, length): their watcher events are its own while
+    // they stay so; an edit in those seconds (another app saving after a pull) is not.
+    let mut own: HashMap<String, (Instant, Option<(std::time::SystemTime, u64)>)> = HashMap::new();
+    let stamp = |p: &str| std::fs::metadata(link.path.join(p)).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
     if paused.load(Ordering::SeqCst) { report(match state { SyncState::Paused { .. } => state.clone(), _ => SyncState::Paused { done: 0, total: 0 } }) }
     loop {
         if stop.load(Ordering::SeqCst) { return }
@@ -306,8 +308,8 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         match rx.recv_timeout(wake.saturating_duration_since(now)) {
             Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Ok(Cmd::Dirty(paths)) => {
-                own.retain(|_, t| t.elapsed() < OWN_WRITE);
-                if !paths.is_empty() && paths.iter().all(|p| own.contains_key(p)) { continue }
+                own.retain(|_, (t, _)| t.elapsed() < OWN_WRITE);
+                if !paths.is_empty() && paths.iter().all(|p| own.get(p).is_some_and(|(_, s)| *s == stamp(p))) { continue }
                 let t = Instant::now();
                 first_change.get_or_insert(t);
                 last_change = Some(t);
@@ -349,7 +351,7 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         busy.store(false, Ordering::SeqCst);
         if let Ok((_, o)) = &r {
             let t = Instant::now();
-            for p in o.downloaded.iter().chain(&o.merged).chain(o.conflicts.iter().map(|c| &c.0)) { own.insert(p.clone(), t); }
+            for p in o.downloaded.iter().chain(&o.merged).chain(o.conflicts.iter().map(|c| &c.0)) { own.insert(p.clone(), (t, stamp(p))); }
         }
         if let Ok((Done::Paused { .. }, _)) = &r { paused.store(true, Ordering::SeqCst); let _ = ctx.home.update(|c| if let Some(l) = c.link_mut(&key) { l.paused = true }); }
         match &r {
