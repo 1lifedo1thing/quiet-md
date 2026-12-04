@@ -969,7 +969,7 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
     let num_c = st.color("number.color").unwrap_or(text);
     let number = |n: &'static str, s: &'static str| div().flex().items_center().child(marker(p(div()).text_color(num_c).child(n))).child(p(div()).child(s));
     let task_size = st.num("task.size");
-    let task = |done: bool, label: &'static str| div().flex().items_center().child(marker(
+    let task = |done: bool, label: SharedString| div().flex().items_center().child(marker(
             div().size(sc(task_size)).rounded(sc(st.num("task.radius"))).flex().items_center().justify_center()
                 .when(done, |d| d.bg(st.color("task.checked").unwrap_or_else(|| st.token("primary")))
                     .child(ui::icon("todo-check", (task_size * s * 0.75).round(), st.color("task.check").unwrap_or_else(gpui::white))))
@@ -988,7 +988,7 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
         .child(cell(a, head).border_r_1().border_color(line_c)).child(cell(b, head));
     let table = div().w_full().rounded(sc(st.num("table.radius"))).border_1().border_color(line_c).overflow_hidden()
         .text_size(sc(dl(st.num("table.size")))).line_height(sc(dl(st.num("table.line-height"))))
-        .child(row(tr("按键", "Keys"), tr("作用", "Does"), true, false)).child(row(crate::shortcuts::keys("⌘ N"), tr("新建文档", "New document"), false, false)).child(row(crate::shortcuts::keys("⌘ J"), tr("搜索所有文档", "Search documents"), false, true));
+        .child(row(tr("按键", "Keys"), tr("作用", "Does"), true, false)).child(row(crate::shortcuts::hint("workspace::NewDoc", "⌘ N"), tr("新建文档", "New document"), false, false)).child(row(crate::shortcuts::keys("⌘ J"), tr("搜索所有文档", "Search documents"), false, true));
     let (hr_c, hr_w) = (st.color("hr.color").unwrap_or_else(|| st.token("separator_dots")), (st.num("hr.width") * s).max(0.6));
     // Painted to the column's width: a row of fixed-size dots would set the
     // column's minimum width and squeeze its neighbour.
@@ -1028,7 +1028,7 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
             .child(long)
             .child(callout)
             .child(heading(1, tr("五分钟上手", "Five minutes")))
-            .child(div().flex().flex_col().child(task(true, tr("打开这份指南", "Open this guide"))).child(task(false, crate::shortcuts::keys(tr("按 ⌘ N 新建一篇文档", "Press ⌘ N for a new document")))))
+            .child(div().flex().flex_col().child(task(true, tr("打开这份指南", "Open this guide").into())).child(task(false, crate::shortcuts::keys(tr("按 ⌘ N 新建一篇文档", "Press ⌘ N for a new document")).replace(crate::shortcuts::keys("⌘ N"), crate::shortcuts::hint("workspace::NewDoc", "⌘ N")).into())))
             .child(heading(2, tr("三种输入方式", "Three ways to write")))
             .child(div().flex().flex_col().child(bullet(tr("斜杠菜单：输入 / 插入任意内容块", "Slash menu: type / to insert any block"))).child(bullet(tr("Markdown：# 加空格变标题", "Markdown: # and a space make a heading"))))
             .child(div().flex().flex_col().child(number("1.", tr("先读「写作基础」", "Read Writing basics first"))).child(number("2.", tr("再看「内容块」", "Then Content blocks"))))
@@ -1874,7 +1874,9 @@ impl Workspace {
                     self.select("quick-new", vec![tr("记住上次", "Last used"), tr("文档", "Document"), "Markdown"], sel,
                         |w, i, cx| w.set_pref(|p| p.new_default = ["", "doc", "markdown"][i].into(), cx), cx)
                 }).into_any_element(),
-            ])).child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx))))
+            ]))
+            // the web has no note windows and no global shortcut
+            .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
             .child(group("group-history", None, vec![self.history_row(cx)]))
             .into_any_element()
     }

@@ -147,12 +147,13 @@ fn hex(c: Hsla, under: Hsla) -> String {
 /// a name only the system text stack knows) and a CJK sans for fallback.
 fn font() -> String {
     let ui = crate::theme::ui_family();
-    let own = if cfg!(target_os = "macos") { "\"Helvetica Neue\", \"PingFang SC\"" } else if cfg!(target_os = "windows") { "\"Segoe UI\", \"Microsoft YaHei\"" } else { "\"Noto Sans\", \"Noto Sans CJK SC\"" };
+    // the web has only the fonts the page brings (src/web.rs gives them to the SVG renderer)
+    let own = if cfg!(target_family = "wasm") { "Inter, \"Noto Sans Arabic\"" } else if cfg!(target_os = "macos") { "\"Helvetica Neue\", \"PingFang SC\"" } else if cfg!(target_os = "windows") { "\"Segoe UI\", \"Microsoft YaHei\"" } else { "\"Noto Sans\", \"Noto Sans CJK SC\"" };
     if ui == crate::theme::SYSTEM_FONT || ui.starts_with('.') { format!("{own}, sans-serif") } else { format!("\"{}\", {own}, sans-serif", ui.replace('"', "")) }
 }
 
 fn mono() -> String {
-    let own = if cfg!(target_os = "macos") { "Menlo, \"PingFang SC\"" } else if cfg!(target_os = "windows") { "Consolas, \"Microsoft YaHei\"" } else { "\"Noto Sans Mono\", \"Noto Sans CJK SC\"" };
+    let own = if cfg!(target_family = "wasm") { "\"JetBrains Mono\", Inter" } else if cfg!(target_os = "macos") { "Menlo, \"PingFang SC\"" } else if cfg!(target_os = "windows") { "Consolas, \"Microsoft YaHei\"" } else { "\"Noto Sans Mono\", \"Noto Sans CJK SC\"" };
     format!("{own}, monospace")
 }
 

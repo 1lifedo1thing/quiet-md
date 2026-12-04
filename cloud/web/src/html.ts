@@ -138,10 +138,11 @@ export function page(o: PageOpts, body: string, headers: Record<string, string> 
 
 /**
  * The web client's page (/) and files: its own scripts and wasm (instantiated: 'wasm-unsafe-eval'),
- * its sync worker, requests and the live feed to this origin only. No inline script.
+ * its sync worker, requests and the live feed to this origin only. No inline script. A file
+ * opened in a tab is shown in a frame of its blob (src/web.rs, show_file), titled by its name.
  */
 export const APP_SECURITY: Record<string, string> = {
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://*.googleusercontent.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://quiet.md https://*.googleusercontent.com; font-src 'self' data:; frame-src blob:; object-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",

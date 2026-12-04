@@ -20,7 +20,7 @@ type SaveSink = Box<dyn Fn(Option<&str>) -> Option<PathBuf>>;
 thread_local! {
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
     static SAVE: RefCell<Option<SaveSink>> = const { RefCell::new(None) };
-    static CLIPBOARD: RefCell<Option<ClipboardItem>> = const { RefCell::new(None) };
+    static CLIPBOARD: RefCell<Option<(ClipboardItem, bool)>> = const { RefCell::new(None) };
 }
 
 /// Where files from the browser go: given each file's name and bytes, the
@@ -48,18 +48,30 @@ fn sink(files: Vec<(String, Vec<u8>)>) -> Vec<PathBuf> {
 }
 
 pub(crate) fn clipboard() -> Option<ClipboardItem> {
-    CLIPBOARD.with(|c| c.borrow().clone())
+    CLIPBOARD.with(|c| c.borrow().as_ref().map(|(item, _)| item.clone()))
 }
 
-pub(crate) fn set_clipboard(item: ClipboardItem) {
-    CLIPBOARD.with(|c| *c.borrow_mut() = Some(item));
+/// What the app copies (`pasted` false) or a paste brought.
+pub(crate) fn set_clipboard(item: ClipboardItem, pasted: bool) {
+    CLIPBOARD.with(|c| *c.borrow_mut() = Some((item, pasted)));
+}
+
+/// A paste brought nothing: what an earlier paste brought is not read again (the app's own
+/// copy is, when the browser didn't take it). With `all`, it brought something this can't
+/// read, and the app's own copy goes too.
+pub(crate) fn forget_clipboard(all: bool) {
+    CLIPBOARD.with(|c| { let mut c = c.borrow_mut(); if all || c.as_ref().is_some_and(|(_, pasted)| *pasted) { *c = None; } });
 }
 
 /// The files' names and bytes, then their paths from the sink.
 pub(crate) async fn take(files: web_sys::FileList) -> Vec<PathBuf> {
+    take_files((0..files.length()).filter_map(|i| files.get(i)).collect()).await
+}
+
+/// `take` of files held one by one (a paste's, collected inside its event).
+pub(crate) async fn take_files(files: Vec<web_sys::File>) -> Vec<PathBuf> {
     let mut read = Vec::new();
-    for i in 0..files.length() {
-        let Some(file) = files.get(i) else { continue };
+    for file in files {
         match crate::platform::read_blob_bytes(&file).await {
             Ok(bytes) => read.push((file.name(), bytes)),
             Err(e) => log::error!("failed to read {}: {}", file.name(), crate::platform::js_error_message(&e)),

@@ -329,12 +329,27 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
             let _ = a.set_attribute("href", &url);
             let _ = a.set_attribute("download", &name);
             if let Ok(click) = js_sys::Reflect::get(&a, &"click".into()) && let Ok(f) = click.dyn_into::<js_sys::Function>() { let _ = f.call0(&a); }
-        } else if let Some(t) = tab { let _ = t.location().set_href(&url); }
-        else { let _ = w.open_with_url_and_target(&url, "_blank"); }
-        // the link lives a minute: long enough for the tab or the download to take it
+        } else if let Some(t) = tab.or_else(|| w.open_with_url_and_target("", "_blank").ok().flatten()) {
+            // a page of this site titled with the file's name, the file filling it: the tab
+            // showed the blob link's random name
+            let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+            if let Some(root) = t.document().and_then(|d| d.document_element()) {
+                root.set_inner_html(&format!("<head><meta charset=\"utf-8\"><title>{}</title><style>html,body{{margin:0;height:100%;overflow:hidden}}iframe{{border:0;width:100%;height:100%;display:block}}</style></head><body><iframe src=\"{}\" title=\"{}\"></iframe></body>", esc(&name), esc(&url), esc(&name)));
+            } else { let _ = t.location().set_href(&url); }
+        }
+        // the link lives a minute: long enough for the download to take it; a tab keeps it
+        // for its viewer (reloading it, saving it) half an hour
         let revoke = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = web_sys::Url::revoke_object_url(&url); });
-        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000);
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), if save { 60_000 } else { 1_800_000 });
     });
+}
+
+/// Fonts for the text system and, kept for good and shared, for the SVG renderer: it finds no
+/// system fonts in a browser, and a Mermaid diagram's labels are SVG text.
+fn add_fonts(fonts: Vec<Cow<'static, [u8]>>, cx: &mut App) {
+    let kept: Vec<&'static [u8]> = fonts.into_iter().map(|f| &*Box::leak(f.into_owned().into_boxed_slice())).collect();
+    if let Err(e) = cx.text_system().add_fonts(kept.iter().map(|f| Cow::Borrowed(*f)).collect()) { log::warn!("fonts: {e}") }
+    cx.svg_renderer().add_fonts(kept.into_iter().map(Cow::Borrowed));
 }
 
 fn run(fonts: Vec<Cow<'static, [u8]>>) {
@@ -347,7 +362,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
     gpui_web::set_save_sink(save_to);
     let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
-        if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("fonts: {e}") }
+        add_fonts(fonts, cx);
         cx.set_http_client(http);
         init_app(cx);
         start(true, false, fdl_core::top_folders::TopFolders::load, local_files::Incoming::default(), cx);
@@ -361,7 +376,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         // italics and the rest of the monospace family: after the first frame
         cx.spawn(async |cx| {
             let fonts: Vec<Cow<'static, [u8]>> = futures::future::join_all(LATER_FONTS.iter().map(|f| fetch_font(f))).await.into_iter().flatten().map(Cow::Owned).collect();
-            cx.update(|cx| { if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("fonts: {e}") } cx.refresh_windows(); });
+            cx.update(|cx| { add_fonts(fonts, cx); cx.refresh_windows(); });
         }).detach();
         // Boards' and math's fonts, cover pictures (build.rs `LATE`): after the first frame too.
         cx.spawn(async |cx| match late_assets().await {

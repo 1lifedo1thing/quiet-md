@@ -119,8 +119,10 @@ pub fn tick(cx: &mut App) {
         RESTORED.with(|r| r.set(true));
         if let Some(saved) = PENDING.with(|p| p.borrow_mut().take()) {
             let _ = handle.update(cx, |w, window, cx| {
-                w.expanded.extend(saved.expanded);
-                w.folded_tops.extend(saved.folded_tops);
+                // as they were left, folded ones too: the first page shown (the default folder's)
+                // unfolded its folder before this came back
+                w.expanded = saved.expanded.into_iter().collect();
+                w.folded_tops = saved.folded_tops.into_iter().collect();
                 w.folded = saved.folded;
                 w.sidebar_open = saved.sidebar_open;
                 let has = |id: &str| w.entries.iter().any(|e| e.id == id);

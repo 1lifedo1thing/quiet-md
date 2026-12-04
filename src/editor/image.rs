@@ -2311,18 +2311,23 @@ impl Editor {
     }
 
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.img.file_drop.take();
-        let fallback = || {
-            let h = self.core.sel.head.block;
-            match self.core.doc.blocks.first() {
-                Some(first) if h == TITLE => Some((first.id, DropPlace::Before)),
-                _ if self.core.block(h).is_some() => Some((h, DropPlace::After)),
-                _ => self.core.doc.blocks.last().map(|b| (b.id, DropPlace::After)),
-            }
-        };
-        let target = target.map(|(t, p, _)| (t, p)).or_else(fallback);
-        // Images become image blocks, anything else an attachment after them.
-        let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.paths().iter().partition(|p| {
+        let target = self.img.file_drop.take().map(|(t, p, _)| (t, p)).or_else(|| self.caret_drop());
+        self.insert_files(paths.paths(), target, window, cx);
+    }
+
+    /// Where files go without a drop line: after the caret's block (before the first, from the title).
+    pub(super) fn caret_drop(&self) -> Option<(BlockId, DropPlace)> {
+        let h = self.core.sel.head.block;
+        match self.core.doc.blocks.first() {
+            Some(first) if h == TITLE => Some((first.id, DropPlace::Before)),
+            _ if self.core.block(h).is_some() => Some((h, DropPlace::After)),
+            _ => self.core.doc.blocks.last().map(|b| (b.id, DropPlace::After)),
+        }
+    }
+
+    /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
+    pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
+        let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
             FORMATS.contains(&ext.as_str())
         });
