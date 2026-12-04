@@ -29,12 +29,8 @@
 4. **隐私政策网址**：`https://quiet.md/privacy`（若网站还没有这个页面，先让网页会话补一页）。支持网址：`https://quiet.md` 或 GitHub issues 地址。
 5. **App 隐私问卷**（App Privacy › Get Started）：收集数据 选「是」，勾 **联系信息 › 电子邮件地址**、**联系信息 › 姓名**、**标识符 › 用户 ID**、**用户内容 › 其他用户内容**；每一项都选：用途「App 功能」，「与用户身份关联」是，「用于追踪」否。和 App 里的 PrivacyInfo.xcprivacy 一致。
 6. **账号删除**：审核备注里写一句「设置 › 同步 › 注销账号 可在 App 内删除账号」。
-7. **审核用演示账号（必填）**：App Review Information › 勾 Sign-in required，填一个审核员能登录的账号。建议专门建一个 Google 账号（如 quiet.review@gmail.com），用户名和密码填在这里，并确保它在正式环境的白名单里（见下一条）。
-8. **【待决定】送审期间的封闭测试白名单**：正式环境现在只放行维护者本人的账号。审核员用 Sign in with Apple 登录会被拒（实测 staging 的 `/v1/auth/apple` 返回「closed beta，不在名单里」），App 会因此被拒审。两种做法，等总控/你定：
-   - 送审期间对 prod 设 `SIGNUP=open`（谁都能注册），过审后再关；
-   - 或者把审核员的演示账号地址和 `@privaterelay.appleid.com`（Apple 隐藏邮箱的域名）加进白名单。
-
-   **总控的建议**：另建一个审核员专用的 Google 演示账号，只把它加进正式环境的白名单，账号和密码写进 App Review 的备注。封闭测试照旧，不对外开放注册。最终由你明天定。
+7. ~~审核用演示账号~~ **不需要**：Sign-in required 照勾，Notes 写「用 Sign in with Apple 登录即可，不需要测试账号」（见 RELEASE-DECISIONS.md）。
+8. ~~送审期间的封闭测试白名单~~ **已定（2026-12-04）**：prod 白名单已放行 `@privaterelay.appleid.com`。**审核通过后必须撤掉**：`cloud/scripts/allowlist.sh prod remove @privaterelay.appleid.com`。眼下只上 TestFlight 内部测试，用不到这条。
 9. **截图**：至少 6.9 寸 iPhone（1320×2868 或 1290×2796）和 13 寸 iPad（2064×2752）各 1–10 张。可以明天定稿 UI 后用真机截（侧键+音量上）或让会话用 Mac mini 离屏出图。
 10. **版本说明、描述、关键词、推广文本**：可以让会话起草，你审。
 
