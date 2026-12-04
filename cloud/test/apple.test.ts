@@ -109,6 +109,16 @@ describe("Sign in with Apple", () => {
     expect(del2.status).toBe(202);
   });
 
+  it("reads the .p8 however it was stored: the file, hex from the keychain, or the bare body", async () => {
+    const hex = Buffer.from(p8).toString("hex"), bare = p8.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "");
+    for (const [i, key] of [hex, bare, p8.replace(/\n/g, "\\n")].entries()) {
+      sent.length = 0;
+      const r = await apple(withKey({ APPLE_P8: key }), { identity_token: await token({ sub: `apple-p8-${i}`, email: `p8-${i}@example.com`, email_verified: true }, "n"), nonce: "n", authorization_code: "c" });
+      expect(r.status).toBe(200);
+      expect(sent.find((s) => s.url.endsWith("/auth/token"))?.body.get("client_secret")?.split(".")).toHaveLength(3);
+    }
+  });
+
   it("keeps the closed beta: a new Apple account needs an allowlist entry", async () => {
     const env = withKey({ SIGNUP: undefined });
     const r = await apple(env, { identity_token: await token({ sub: "apple-9", email: "x@privaterelay.appleid.com", email_verified: true }, "n"), nonce: "n" });

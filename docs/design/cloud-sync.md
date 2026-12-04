@@ -263,7 +263,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 - **封闭测试**：新账号同样要在白名单里；转发地址的人要按转发地址加（或加 `@privaterelay.appleid.com` 放行所有转发地址）。**App Store 审核员用自己的 Apple ID 登录，送审前必须放行**（白名单加审核员要用的地址，或审核期间对 `@privaterelay.appleid.com` 放行）。
 - **授权码换 refresh token**：用 `.p8` 签 ES256 的 client secret（`iss` 团队 id、`sub` client id、`aud` `https://appleid.apple.com`、5 分钟有效，`kid` 为 key id），调 `https://appleid.apple.com/auth/token`。refresh token 用 AES-GCM 加密存 `apple_tokens`（迁移 0004），密钥由 `.p8` 经 HKDF 派生：换了 `.p8`，旧 token 解不开，那些账号删除时的撤销跳过并记日志。换码失败不影响登录。
 - **删除账号**：`deleteAccount` 先对每个 Apple 身份调 `https://appleid.apple.com/auth/revoke`（`token_type_hint=refresh_token`），再删 `apple_tokens`、照常清除（审核 5.1.1(v)）。失败只记日志，不挡删除。
-- **密钥**（wrangler secret，api Worker，staging/prod 各一份）：`APPLE_P8`（.p8 文件全文）、`APPLE_KEY_ID`、`APPLE_TEAM_ID`。没配时校验和登录照常，换码和撤销跳过（日志 `apple: no .p8 key …`）。上架前必须配上，否则删号不会撤销 Apple 授权。
+- **密钥**（wrangler secret，api Worker，staging/prod 各一份）：`APPLE_P8`（.p8 文件全文；也认 `\n` 转义、钥匙串 `security -w` 输出的十六进制和去掉首尾行的正文）、`APPLE_KEY_ID`、`APPLE_TEAM_ID`。没配时校验和登录照常，换码和撤销跳过（日志 `apple: no .p8 key …`）。2026-12-04 已配：key id `4K785M39F5`，团队 `9UXM7M6CX5`，staging 和 prod 都有；.p8 备份在本机钥匙串 `quiet-apple-siwa-p8`。自检：用它签的 client secret 拿假授权码调 `/auth/token`，回 `invalid_grant`（码无效）而不是 `invalid_client`，说明密钥被 Apple 认可。
 - **staging 测试登录**：和 Google 一样，`identity_token` 为 `test:<TEST_AUTH_SECRET>:<email>` 时跳过 Apple 校验（只在 staging/dev），邮箱视为已确认。
 - **iOS 的 Google 登录**：iOS 专用 Google OAuth 客户端建好后，把它的 client id 追加进三个环境的 `GOOGLE_CLIENT_IDS`（逗号分隔）再部署 api。
 

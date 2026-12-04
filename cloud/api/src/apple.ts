@@ -43,17 +43,26 @@ export async function verify(env: Env, b: AppleSignIn): Promise<AppleIdentity> {
   }
 }
 
+/** The .p8 as PEM, however it was stored: as the file, with "\\n" for line ends, in hex (what `security find-generic-password -w`
+ *  prints for a value with line ends), or as the bare base64 body. */
+export function pem(p8: string): string {
+  let s = p8.trim();
+  if (/^([0-9a-f]{2})+$/i.test(s)) s = new TextDecoder().decode(Uint8Array.from(s.match(/../g)!, (h) => parseInt(h, 16))).trim();
+  s = s.replace(/\\n/g, "\n");
+  return s.includes("-----BEGIN") ? s : `-----BEGIN PRIVATE KEY-----\n${s}\n-----END PRIVATE KEY-----`;
+}
+
 /** The client secret Apple's token and revoke endpoints want: an ES256 JWT signed with the .p8 key, five minutes long. */
 async function clientSecret(env: Env, client: string): Promise<string | null> {
   if (!env.APPLE_P8 || !env.APPLE_KEY_ID || !env.APPLE_TEAM_ID) return null;
-  const key = await importPKCS8(env.APPLE_P8.replace(/\\n/g, "\n"), "ES256");
+  const key = await importPKCS8(pem(env.APPLE_P8), "ES256");
   const t = Math.floor(Date.now() / 1000);
   return new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: env.APPLE_KEY_ID }).setIssuer(env.APPLE_TEAM_ID).setIssuedAt(t).setExpirationTime(t + 300).setAudience(ISSUER).setSubject(client).sign(key);
 }
 
 /** The refresh token's key: derived from the .p8 key (a new .p8 leaves the old ones unreadable, and their revocation is skipped). */
 async function sealKey(env: Env): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.APPLE_P8!), "HKDF", false, ["deriveKey"]);
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pem(env.APPLE_P8!)), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode("quiet apple refresh token"), info: new Uint8Array() }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
