@@ -421,7 +421,9 @@ impl QuietCloud {
             let up_files = |p: &[(&str, Kind, &[u8])]| p.iter().filter_map(|(s, _, _)| files.get(*s)).sum::<u64>();
             let total = len(&all);
             let at = std::cell::Cell::new(Sent { files: (all_files - up_files(&need), all_files), bytes: (total - len(&need), total) });
-            let tell = |s: Sent| if let Some(f) = sent { f(s) };
+            // Never back: a request sent again (a dropped connection) counts its body from the start.
+            let shown = std::cell::Cell::new(Sent::default());
+            let tell = |s: Sent| if let Some(f) = sent && s.bytes.0 >= shown.get().bytes.0 && s.files.0 >= shown.get().files.0 { shown.set(s); f(s) };
             tell(at.get());
             // One request's body (after `head` bytes of its own): where each object ends in it, its size, its files.
             let request = |p: &[(&str, Kind, &[u8])], head: u64| {
