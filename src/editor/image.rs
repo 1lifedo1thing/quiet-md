@@ -699,6 +699,9 @@ impl ImageUi {
         if let Some(d) = self.dims.borrow().get(p) {
             return *d;
         }
+        // The web client's pictures come on first use (a cover asks only this): not known yet, not
+        // remembered as missing; the window draws again when it comes.
+        if !p.fs_exists() && fdl_core::vfs::pending(p) { return None }
         let d = shown_dims(p).map(|(w, h)| (w as f32, h as f32));
         self.dims.borrow_mut().insert(p.to_path_buf(), d);
         d

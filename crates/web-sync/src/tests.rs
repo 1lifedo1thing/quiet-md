@@ -1,0 +1,251 @@
+//! The worker against [`FakeCloud`], beside a desktop syncing the same
+//! library the desktop's way (`local::sync_folder`).
+
+use super::*;
+use fdl_core::remote::cloud::FakeCloud;
+use fdl_core::remote::cloud::local::{sign_in, sync_folder, turn_on};
+use fdl_core::remote::{Request, Response};
+
+const BASE: &str = "https://app.fake.test";
+
+fn temp(what: &str) -> PathBuf {
+    let p = vfs::temp_dir().join(format!("quiet-web-sync-{what}-{}", uuid()));
+    vfs::create_dir_all(&p).unwrap();
+    p
+}
+fn uuid() -> String { format!("{:x}", now()) + &format!("{:p}", &BASE as *const _).replace("0x", "") + &std::process::id().to_string() + &COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst).to_string() }
+static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The browser: the session cookie goes with every request (as a token, to the fake).
+struct Cookie { cloud: Arc<FakeCloud>, token: String }
+impl Http for Cookie {
+    fn send(&self, mut req: Request) -> Result<Response> {
+        assert!(!req.headers.iter().any(|(k, _)| k == "Authorization"), "the web client never sends a token");
+        req.headers.push(("Authorization".into(), format!("Bearer {}", self.token)));
+        self.cloud.send(req)
+    }
+}
+
+fn doc(paras: &[&str]) -> String { format!("<title>Note</title>\n{}", paras.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>()) }
+
+struct Setup { cloud: Arc<FakeCloud>, web: Worker, desk: Home, desk_root: PathBuf, lib: Library }
+
+/// A desktop with a library of one note, and the browser with it open and synced.
+fn setup() -> Setup {
+    let cloud = Arc::new(FakeCloud::new());
+    let desk = Home::at(&temp("desk-home"), BASE);
+    sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let desk_root = temp("desk");
+    Dir(desk_root.clone()).write("note.xml", doc(&["one", "two", "three"]).as_bytes()).unwrap();
+    let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Notes", None).unwrap();
+    desk_sync(&cloud, &desk, &link);
+    let token = cloud.sign_in("a@example.com");
+    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    let (_, _, libs) = web.boot().unwrap();
+    let lib = libs.into_iter().find(|l| l.name == "Notes").unwrap();
+    web.open(&lib).unwrap();
+    let s = web.sync(&lib.id, false, None, &|_| {});
+    assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
+    Setup { cloud, web, desk, desk_root, lib }
+}
+
+fn desk_sync(cloud: &Arc<FakeCloud>, desk: &Home, link: &Link) {
+    let c = desk.load();
+    let run = Run { home: desk, http: cloud.clone(), token: desk.token().unwrap(), user: c.user.unwrap().id, device: Device { id: "mac".into(), name: "Mac".into() }, app: local::app_header("test") };
+    sync_folder(&run, link, &|| false, &|_, _, _, _| {}).unwrap();
+}
+
+impl Setup {
+    fn path(&self) -> PathBuf { self.web.opened[0].path.join("note.xml") }
+    fn web_note(&self) -> String { vfs::read_to_string(self.path()).unwrap() }
+    fn desk_note(&self) -> String { vfs::read_to_string(self.desk_root.join("note.xml")).unwrap() }
+    fn desk_write(&self, s: &str) { vfs::write(self.desk_root.join("note.xml"), s).unwrap(); self.desk_sync() }
+    fn desk_sync(&self) { desk_sync(&self.cloud, &self.desk, &self.desk.load().link("k").cloned().unwrap()) }
+    fn edit(&mut self, ver: u64, s: Option<&str>) { self.web.apply(vec![Edit { path: self.path(), ver, bytes: s.map(|s| s.as_bytes().to_vec()), dir: false }]).unwrap() }
+}
+
+#[test]
+fn a_library_opens_and_edits_go_both_ways() {
+    let mut s = setup();
+    assert_eq!(s.web_note(), doc(&["one", "two", "three"]));
+    assert_eq!(s.web.ver(&s.path()), 1, "the first download is the worker's change");
+    // The page edits; it goes up in one request, and the desktop takes it.
+    s.edit(1, Some(&doc(&["one", "two", "three", "four"])));
+    assert!(s.web.for_page(vec![s.path()]).is_empty(), "the page's own edit isn't sent back");
+    let before = s.cloud.requests().len();
+    assert!(matches!(s.web.sync(&s.lib.id, true, None, &|_| {}).state, SyncState::Synced { .. }));
+    assert_eq!(s.cloud.requests()[before..].iter().filter(|(m, _)| m == "POST").count(), 1);
+    s.desk_sync();
+    assert_eq!(s.desk_note(), doc(&["one", "two", "three", "four"]));
+    // The desktop edits; the worker takes it under a new generation, for the page.
+    s.desk_write(&doc(&["zero", "one", "two", "three", "four"]));
+    let r = s.web.sync(&s.lib.id, false, None, &|_| {});
+    assert_eq!(r.changed, 1);
+    assert_eq!(s.web_note(), doc(&["zero", "one", "two", "three", "four"]));
+    assert_eq!(s.web.for_page(vec![s.path()]), vec![s.path()]);
+    assert!(s.web.ver(&s.path()) > 1);
+}
+
+#[test]
+fn an_edit_that_crossed_a_change_is_merged_with_it() {
+    let mut s = setup();
+    s.desk_write(&doc(&["one", "two", "THREE"]));
+    s.web.sync(&s.lib.id, false, None, &|_| {});
+    let g = s.web.ver(&s.path());
+    // The page was still on generation 1 when it typed in the first paragraph.
+    s.edit(1, Some(&doc(&["ONE", "two", "three"])));
+    assert_eq!(s.web_note(), doc(&["ONE", "two", "THREE"]));
+    assert_eq!(s.web.for_page(vec![s.path()]), vec![s.path()], "the merge goes back to the page");
+    // On the generation it has, an edit is taken as it is.
+    s.edit(g, Some(&doc(&["ONE", "2", "THREE"])));
+    assert_eq!(s.web_note(), doc(&["ONE", "2", "THREE"]));
+    assert!(s.web.for_page(vec![s.path()]).is_empty());
+    // Once the page has it, older generations are forgotten.
+    s.web.ack(g);
+    assert!(s.web.replaced.is_empty());
+}
+
+#[test]
+fn an_edit_that_crossed_a_change_of_the_same_paragraph_keeps_a_record() {
+    let mut s = setup();
+    s.desk_write(&doc(&["one", "two from the Mac", "three"]));
+    s.web.sync(&s.lib.id, false, None, &|_| {});
+    s.edit(1, Some(&doc(&["one", "two from the browser", "three"])));
+    assert_eq!(s.web_note(), doc(&["one", "two from the browser", "three"]));
+    let records = conflict::load(&s.web.home.data, &s.lib.id, "note.xml");
+    assert_eq!(records.len(), 1);
+    assert!(String::from_utf8_lossy(&records[0].1.theirs).contains("two from the Mac"));
+    assert_eq!(records[0].1.theirs_device, "Mac");
+    // The record and the file both go to the page.
+    let page = s.web.for_page(vec![s.path(), records[0].0.clone()]);
+    assert!(page.contains(&records[0].0) && page.contains(&s.path()));
+}
+
+#[test]
+fn removing_a_file_the_other_device_just_changed_keeps_the_change() {
+    let mut s = setup();
+    s.desk_write(&doc(&["one", "two", "three", "more"]));
+    s.web.sync(&s.lib.id, false, None, &|_| {});
+    s.edit(1, None);
+    assert_eq!(s.web_note(), doc(&["one", "two", "three", "more"]));
+    assert_eq!(s.web.for_page(vec![]), vec![s.path()]);
+    // Removed on the generation it has, it goes, and the desktop's goes too.
+    let g = s.web.ver(&s.path());
+    s.edit(g, None);
+    assert!(!s.path().fs_exists());
+    s.web.sync(&s.lib.id, true, None, &|_| {});
+    s.desk_sync();
+    assert!(!s.desk_root.join("note.xml").fs_exists());
+}
+
+#[test]
+fn libraries_open_under_their_own_names_and_close() {
+    let mut s = setup();
+    let token = s.cloud.sign_in("a@example.com");
+    let other = s.cloud.create_library(&token, "Notes");
+    let libs = s.web.account().unwrap().1;
+    let o = s.web.open(libs.iter().find(|l| l.id == other).unwrap()).unwrap();
+    assert_eq!(o.path.file_name().unwrap(), "Notes (2)");
+    assert!(s.web.private(&s.web.home.dir().join("web").join("opened.json")));
+    assert!(!s.web.private(&o.path.join("a.xml")));
+    s.web.close(&other).unwrap();
+    assert!(!o.path.fs_exists());
+    assert_eq!(s.web.opened.len(), 1);
+    // A worker made again (the page reloaded) has what was open.
+    let w = Worker::new(&s.web.home.data, &s.web.root, BASE, s.web.http.clone(), "Chrome").unwrap();
+    assert_eq!(w.opened, s.web.opened);
+    assert_eq!(w.device.id, s.web.device.id);
+}
+
+#[test]
+fn a_session_that_ran_out_says_so() {
+    let cloud = Arc::new(FakeCloud::new());
+    let mut web = Worker::new(&temp("lapsed-data"), &temp("lapsed-root"), BASE, Arc::new(Cookie { cloud, token: "qs_gone".into() }), "Chrome").unwrap();
+    assert!(matches!(web.boot(), Err(Error::Auth(_))));
+}
+
+/// The session ended (cloud-security-review.md D1): before the copies go, the worker can say
+/// which files haven't reached the cloud, without the service, and zip them to download.
+#[test]
+fn what_would_be_lost_is_known_offline_and_zipped() {
+    let mut s = setup();
+    let local = temp("local");
+    assert!(s.web.unsynced_in(&local).is_empty(), "all synced");
+    s.edit(1, Some(&doc(&["one", "two", "three", "mine"])));
+    let new = s.web.opened[0].path.join("new.md");
+    s.web.apply(vec![Edit { path: new.clone(), ver: 0, bytes: Some(b"# new".to_vec()), dir: false }]).unwrap();
+    // The browser's own folders count, the guides don't.
+    Dir(local.join("Drafts")).write("a.md", b"draft").unwrap();
+    Dir(local.join(fdl_core::guides::folder_name(false))).write("Welcome.xml", b"guide").unwrap();
+    // Signed out elsewhere: the service says no, the list is the same.
+    s.web.http = Arc::new(Cookie { cloud: s.cloud.clone(), token: "qs_revoked".into() });
+    assert!(s.web.sync(&s.lib.id, true, None, &|_| {}).signed_out);
+    let left = s.web.unsynced_in(&local);
+    let mut want = vec![s.path(), new, local.join("Drafts").join("a.md")];
+    want.sort();
+    assert_eq!(left, want);
+    let z = s.web.zip_of(&left);
+    assert_eq!(&z[..4], b"PK\x03\x04");
+    assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 3, "three entries");
+    // Synced again (signed in again), nothing is left.
+    let token = s.cloud.sign_in("a@example.com");
+    s.web.http = Arc::new(Cookie { cloud: s.cloud.clone(), token });
+    assert!(!s.web.sync(&s.lib.id, false, None, &|_| {}).signed_out);
+    assert_eq!(s.web.unsynced_in(Path::new("/nowhere")), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_stored_zip_has_the_names_and_checksums() {
+    let z = zip_stored(&[("Cloud/笔记/a.md".into(), b"123456789".to_vec()), ("Local/b.md".into(), vec![])]);
+    // The first entry's CRC-32 of "123456789" is the standard check value.
+    assert_eq!(u32::from_le_bytes(z[14..18].try_into().unwrap()), 0xCBF4_3926);
+    assert_eq!(&z[30..30 + "Cloud/笔记/a.md".len()], "Cloud/笔记/a.md".as_bytes());
+    if let Ok(dir) = std::env::var("QUIET_ZIP_OUT") { std::fs::write(format!("{dir}/t.zip"), &z).unwrap() }
+}
+
+#[test]
+fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
+    let cloud = Arc::new(FakeCloud::new());
+    let desk = Home::at(&temp("desk-home"), BASE);
+    sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let desk_root = temp("desk");
+    // 40 pictures of 1 MB: three batches of the first download.
+    for i in 0..40 { Dir(desk_root.clone()).write(&format!(".assets/p{i:02}.png"), &vec![i as u8; 1 << 20]).unwrap(); }
+    Dir(desk_root.clone()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
+    let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Pictures", None).unwrap();
+    desk_sync(&cloud, &desk, &link);
+    let (data, root) = (temp("web-data"), temp("web-root"));
+    let browser = || Worker::new(&data, &root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") }), "Chrome on macOS").unwrap();
+    let mut web = browser();
+    let (_, _, libs) = web.boot().unwrap();
+    let lib = libs.into_iter().find(|l| l.name == "Pictures").unwrap();
+    let path = web.open(&lib).unwrap().path;
+    let count = || files_under(&path).len();
+    // Out of time at once: one batch a step, its progress heard, then the script's turn.
+    let heard = RefCell::new(vec![]);
+    let s = web.sync(&lib.id, false, Some(0), &|s| heard.borrow_mut().push(s.clone()));
+    assert!(s.more, "{s:?}");
+    assert!(matches!(s.state, SyncState::Syncing { phase: Phase::FirstDownload, total: 41, .. }), "{:?}", s.state);
+    let first = count();
+    assert!(first > 0 && first < 41, "{first}");
+    assert!(heard.borrow().iter().any(|s| matches!(s, SyncState::Syncing { bytes: Some((b, all)), .. } if *b > 0 && *b < *all)), "byte progress: {:?}", heard.borrow().last());
+    // The tab reloads: a new worker on what was kept goes on, fetching nothing twice.
+    drop(web);
+    let mut web = browser();
+    web.boot().unwrap();
+    let asked = cloud.requests().len();
+    let mut steps = 0;
+    loop {
+        let s = web.sync(&lib.id, false, Some(0), &|_| {});
+        steps += 1;
+        if !s.more { assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}"); break }
+        assert!(steps < 10);
+    }
+    assert!(steps >= 2, "more than one step after the reload");
+    assert_eq!(count(), 41);
+    for i in 0..40 { assert_eq!(vfs::read(path.join(format!(".assets/p{i:02}.png"))).unwrap(), vec![i as u8; 1 << 20]); }
+    let fetched: usize = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch")).count();
+    assert!(fetched <= 3, "only what hadn't come: {fetched} batch requests");
+    // Up to date: nothing went up, nothing is left over.
+    assert!(!web.sync(&lib.id, false, Some(0), &|_| {}).more);
+}

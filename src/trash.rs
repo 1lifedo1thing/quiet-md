@@ -59,7 +59,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         .flex()
         .items_center()
         // Clear of the traffic lights, like the document header.
-        .pl(if ws.sidebar_open { px(left) } else { px(theme::TRAFFIC_LIGHTS_W) })
+        .pl(if ws.sidebar_open { px(left) } else { px(theme::traffic_lights_w()) })
         .pr(px(crate::ui::header_right_inset()))
         .title_bar()
         // 回收站 (设置's sidebar): 展开侧栏, as 设置's own header; a folder's page: the toggle. Either
@@ -69,10 +69,8 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
             .child(div().ml(px(12.)).mr(px(16.)).child(crate::design::Separator::new().vertical().h(px(18.)))))
         .when(!ws.sidebar_open && ws.view != crate::app::View::Trash, |d| {
             d.child(
-                Button::ghost("open-sidebar")
-                    .no_drag()
+                crate::ui::sidebar_opener("open-sidebar")
                     .ml(px(4.))
-                    .icon("sidebar")
                     .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
             )
@@ -385,12 +383,13 @@ impl Workspace {
     /// quick notes included — that the disk does not (unsaved text, the
     /// snapshots Undo can still bring back), and the files opened on their own,
     /// whose pasted pictures are copied into the library's assets too.
-    pub(crate) fn sweep_inputs(&self, window: &Window, cx: &Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
+    pub(crate) fn sweep_inputs(&self, cx: &Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
         let mut live: Vec<String> = self.editor.as_ref().map(|e| e.read(cx).core.asset_refs()).unwrap_or_default();
-        // This window is being updated: reading it again would panic.
-        let me = window.window_handle().window_id();
-        for w in cx.windows().into_iter().filter(|w| w.window_id() != me).filter_map(|w| w.downcast::<Workspace>()) {
+        // This workspace is being updated: reading it again would panic.
+        let me = cx.entity_id();
+        for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) {
             let Ok(ws) = w.entity(cx) else { continue };
+            if ws.entity_id() == me { continue }
             if let Some(e) = &ws.read(cx).editor { live.extend(e.read(cx).core.asset_refs()); }
         }
         let outside = self.entries.iter().filter_map(|e| e.meta.path.as_ref().map(std::path::PathBuf::from)).collect();
@@ -403,13 +402,12 @@ impl Workspace {
             .description(crate::localized_format!("文件都保持原样：{}", "Every file stays as it was: {}", e)), cx);
     }
 
-    /// 设置 › 文档库 › 未使用资源 (#237): take away the listed files that are
+    /// A folder's ⋯ › 检查未使用资源 (#237): take away the listed files that are
     /// still unused. The sweep runs again first, off the UI thread: a page
     /// restored or a picture brought back by Undo since the list was made
     /// keeps its file.
-    pub(crate) fn remove_unused_assets(&mut self, names: Vec<(String, u64)>, window: &Window, cx: &mut Context<Self>) {
-        let root = crate::store::Store::active_dir();
-        let (live, outside) = self.sweep_inputs(window, cx);
+    pub(crate) fn remove_unused_assets(&mut self, root: std::path::PathBuf, names: Vec<(String, u64)>, cx: &mut Context<Self>) {
+        let (live, outside) = self.sweep_inputs(cx);
         cx.spawn(async move |this, cx| {
             let gone = cx.background_executor().spawn(async move {
                 let still = crate::store::Store::unused_assets_at(root.clone(), live, outside)?;
@@ -449,7 +447,7 @@ impl Workspace {
             Confirm::Restore(id) => self.restore_doc(&id, cx),
             Confirm::Purge(id) => self.purge_doc(&id, cx),
             Confirm::EmptyTrash => self.empty_trash(cx),
-            Confirm::RemoveUnused(files) => self.remove_unused_assets(files, window, cx),
+            Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
                     let mut s = self.store.settings();
@@ -461,6 +459,9 @@ impl Workspace {
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
+            Confirm::RemoveFromCloud(key, _) => crate::cloud::Cloud::remove_from_cloud(&key, cx),
+            Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
+            Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
@@ -537,7 +538,7 @@ impl Workspace {
                 true,
             ),
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),
-            Confirm::RemoveUnused(files) => (
+            Confirm::RemoveUnused(_, files) => (
                 crate::settings::text("清理未使用资源").to_string(),
                 crate::localized_format!("{} 个文件（{}）将移到文档库的 .quiet/removed-assets 文件夹，{} 天后自动删除；在此之前可以从那里拖回 .assets。", "{} files ({}) will be moved to .quiet/removed-assets in the library and deleted after {} days; until then they can be dragged back to .assets.",
                     files.len(), crate::docinfo::format_size(files.iter().map(|(_, n)| n).sum()), crate::store::TRASH_DAYS),
@@ -580,6 +581,28 @@ impl Workspace {
                 crate::settings::tr("只是从侧栏去掉，文件夹里的文件不会删除。以后重新打开这个文件夹，置顶、历史版本和回收站都还在。", "It only leaves the sidebar; nothing in the folder is deleted. Open the folder again later and its pins, history and Trash are still there.").to_string(),
                 crate::settings::tr("移除", "Remove"),
                 false,
+            ),
+            Confirm::RemoveFromCloud(_, name) => (
+                crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
+                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it in Settings › Sync for 30 days.").to_string(),
+                crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
+            ),
+            Confirm::ClearBrowser(files) => {
+                let names = files.iter().take(3).cloned().collect::<Vec<_>>().join(crate::settings::tr("、", ", "));
+                let which = if files.len() > 3 { crate::localized_format!("{} 等 {} 个文件", "{} and others, {} files in all", names, files.len()) } else { names };
+                (
+                    crate::settings::tr("登录已失效", "You’ve been signed out").to_string(),
+                    crate::localized_format!("这个浏览器里有改动还没上传到云端：{}。重新登录会接着上传；也可以先下载这些文件，再清除这个浏览器里的副本。", "Some changes in this browser haven’t reached the cloud: {}. Sign in again to upload them, or download these files and then clear this browser’s copies.", which),
+                    crate::settings::tr("重新登录", "Sign in again"),
+                    false,
+                )
+            }
+            Confirm::DeleteAccount(email) => (
+                crate::settings::tr("注销账号？", "Delete your account?").to_string(),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored. Folders and files on this computer stay.", email),
+                crate::settings::tr("注销账号", "Delete Account"),
+                true,
             ),
             Confirm::Convert { markdown, losses, .. } => (
                 if *markdown { crate::settings::tr("转换为 Markdown？", "Convert to Markdown?") } else { crate::settings::tr("转换为 Quiet 文档？", "Convert to a Quiet document?") }.to_string(),
@@ -637,7 +660,7 @@ impl Workspace {
             .map(|d| crate::design::focus::trap(d, &self.confirm_focus))
             .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
-            .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_)) { 520. } else { 400. }))
+            .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_)) { 520. } else { 400. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .title(title)
             .description(body)
@@ -667,6 +690,14 @@ impl Workspace {
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);
                     })))
+                    .when(matches!(c, Confirm::ClearBrowser(_)), |d| {
+                        d.child(Button::outline("confirm-download").label(crate::settings::tr("下载这些文件", "Download these files")).on_click(cx.listener(|_, _, _, cx| crate::cloud::Cloud::export_unsynced(cx))))
+                        .child(Button::destructive("confirm-clear").label(crate::settings::tr("清除", "Clear")).on_click(cx.listener(|w, _, _, cx| {
+                            w.confirm = None;
+                            crate::cloud::Cloud::forget_browser(cx);
+                            cx.notify();
+                        })))
+                    })
                     .when(matches!(c, Confirm::SaveFailed), |d| {
                         d.child(Button::outline("confirm-save-copy").label(crate::settings::tr("另存副本", "Save a copy")).on_click(cx.listener(|w, _, window, cx| {
                             w.save_failed_copy(window, cx);

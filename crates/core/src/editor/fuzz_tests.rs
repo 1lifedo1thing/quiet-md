@@ -289,6 +289,12 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
         }
         // A miss on the chance guard falls through to trailing_line below.
         24 if rng.chance(15) => format!("space_document = {}", c.space_document()),
+        // a version from elsewhere restored over the page (cloud history)
+        24 if rng.chance(5) => {
+            let doc = parse("<title>Restored</title><h1>Heading</h1><p>one</p><ul><li>two</li></ul>").unwrap();
+            c.replace_document(doc);
+            "replace_document".into()
+        }
         25 if rng.chance(40) => {
             // `$x$` typed delimiters first (#69), then the caret leaves it.
             let d = *rng.pick(&["$$", "$$$$"]);

@@ -331,8 +331,8 @@ pub enum Confirm {
     Purge(String),
     /// 回收站 → 清空回收站: every trashed page, permanently.
     EmptyTrash,
-    /// 设置 › 文档库 → 清理未使用资源: the sweep's file names and sizes (#237).
-    RemoveUnused(Vec<(String, u64)>),
+    /// A folder's ⋯ (设置 › 同步) → 检查未使用资源: the folder and the sweep's file names and sizes (#237).
+    RemoveUnused(std::path::PathBuf, Vec<(String, u64)>),
     /// 隐藏引用列表 (with 不再提示) / 显示引用列表.
     Refs { show: bool, no_ask: bool },
     /// The open document could not be written before it was to be replaced
@@ -343,6 +343,14 @@ pub enum Confirm {
     Migrate(crate::store::ConsentReason),
     /// 从侧栏移除 a top-level folder (key, name): the folder and its files stay.
     RemoveFolder(String, String),
+    /// Cloud sync's 从云端删除 for a top-level folder (key, name): its files here stay.
+    RemoveFromCloud(String, String),
+    /// The web client's session ended (signed out elsewhere, run out, the account deleted) with
+    /// these files not in the cloud: 重新登录 / 下载这些文件 / 清除 this browser's copies.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    ClearBrowser(Vec<String>),
+    /// Settings › Sync's 注销账号 (the account's email): everything in the cloud is deleted.
+    DeleteAccount(String),
     /// 转换为 Markdown / 转换为 Quiet 文档 when the other format drops something.
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?
@@ -396,7 +404,7 @@ pub struct Workspace {
     /// 通用's other dropdowns (快捷新建, 网页搜索, 打开链接): the open one, and
     /// where each button was drawn last frame.
     pub pref_menu: Option<crate::settings::PrefMenu>,
-    pub pref_anchors: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>>>,
+    pub pref_anchors: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<SharedString, Bounds<Pixels>>>>,
     /// 外观's font list while open (its search field lives in here), and
     /// where each of its two buttons was drawn last frame.
     pub font_menu: Option<crate::settings::FontMenu>,
@@ -439,6 +447,9 @@ pub struct Workspace {
     pub create_menu: Option<(Option<String>, Point<Pixels>, SharedString)>,
     /// The 新建 menu's keyboard and 导入 submenu.
     pub create_nav: crate::folders::CreateNav,
+    /// The web client's account menu (the sidebar's footer row), where it was opened.
+    /// The web account row's menu, open: the row's bounds when it was pressed (`hang` places the menu).
+    pub account_menu: Option<Bounds<Pixels>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -458,6 +469,10 @@ pub struct Workspace {
     preloaded: Option<(String, anyhow::Result<crate::store::ReadMarkdown>)>,
     pub status: SaveStatus,
     pub row_menu: Option<RowMenu>,
+    /// Cloud sync: the sidebar's amber dot explaining itself (folder key, where it hangs).
+    pub cloud_pop: Option<(String, Point<Pixels>)>,
+    /// The document and its folder's count of conflict records the editor's bars were read for.
+    pub conflicts_for: Option<(String, usize)>,
     pub rename: Option<Rename>,
     pub(crate) file_history: crate::file_history::FileHistory,
     /// 前往 › 后退 / 前进.
@@ -607,6 +622,8 @@ impl Workspace {
         // 文档字体's download list shows progress and what arrived.
         cx.observe_global::<crate::font_downloads::Tick>(|ws, cx| if ws.font_menu.is_some() { cx.notify() }).detach();
         cx.observe_global::<crate::font_downloads::Changed>(|_, cx| cx.notify()).detach();
+        // cloud sync: Settings › Sync, the sidebar's marks and the conflict bars follow its status
+        if cx.has_global::<crate::cloud::Cloud>() { cx.observe_global::<crate::cloud::Cloud>(|_, cx| cx.notify()).detach(); }
         if !cx.has_global::<SharedStore>() { cx.set_global(SharedStore::open()); }
         let mut store = cx.global::<SharedStore>().clone();
         // A big library's first listing goes on in the background (`loading`).
@@ -667,7 +684,7 @@ impl Workspace {
                     }
                     // An attachment another program wrote meanwhile: its card says so.
                     if let Some(ed) = this.editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
-                    crate::update::check_if_stale(cx); crate::usage::opened(); cx.notify();
+                    crate::update::check_if_stale(cx); crate::usage::opened(); crate::cloud::Cloud::focused(cx); cx.notify();
                 }
                 else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() { this.flush(cx); } }
             }),
@@ -844,6 +861,7 @@ impl Workspace {
             folder_current: None,
             create_menu: None,
             create_nav: Default::default(),
+            account_menu: None,
             crumb_menu: None,
             folder_drag: Default::default(),
             tree_writes: Default::default(),
@@ -854,6 +872,8 @@ impl Workspace {
             preloaded: None,
             status: SaveStatus::Idle,
             row_menu: None,
+            cloud_pop: None,
+            conflicts_for: None,
             rename: None,
             file_history: Default::default(),
             nav: Default::default(),
@@ -1268,6 +1288,7 @@ impl Workspace {
                     this.duplicate_doc(&id, window, cx);
                 }
             }
+            EditorEvent::CloudPick(record, keep) => { let (r, k) = (record.clone(), *keep); cx.defer_in(window, move |w, _, cx| w.resolve_conflict(r, k, cx)); }
             EditorEvent::Leave => cx.defer_in(window, |this, window, cx| this.leave_board(window, cx)),
             // a 数据库's 笔记 cells (`table::notes`) work on the library directly: the lists follow
             EditorEvent::LibraryChanged => {
@@ -2214,7 +2235,7 @@ impl Workspace {
         // closed; right: the three actions.
         // The sidebar's 更新 pill (a downloaded update), by its button while it is hidden.
         let pill = if self.sidebar_open { None } else { crate::settings::update_pill(cx) };
-        let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { 72. } else { 0. } };
+        let left = if self.sidebar_open { 18. } else { theme::traffic_lights_w() + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { 72. } else { 0. } };
         let room = pane_w - left - crate::ui::header_right_inset() - 3. * HEADER_ACTIONS_H - 8. - 16.;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
@@ -2231,14 +2252,12 @@ impl Workspace {
             .items_center()
             .pr(px(crate::ui::header_right_inset()))
             // Clear of the traffic lights, which sit over the note when the sidebar is closed.
-            .pl(if self.sidebar_open { px(HEADER_INSET_L) } else { px(theme::TRAFFIC_LIGHTS_W) })
+            .pl(if self.sidebar_open { px(HEADER_INSET_L) } else { px(theme::traffic_lights_w()) })
             .title_bar()
             .when(!self.sidebar_open, |d| {
                 d.child(
-                    crate::design::Button::ghost("open-sidebar")
-                        .no_drag()
+                    crate::ui::sidebar_opener("open-sidebar")
                         .ml(px(4.))
-                        .icon("sidebar")
                         .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
@@ -2402,7 +2421,9 @@ impl Render for Workspace {
         self.sidebar_was_open = self.sidebar_open;
         self.sync_focus(window, cx);
         let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
-        let row_menu = self.render_row_menu(window, cx);
+        let mut row_menu = self.render_row_menu(window, cx);
+        row_menu.extend(self.render_cloud_pop(cx));
+        if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let resize = self.sidebar_open.then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(cx);
@@ -2489,14 +2510,18 @@ impl Render for Workspace {
         let page = if self.view == View::Doc { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
         // The first listing still running, or fading out (`loading`): its layer over the page.
         crate::loading::drawn(cx);
+        // The web page's skeleton goes once the sidebar is drawn as it will stay (not its loading rows).
+        #[cfg(target_family = "wasm")]
+        if !crate::loading::phase(cx).moving() || crate::loading::remote(cx) { crate::web::drawn(); }
+        #[cfg(target_family = "wasm")] self.note_snap(window, cx);
         let load = crate::loading::phase(cx);
         if load.moving() { window.request_animation_frame(); }
         let cover = crate::loading::cover(cx);
         let covers = cover > 0. && if load.loading() { matches!(self.view, View::Default | View::Folder) } else { self.load_cover && load.moving() };
         let load_layer = covers.then(|| {
-            let counts = cx.try_global::<crate::loading::Load>().map(|l| l.counts()).unwrap_or_default();
+            let (counts, line) = cx.try_global::<crate::loading::Load>().map(|l| (l.counts(), l.line())).unwrap_or_default();
             // A Markdown file let go here opens where it is, as from the Finder.
-            crate::loading::note_layer(load, cover, crate::loading::t(cx), counts)
+            crate::loading::note_layer(load, cover, crate::loading::t(cx), counts, line)
                 .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| w.file_drop_paths(paths.paths().to_vec(), window, cx)))
         });
         let note = crate::regions::part(div().id("note"), &self.parts.page, &self.focus).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).flex().bg(page).shadow(crate::design::shadow::plane()).child(main)

@@ -280,6 +280,18 @@ impl Workspace {
                 // the top-level folder itself: no path from it to copy
                 .children(crate::copy_path::items(&m.id, false, cx))
                 .child(crate::design::MenuSeparator::new());
+            // cloud sync: on, off (the files stay), or the cloud's copy removed (asked first)
+            if let Some(synced) = cx.try_global::<crate::cloud::Cloud>().map(|_| crate::cloud::Cloud::folder(key, cx).is_some()) {
+                use crate::cloud::ui::Act;
+                let (k, n) = (key.to_string(), name.clone());
+                let on = self.cloud_on(cx);
+                menu = if synced {
+                    menu.child(row("rr-sync-off", "cloud-slash", tr("停止同步（本机文件保留）", "Stop syncing (files stay on this computer)")).on_click(crate::cloud::ui::send(&on, Act::Toggle(k.clone(), false))))
+                        .child(row("rr-sync-remove", "bin", tr("从云端删除…", "Remove from the cloud…")).destructive(true).on_click(crate::cloud::ui::send(&on, Act::RemoveFromCloud(k, n))))
+                } else {
+                    menu.child(row("rr-sync-on", "cloud", tr("同步到云端", "Sync to the cloud")).on_click(crate::cloud::ui::send(&on, Act::Toggle(k, true))))
+                }.child(crate::design::MenuSeparator::new());
+            }
         }
         menu = menu.child(row("rr-remove", "x", tr("从侧栏移除", "Remove from sidebar")).on_click(cx.listener(move |w, _, _, cx| {
             w.row_menu = None;
@@ -329,7 +341,7 @@ impl Workspace {
 /// within a couple of seconds, as if added or removed here. The list is read off the main
 /// thread; a test run's fixed list (`QUIET_MD_HOME`) follows nothing.
 pub(crate) fn follow_folder_list(cx: &mut App) {
-    if cfg!(target_family = "wasm") { return }
+    if cfg!(target_family = "wasm") && !fdl_core::top_folders::web_listed() { return }
     // #497: read when the system says its folder changed (`disk_watch`); where it can't say, every
     // couple of seconds as before. A look put off (a write on its way) is retried as soon.
     let mut watch = crate::disk_watch::Watch::default();
