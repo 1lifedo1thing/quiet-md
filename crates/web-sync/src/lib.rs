@@ -31,14 +31,25 @@ mod bind {
 
     fn set(o: &Object, k: &str, v: &JsValue) { let _ = Reflect::set(o, &k.into(), v); }
 
-    /// A file as the page takes it: `{path, ver, bytes}`, `bytes` null when it is gone, `dir` for a folder.
-    fn entry(w: &Worker, p: &Path) -> JsValue {
+    /// A file as the page (or OPFS) takes it: `{path, ver, bytes}`, `bytes` null when it is gone,
+    /// `dir` for a folder; `lazy` (the page, with the files kept in OPFS): a picture or attachment
+    /// the page reads from OPFS itself when it shows it, without bytes here.
+    fn entry(w: &Worker, p: &Path, lazy: bool) -> JsValue {
         let o = Object::new();
         set(&o, "path", &p.to_string_lossy().as_ref().into());
         set(&o, "gen", &(w.ver(p) as f64).into());
         if p.fs_is_dir() { set(&o, "dir", &true.into()); set(&o, "bytes", &JsValue::NULL); }
+        else if lazy && p.to_string_lossy().contains("/.assets/") && p.fs_is_file() { set(&o, "lazy", &true.into()); set(&o, "bytes", &JsValue::NULL); }
         else { set(&o, "bytes", &vfs::read(p).map(|b| Uint8Array::from(&b[..]).into()).unwrap_or(JsValue::NULL)); }
         o.into()
+    }
+
+    /// A file left in OPFS, read by the script's `quietRead(path)` (synchronously, in the worker).
+    fn load(key: &Path) -> Option<Vec<u8>> {
+        let f = Reflect::get(&js_sys::global(), &"quietRead".into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
+        let v = f.call1(&JsValue::NULL, &key.to_string_lossy().as_ref().into()).ok()?;
+        if v.is_null() || v.is_undefined() { return None }
+        Some(Uint8Array::new(&v).to_vec())
     }
 
     /// Puts a file kept in OPFS back into memory at start, unnoted, with its time there
@@ -47,6 +58,15 @@ mod bind {
     pub fn seed(path: &str, bytes: &[u8], modified: Option<f64>) {
         vfs::unjournaled(|| { vfs::seed(Path::new(path), bytes.to_vec()); if let Some(t) = modified { let _ = vfs::set_modified(Path::new(path), (t / 1000.) as u64); } })
     }
+    /// A big file kept in OPFS, left there (`len` bytes, `modified` ms): read from there when
+    /// asked for (`quietRead`), never held.
+    #[wasm_bindgen]
+    pub fn seed_backed(path: &str, len: f64, modified: f64) {
+        vfs::seed_backed(Path::new(path), Path::new(path), len as u64, modified as u64);
+    }
+    /// A file just written to OPFS, `len` bytes: let go of it here (read from there from now on).
+    #[wasm_bindgen]
+    pub fn evict(path: &str, len: f64) -> bool { vfs::evict(Path::new(path), len as u64) }
     /// A folder kept in OPFS (an empty one would otherwise not come back).
     #[wasm_bindgen]
     pub fn seed_dir(path: &str) { vfs::unjournaled(|| { let _ = vfs::create_dir_all(path); }) }
@@ -64,6 +84,7 @@ mod bind {
         #[wasm_bindgen(constructor)]
         pub fn new(base: &str, device: &str) -> Result<QuietSync, JsValue> {
             console_panics();
+            vfs::set_loader(load);
             let data = fdl_core::store::local_data_dir();
             // This browser's id, made once and kept in OPFS with the rest.
             let id = Worker::new(&data, Path::new(ROOT), base, Arc::new(Xhr { device: String::new() }), device).map_err(|e| JsValue::from_str(&e.to_string()))?.device.id;
@@ -107,12 +128,16 @@ mod bind {
         pub fn unsynced_zip(&self) -> Uint8Array { Uint8Array::from(&self.w.zip_of(&self.w.unsynced())[..]) }
         pub fn remove(&mut self, id: &str) -> String { match self.w.remove(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
 
-        /// The page's edits: `[{path, ver, bytes, dir}]`.
+        /// The page's edits: `[{path, ver, bytes, dir, from}]`; `from`: a file the page never read
+        /// (a picture copied or moved before it was shown), taken from where it is here. All of
+        /// those are read before any edit goes in (one may remove where another comes from).
         pub fn apply(&mut self, edits: Array) -> String {
-            let edits = edits.iter().filter_map(|e| {
+            let edits: Vec<Edit> = edits.iter().filter_map(|e| {
                 let get = |k: &str| Reflect::get(&e, &k.into()).ok();
                 let path = PathBuf::from(get("path")?.as_string()?);
                 let ver = get("gen").and_then(|g| g.as_f64()).unwrap_or(0.0) as u64;
+                // Not here either: nothing to copy (and nothing to remove).
+                if let Some(from) = get("from").and_then(|f| f.as_string()) { return vfs::read(&from).ok().map(|b| Edit { path, ver, bytes: Some(b), dir: false }) }
                 let bytes = get("bytes").filter(|b| !b.is_null() && !b.is_undefined()).map(|b| Uint8Array::new(&b).to_vec());
                 let dir = get("dir").and_then(|d| d.as_bool()).unwrap_or(false);
                 Some(Edit { path, ver, bytes, dir })
@@ -140,17 +165,17 @@ mod bind {
         pub fn states(&self) -> String { serde_json::to_string(&self.w.states).expect("encodes") }
 
         /// What changed since the last call: `{persist: [{path, bytes}], page: [{path, ver, bytes}]}`,
-        /// every change for OPFS, and those the page should have.
-        pub fn take(&mut self) -> Object {
+        /// every change for OPFS, and those the page should have (`lazy`: as `entry`).
+        pub fn take(&mut self, lazy: bool) -> Object {
             let journal = vfs::take_journal();
             let page = self.w.for_page(journal.clone());
             let persist = Array::new();
-            for p in &journal { persist.push(&entry(&self.w, p)); }
+            for p in &journal { persist.push(&entry(&self.w, p, false)); }
             let to_page = Array::new();
             for p in &page {
                 // A folder that came (a rename) goes with what is in it.
-                if p.fs_is_dir() { for f in files_under(p) { to_page.push(&entry(&self.w, &f)); } }
-                to_page.push(&entry(&self.w, p));
+                if p.fs_is_dir() { for f in files_under(p) { to_page.push(&entry(&self.w, &f, lazy)); } }
+                to_page.push(&entry(&self.w, p, lazy));
             }
             let o = Object::new();
             set(&o, "persist", &persist);
@@ -159,11 +184,11 @@ mod bind {
         }
 
         /// Every file the page should start with: the folders and what goes with them, not the worker's own.
-        pub fn all(&self) -> Array {
+        pub fn all(&self, lazy: bool) -> Array {
             let out = Array::new();
             // The folders first, so one with nothing in it yet is there too.
-            for o in &self.w.opened { out.push(&entry(&self.w, &o.path)); }
-            for p in files_under(Path::new("/")) { if !self.w.private(&p) { out.push(&entry(&self.w, &p)); } }
+            for o in &self.w.opened { out.push(&entry(&self.w, &o.path, lazy)); }
+            for p in files_under(Path::new("/")) { if !self.w.private(&p) { out.push(&entry(&self.w, &p, lazy)); } }
             out
         }
 

@@ -28,10 +28,9 @@ pub fn page(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
             .child(account(name, email, picture.clone(), s, on))
             .child(folders(s, on, local))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
-            .children((!web() && !s.devices.is_empty()).then(|| devices(&s.devices, on)))
-            // the web client leaves these to its /settings/account
-            .children((!s.deleted.is_empty() && !web()).then(|| deleted(&s.deleted, on)))
-            .children((!web()).then(|| data(s.export.as_ref(), on)))
+            .children((!s.devices.is_empty()).then(|| devices(&s.devices, on)))
+            .children((!s.deleted.is_empty()).then(|| deleted(&s.deleted, on)))
+            .child(data(s.export.as_ref(), on))
             .child(footer(true, on)),
         AccountState::Expired { email } => body
             .child(account("", email, None, s, on))
@@ -175,7 +174,7 @@ pub fn devices(list: &[Session], on: &OnAct) -> Div {
     let mut rows: Vec<AnyElement> = list.iter().map(|d| {
         let kind = match d.kind.as_str() { "app" => tr("Quiet 应用", "Quiet app"), "cli" => tr("命令行", "Command line"), "web" => tr("网页", "Web"), k => k };
         let name = if d.device_name.is_empty() { kind.to_string() } else { d.device_name.clone() };
-        let used = if d.current { tr("这台电脑", "This computer").to_string() } else { crate::localized_format!("上次使用 {}", "Last used {}", ago(d.last_seen)) };
+        let used = if d.current { if web() { tr("这个浏览器", "This browser") } else { tr("这台电脑", "This computer") }.to_string() } else { crate::localized_format!("上次使用 {}", "Last used {}", ago(d.last_seen)) };
         let desc = [kind.to_string(), d.app_version.clone(), used].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let item = Item::new(name).description(Some(desc));
         div().w_full().child(if d.current { item } else {
@@ -183,7 +182,7 @@ pub fn devices(list: &[Session], on: &OnAct) -> Div {
         }).into_any_element()
     }).collect();
     rows.push(div().w_full().child(Item::new(tr("退出所有设备", "Sign out everywhere").to_string())
-        .description(Some(tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.").to_string()))
+        .description(Some(if web() { tr("包括这个浏览器（这里的副本会被清除）。其他设备上的文件夹都会保留，重新登录后接着同步。", "This browser too (its copies are cleared). Folders stay on every other device and sync again once you sign in there.") } else { tr("包括这台电脑。各设备上的文件夹都会保留，重新登录后接着同步。", "This computer too. Folders stay on every device and sync again once you sign in there.") }.to_string()))
         .child(Button::destructive("sync-sign-out-everywhere").sized(ButtonSize::Sm).label(tr("全部退出", "Sign out all")).on_click(send(on, Act::SignOutEverywhere)))).into_any_element());
     group("sync-devices", Some(tr("登录的设备", "Where you’re signed in")), rows)
 }
@@ -237,11 +236,8 @@ fn footer(signed_in: bool, on: &OnAct) -> Div {
     let row = |title: &str, desc: &str, control: Button| div().w_full().child(Item::new(title.to_string()).description(Some(desc.to_string())).child(control)).into_any_element();
     let mut rows = vec![row(tr("退出登录", "Sign out"), if web() { tr("这个浏览器里的副本会被清除，云端的文件夹不受影响。", "The copies in this browser are cleared; your folders in the cloud stay as they are.") } else { tr("这台电脑上的文件夹和文件都会保留，只是不再同步。", "Folders and files on this computer stay as they are; they just stop syncing.") },
         Button::outline("sync-sign-out").sized(ButtonSize::Sm).label(tr("退出登录", "Sign out")).on_click(send(on, Act::SignOut)))];
-    if web() {
-        rows.insert(0, row(tr("账号", "Account"), tr("用量、找回删除的文件夹、导出和注销账号。", "Usage, restoring removed folders, exporting and deleting the account."),
-            Button::outline("sync-manage").sized(ButtonSize::Sm).label(tr("管理账号…", "Manage account…")).on_click(send(on, Act::ManageAccount))));
-    } else if signed_in {
-        rows.push(row(tr("注销账号", "Delete account"), tr("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Deletes the account and every folder in the cloud for good; the files on this computer stay."),
+    if signed_in {
+        rows.push(row(tr("注销账号", "Delete account"), if web() { tr("删除账号和云端的所有文件夹，无法找回；这个浏览器里的副本也会清除，其他电脑上的文件保留。", "Deletes the account and every folder in the cloud for good, and clears this browser’s copies; the files on your computers stay.") } else { tr("删除账号和云端的所有文件夹，无法找回；这台电脑上的文件保留。", "Deletes the account and every folder in the cloud for good; the files on this computer stay.") },
             Button::destructive("sync-delete-account").sized(ButtonSize::Sm).label(tr("注销账号…", "Delete Account…")).on_click(send(on, Act::DeleteAccount))));
     }
     group("sync-footer", None, rows)

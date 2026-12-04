@@ -408,5 +408,3 @@ fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCl
 }
 
 pub fn sign_in_error(cx: &App) -> Option<String> { cx.try_global::<Rt>().and_then(|r| r.0.sign_in_error.clone()) }
-
-pub fn account_url() -> String { format!("{}/settings/account", local::web_base(&local::api_base())) }

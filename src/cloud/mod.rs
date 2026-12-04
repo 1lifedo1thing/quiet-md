@@ -148,23 +148,11 @@ impl Cloud {
     pub fn pause(key: &str, paused: bool, cx: &mut App) { real!(cx, backend::pause(key, paused, cx)); }
     /// A library from the cloud into a new folder at `into`, added as a top-level folder.
     pub fn download(library: &str, into: PathBuf, cx: &mut App) { real!(cx, backend::download(library, into, cx)); }
-    /// Account pieces in Settings › Sync (the desktop; the web client leaves them to /settings/account).
-    pub fn restore(library: &str, cx: &mut App) {
-        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::restore(library, cx));
-        #[cfg(target_family = "wasm")] let _ = (library, cx);
-    }
-    pub fn start_export(history: bool, cx: &mut App) {
-        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::start_export(history, cx));
-        #[cfg(target_family = "wasm")] let _ = (history, cx);
-    }
-    pub fn download_export(id: &str, cx: &mut App) {
-        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::download_export(id, cx));
-        #[cfg(target_family = "wasm")] let _ = (id, cx);
-    }
-    pub fn delete_account(cx: &mut App) {
-        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::delete_account(cx));
-        #[cfg(target_family = "wasm")] let _ = cx;
-    }
+    /// Settings › Sync's account pieces (the desktop's runtime; the web client asks the service from the page).
+    pub fn restore(library: &str, cx: &mut App) { real!(cx, backend::restore(library, cx)); }
+    pub fn start_export(history: bool, cx: &mut App) { real!(cx, backend::start_export(history, cx)); }
+    pub fn download_export(id: &str, cx: &mut App) { real!(cx, backend::download_export(id, cx)); }
+    pub fn delete_account(cx: &mut App) { real!(cx, backend::delete_account(cx)); }
     /// Removes the folder's library from the cloud (restorable for 30 days from the account page); the folder stays here.
     pub fn remove_from_cloud(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, false, cx) }
@@ -200,9 +188,6 @@ impl Cloud {
         let _ = (key, commit, path);
         cx.background_spawn(async { Ok(vec![]) })
     }
-
-    /// `https://app.quiet.md/settings/account` (staging when the runtime points there).
-    pub fn account_url() -> String { backend::account_url() }
 
     /// One of `QUIET_CLOUD_FAKE`'s made-up states, for the 组件库 panel.
     pub fn sample(state: &str) -> CloudStatus { fake_status(state) }

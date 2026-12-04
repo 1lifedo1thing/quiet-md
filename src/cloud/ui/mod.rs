@@ -31,7 +31,7 @@ pub enum Act {
     SignOutEverywhere,
     /// Another device (its session id).
     SignOutDevice(String),
-    /// app.quiet.md/settings/account in the browser (only for buying more space, until that is in the app).
+    /// Settings › Sync, where the account's space is (from a folder's full-space message).
     ManageAccount,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
@@ -217,9 +217,7 @@ impl Workspace {
             Act::SignOut => Cloud::sign_out(cx),
             Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),
             Act::SignOutDevice(id) => Cloud::revoke_session(&id, cx),
-            Act::ManageAccount => {
-                if crate::devtools::scripted() { eprintln!("devtools: open {}", Cloud::account_url()) } else { crate::editor::open_link(cx, &Cloud::account_url()); }
-            }
+            Act::ManageAccount => self.open_settings(crate::settings::Page::Sync, cx),
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
             Act::SyncHere(lib, name) => {
