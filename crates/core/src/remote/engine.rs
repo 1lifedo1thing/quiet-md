@@ -30,9 +30,6 @@ const BATCH_COUNT: usize = 200;
 
 // ------------------------------------------------------------ what is synced
 
-/// The library's marker (format and id), the one file of `.quiet/` every device has.
-const FORMAT_FILE: &str = ".quiet/format.json";
-
 /// Whether `path` (relative to the library, with `/`) is a file Quiet
 /// manages and so goes to the remote (D10): documents, `.assets/` but its
 /// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
@@ -59,22 +56,23 @@ pub fn synced(path: &str) -> bool {
     }
 }
 
-/// The library's marker: its layout version and its id, one library-wide value each.
+/// The library's marker: its layout version and its id, one library-wide value each; the one file
+/// of `.quiet/` every device has.
 pub const FORMAT_FILE: &str = ".quiet/format.json";
 
 /// Whether two sides' `path` come together on their own, never as a conflict: the marker
 /// ([`merge_format`]). Records of one from builds before that are dropped (`conflict`).
 pub fn merges_itself(path: &str) -> bool { path == FORMAT_FILE }
 
-/// The marker both sides changed. A folder's first sync with the library (`first`) takes
-/// the library's whole: a folder Quiet opened while it was still coming down wrote one of
-/// its own, with a new id, and that is no reason to rewrite the library's. Later, the
-/// library's id with the newer layout of the two. Anything unreadable: the library's.
-fn merge_format(first: bool, ours: &[u8], theirs: &[u8]) -> Vec<u8> {
+/// The marker both sides changed: always the library's id (a folder Quiet opened while it was
+/// still coming down wrote one of its own, with a new id, and that is no reason to rewrite the
+/// library's), with the newer layout of the two (a folder joining on its first sync may be laid
+/// out newer than the library; its files are). Anything unreadable: the library's.
+fn merge_format(ours: &[u8], theirs: &[u8]) -> Vec<u8> {
     use serde_json::Value;
     let (Ok(Value::Object(o)), Ok(Value::Object(mut t))) = (serde_json::from_slice::<Value>(ours), serde_json::from_slice::<Value>(theirs)) else { return theirs.to_vec() };
     let format = |m: &serde_json::Map<String, Value>| m.get("format").and_then(Value::as_u64).unwrap_or(0);
-    if first || format(&o) <= format(&t) { return theirs.to_vec() }
+    if format(&o) <= format(&t) { return theirs.to_vec() }
     t.insert("format".into(), format(&o).into());
     if t.get("id").and_then(Value::as_str).is_none_or(str::is_empty) && let Some(id) = o.get("id") { t.insert("id".into(), id.clone()); }
     serde_json::to_vec_pretty(&Value::Object(t)).unwrap_or_else(|_| theirs.to_vec())
@@ -662,7 +660,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                 let other = fetch(&sha, &mut known)?;
                 keep_base(dir, o, &p, &sha, &other);
                 if merges_itself(&p) {
-                    let m = merge_format(!base.contains_key(&p), &mine, &other);
+                    let m = merge_format(&mine, &other);
                     if m != mine { folder.write(&p, &m)? }
                     if m != other { push.insert(p.clone(), Some(m)); }
                     out.merged.push(p);
