@@ -318,3 +318,123 @@
 - 网页上要不要隐藏：编辑 › 快速笔记一整组、「复制路径 / 复制相对路径」、「停止同步（本机文件保留）」、⌘O「打开 Markdown 文件」、⇧⌘I「导入文档」；外观预览里的「⌘ N」要不要按平台换成 ⌥⌘N。
 - 网页上「从云端删除」之后浏览器里的副本是该删掉，还是该留着并显示出来（现在是留着但看不见，对应 F7）。
 - 别的设备「全部退出」后，网页要不要立即提示（现在要到下次请求或换页才发现）。
+
+## 第三轮（merge/0.2.2 @8b85be15，staging）
+
+2026-12-05 04:55–07:00（本地），ego lite（taskSpace 36，视口 1410×883）。截图在 `/private/tmp/claude-501/s/448908605560/scratchpad/r3/`（下面只写文件名），B1 的桌面截图在 `…/scratchpad/b1/run*/`。
+
+**build**：本轮开始时第一次打开 staging 拿到的是 wasm `9a9c7efbb6d1`（fix/web-ui-r2 那次部署），测试中途 staging 换成 merge-022 @8b85be15：wasm `quiet_md_bg.4b2abbd0cada`、js `quiet_md.b6ae6e5711a4`、sync-worker `f89a16ab12c3`、SW BUILD `ad77b195b0f2`。D 组和 I 组在新 build 上重测过，下面的结论都以新 build 为准。
+
+**账号和做法**
+- `webreal@example.com`：只读用例（C 组、B4）、A4/A6/A8/A10、H1。
+- `e2e-web-r3-1@example.com`：全新账号，网页上建云端文件夹「E2E 网页三轮」，D、E 组和 I 组在这里做；CLI 克隆到临时目录。
+- `e2e-web-r3-2@example.com`：CLI 先建库「h2」再在网页全新下载（F4），再 `quiet sync logout --everywhere`（A9），F7 也在这个账号上做。
+- 桌面端用 merge-022 编的 `quiet` CLI（临时 `QUIET_MD_HOME` / `QUIET_CLOUD_HOME` / `QUIET_MD_FOLDERS`，`QUIET_CLOUD_API=https://staging.api.quiet.md`，测试登录）；B1 用同一提交的 devtools 版 `quiet_md` 走 harness（临时库，窗口停在屏幕外缘，脚本以 quit 结束，跑完无残留进程）。
+- **离线和 5xx 的做法（D8、I1、I3）**：ego 的网络模拟和 CDP 会话都管不到同步 worker，所以在 worker 自己的 realm 里用 `Runtime.evaluate` 替换 `XMLHttpRequest` / `WebSocket`：离线时 XHR 抛 `NetworkError`、WebSocket 连不上；5xx 时 XHR 不发出、直接返回假的 503/500。I1 在 `Page.reload` 后抢在新 worker 发出第一个 `/v1` 请求前注入（约 43 ms 内，worker 的 resource timing 为空可证）。页面本身同时设 `Network.emulateNetworkConditions` 离线。
+- 拖入用 CDP `Input.dispatchDragEvent`（带真实文件路径），落点准确；第二轮的合成 `drop` 事件 offsetX 会减半，结论不可靠。
+
+**汇总**：59 条里通过 57、失败 1（C5 公式）、需用户本人 1（A2）。第二轮未测的 B1、D8、D9、I1、I3 本轮都测了且通过；第二轮失败的 C6（Mermaid 无字）、D3（粘贴非图片）和部分通过的 A9、F7 都已修好。**新发现 1 个严重问题：文档里有用到 KaTeX_Size1–4 字体的公式（如 `pmatrix`、`cases` 的大括号），滚到时网页版整个应用卡死**（C5）。
+
+### A 加载、登录、退出
+- A1 通过：清空站点数据后 3 秒内出现指南和「登录」。
+- A2 **需用户本人**：点「登录」到了 Google 的账号选择页（ego lite 里已有 Google 会话，不用输密码），但选账号就等于用用户的真实 Google 账号在 staging 授权登录、建账号，按安全规则要用户本人点，停在选择页没继续（A2-0.png）。
+- A3 通过：新账号登录后只有「新建文件夹…」空状态，刷新后也没有「Quiet 指南 · 只在这台电脑上」。
+- A4 通过：已登录刷新，OPFS 文件数 1021 → 1021（457.5 MB），不重新下载（A4-reload.png）。
+- A5 通过：空闲时退出 ≤1 秒回到未登录页。
+- A6 通过：webreal 首次下载进行到约 13 秒（389 个文件、17.8 MB）时退出，约 2–2.8 秒回到未登录页，`quiet/Cloud` 已清空（A6-0…7.png）。
+- A7 通过：退出后 `quiet/Cloud` 删掉，只剩 48 个指南文件；再登录重新下载。
+- A8 通过：设置 › 同步 › 「这个浏览器」的「退出」，0.8 秒内回到未登录页，副本清空（A8-0/1.png）。
+- A9 通过：两支都测了。
+  - 有未上传改动：CLI `logout --everywhere` 后 2 秒内弹出「登录已失效」，有 取消 / 下载这些文件 / 清除 / 重新登录；「下载这些文件」得到 zip，「清除」后清空。
+  - 空闲且停在设置页：约 3 秒内退出，提示「这个浏览器已在别处退出登录…」。
+  - 附注：对话框和 zip 里列出了内部文件 `.quiet/meta/<uuid>/2f.json`、`device.json`；zip 名「Quiet — not uploaded 2026-12-04.zip」用的是 UTC 日期（本地已是 12-05）；退出后侧边栏还显示离线图标。
+- A10 通过：`/account`、`/settings/account` 都打开 设置 › 同步（A10-*.png）。
+
+### B 侧边栏与文件夹
+- B1 通过（附注）：桌面 harness（同一提交、简体中文、`build.py --lang zh` 生成的指南库）和网页未登录时的「Quiet 指南」对比：顶层和子文件夹的名字、顺序一致（欢迎使用 Quiet、文档、Markdown 文件、画板、数据库、日常使用）；设置九页的名字、顺序一致；表格、代码块、分栏排版一致。差异：
+  1. 侧栏顶部两个按钮，桌面在右侧、顺序是「新建文件夹 / 收起侧栏」（设置里是「← / 收起侧栏」），网页在左侧、顺序反过来。网页没有红绿灯，应是有意的。
+  2. 启动时桌面打开「欢迎使用 Quiet」文档，网页打开文件夹页。
+  3. 欢迎页提示里桌面写 ⌘N，网页写 ⌘⌥N（网页有意）。
+  4. 公式：桌面能正常显示整篇「表格、分栏、代码与公式」，网页滚到公式区就卡死（见 C5）。
+- B2 通过（附注）：子文件夹展开、顶层文件夹收起，刷新后都保留（第二轮的问题已修）。但收起后 0.6 秒内就刷新，收起状态会丢；等 3 秒再刷新就保留。
+- B3 通过；B4 通过（Han Meimei ↔ Quiet Notes 切换，B4-qn.png）；B5 通过（「这个文件夹还是空的」）。
+
+### C 文档显示
+- C1 通过：「图片、附件与封面」封面正常（C1-top.png）。
+- C2 通过：正文图片都显示（C2-s*.png）。
+- C3 通过：pdf 卡片 2.47KB；md 预览视图有内容（C1.png）。
+- C4 通过：pdf 在新标签页打开，标签标题是「report-r3.pdf」；右键菜单有「下载」，下载文件名是原名。附注：Chrome PDF 查看器自己的标题栏里还是 blob UUID；PDF 的预览视图只显示一个图标。
+- C5 **失败**：表格、分栏、代码块正常（C5.png、C5-s1/s2.png）。**滚到「常用写法」那张公式表时整个应用卡死**：画面停住，点击、⌘J、滚动都没反应，只能刷新；刷新后再滚到同一处必现（2/2，fz-*.png）。控制台：
+  ```
+  WARN gpui::text_system: failed to load font Font { family: "KaTeX_Size2", … fallbacks: ["PingFang SC"] … }
+  panicked at vendor/zed/crates/gpui/src/text_system.rs:620:13:
+  failed to resolve font 'KaTeX_Size2' or any of the fallbacks: .ZedMono, .ZedSans, Helvetica, …
+  Uncaught RuntimeError: unreachable
+  ```
+  之后每个输入事件都报 `RefCell already borrowed … window.rs:2290 … borrow began at window.rs:2069`（panic 时 draw 还占着借用，wasm 不展开）。原因：`vendor/zed/crates/gpui_wgpu/src/cosmic_text_system.rs` 的 `load_family` 跳过没有字母 `m` 的字体（「编辑器要量 m 的宽度」），KaTeX_Size1–4 只有大号括号等符号，没有 `m`，于是这个 family 一个可用 face 都没有；网页上又没有任何系统后备字体，`text_system.rs:620` 直接 panic。字体本身在 `assets-late.bin` 里（已核对，Size2 11508 字节）。桌面走 CoreText，不受影响（B1 截图里同一篇公式正常）。修法方向：把 KaTeX_Size1–4（以及其他可能缺 `m` 的 KaTeX 字体）加进 `allowed_bad_font_names`，或者网页上 font 解析失败时退回已加载的字体而不是 panic。复现：网页登录任意有指南的库 → 打开「表格、分栏、代码与公式」→ 往下滚到「公式 › 常用写法」。
+- C6 通过：网页新建的 Mermaid（`A[Web] --> B[Cloud]` 等）节点里有文字（中文仍是已知问题）。
+- C7 通过：数据表「Sources 副本」能看、能滚到第 40 行；光标在数据表里按 ⌘J 能弹出搜索（C7*.png，第一、二轮的问题已修）。
+- C8 通过：Quiet Notes › Han Meimei › Blue 的「Blue — Board」图片全部加载（C8-qn-blue.png）；Ctrl+滚轮缩放 121% / 10% 正常（C8-blue-zoom*.png）。文件夹卡片和文件夹页里画板缩略图的图片也显示了（C8-thumb-*.png，第二轮的灰块已修）。顶层「Han Meimei」库里的画板仍是灰块，是测试数据缺 `.assets`（该库 `.assets` 为空），不算问题。
+- C9 通过：「Markdown 示例」正常（C9.png）。
+- C10 通过：标题、链接里的文档图标正确。
+- C11 通过：点「Snow's Broad Street Map, Revisited」链接能跳过去（C11-after.png）。附注：那篇 md 里的图片显示「文件不存在 /Users/sida/Documents/Quiet.md/…」，是测试数据里写死了本机绝对路径，不是网页问题。
+- C12 通过：长指南连续快速滚动没有白屏，5 秒内 rAF 最长间隔 21 ms（C12b-*.png）。
+
+### D 编辑与同步（e2e-web-r3-1）
+- D1 通过：新建、打字、改标题，几秒内上传，刷新后还在。
+- D2 通过：选择框、粘贴、拖入三种方式都能插图片，刷新后还在。选择框插入的保留原名（`56fce33a-picker-red-r3.png`，第二轮的问题已修）；CDP 真实拖入落在拖放点（两段之间），名字 `009668d7-drop-green-r3.png`。附注：粘贴的图片在 `.assets` 里是纯 UUID 名。
+- D3 通过：粘贴 md 文件插入卡片（30 B，第二轮「插入上一张图片」已修）；选择框插 pdf 得到预览视图；右键菜单「下载」能下载 notes-r3.md。
+- D4 通过：移进「子文件夹：图🎉」后图片还在；创建副本得到「副本」；重命名成带 emoji 的长名。
+- D5 通过：删除 → 回收站 → 恢复（有确认）。附注：回收站「位置」对根目录下的文档显示「我的文档」，而不是顶层文件夹名（`src/trash.rs` 的后备值，桌面也一样）。
+- D6 通过：新建、删除文件夹。
+- D7 通过：两个标签页，A 改的 B 在 6 秒内看到，反过来也一样。
+- D8 通过（第一次测）：worker 里断网后编辑已有文档、新建文档、粘贴图片，都没有上传；侧栏出现离线图标，悬停和 设置 › 同步 都写「离线 · 联网后自动补传」。恢复联网后 27 秒（新 build）/ 44 秒（旧 build）内全部补传，CLI 拉下来内容齐全，没丢。
+- D9 通过：⌘Z / ⌘⇧Z 正常。
+- D10 通过：全角冒号、emoji、很长的名字都能建、能同步。
+
+### E 跨端（e2e-web-r3-1 + CLI，staging）
+- E1 通过：网页改动 CLI `sync now` 拉到。
+- E2 通过：CLI 插一行，网页 2 秒内出现，不用刷新。
+- E3 通过：同时改同一段，网页出现「这一段在 sida-m5-pro 上也改过」，「都保留」后两段都在。
+- E4 通过：网页删除后 CLI `quiet trash` 里有。
+- 附注：CLI 不带名字的 `sync now` 现在同步全部（第二轮报错已修）；设备名是「sida-m5-pro」；临时 home 各自有自己的设备 id（第二轮共用真实设备 id 的问题已修）。
+
+### F 设置
+- F1 通过（附注）：九页（通用、外观、编辑、Agent、快捷键、同步、网络与隐私、回收站、关于）都能打开。第二轮列的项已处理：编辑页没有快速笔记；外观预览写 ⌥⌘N；快捷键表没有 ⌘O；文档菜单没有「复制路径」；⇧⌘O 打开「新建文件夹」（云端）对话框，⇧⌘I 打开文件选择框。网页上仍有、意义存疑的见「待决策」。
+- F2 ★ 通过：深色、正文字号大刷新后保留，已改回。
+- F3 ★ 通过：停在设置子页刷新还在原处；← 回到之前的文档。
+- F4 通过：CLI 建的「h2」网页全新下载后「已同步」，OPFS 里没有 conflicts 目录，`format.json` 的 id 不变（`cc30cf4f…`）。
+- F5 通过：设备列表正常。附注：CLI 设备的「上次使用 30 分钟前」不随同步更新；webreal 下挂着多条旧「Chrome on macOS」会话；同一个浏览器在一个库里留了三个网页设备目录（65a93182、65a9f293、f1059d71，都叫 Chrome on macOS）。
+- F6 通过：导出 zip「Quiet export 2026-12-05.zip」，zip 里文件时间是本地时间（第二轮 UTC 的问题已修）。
+- F7 通过：网页上的删除确认框改成网页专用文案（「这个浏览器里的副本也会移除…」），删除后 OPFS 副本确实删了；找回 → 云端的其他文件夹 → 在这个浏览器中打开，名字仍是「F7lib」，不再变成「(2)」。小问题：刚删完列表里写「29 天后彻底删除」，确认框写「30 天」。
+- F8 通过：English 刷新后保留，已切回简体中文。
+
+### G 搜索与导航
+- G1 通过；G2 通过（history.back/forward 和 ⌘[ 跟随文档）；G3 通过（⌥⌘N）。
+
+### H 性能与资源
+- H1：webreal 全新下载，**约 252 秒**到齐，`quiet/Cloud` 729 个文件、454.7 MB，平均约 **1.8 MB/s**（第二轮 232 秒、2.0 MB/s；第一轮 274 秒）。前 20 秒落小文件（339 个、1.3 MB），之后大文件稳定在每 10 秒约 15–30 MB，最后 10 秒一次落下 166 个小文件（H1-done.png）。
+- H2：已下载后刷新约 1 秒可用。
+- H3（部分）：页面 JS 堆 used 89 MB / total 111 MB（webreal 已下载、开过画板之后）；worker 里没有 `performance.memory`，拿不到。
+- H4 通过：本轮开头加载的是旧 build（`9a9c7efbb6d1`），staging 部署后刷新一次就换成新 build，之后不再变。附注：部署切换那一刻第一次装 Service Worker 失败（`Cache.put() encountered a network error`，23 MB 的 wasm），那时断网刷新会落到 Chrome 错误页；正常加载一次后 SW 装好，I1 就正常了。只见到一次，没复现。
+
+### I 异常
+- I1 通过（第一次测）：页面和 worker 都离线时刷新，Service Worker 给出应用，已下载的文档和图片正常显示，状态显示「离线」；设置 › 同步 离线时隐藏云空间和设备列表。
+- I2 通过：粘贴和选择框插入 27 MB 的 png，底部提示「上传图片大小不能超过 20 MB」，没有插入。
+- I3 通过（附注，第一次测）：
+  - 503：显示「离线 · 联网后自动补传」，持续重试，恢复后 19 秒内补传。
+  - 500：前约 60 秒 设置 › 同步 仍写「已同步 · 1 分钟前」，侧栏也没有任何提示，尽管提交一直失败；连续三次失败（退避 20 秒、40 秒）后才显示「需要处理：同步暂停了：injected 500」（直接显示服务器原文）和「再试一次」。服务器恢复后 23 秒自动恢复，虽然写着「暂停」。
+
+### 第三轮新发现
+1. **公式卡死整个网页应用**（C5，严重）。KaTeX_Size1–4 没有 `m` 字形，被 `cosmic_text_system.rs` 的 `load_family` 排除，网页又没有后备字体，`text_system.rs:620` panic，之后所有输入报 `RefCell already borrowed`。复现见 C5。指南「表格、分栏、代码与公式」就能触发，新用户很容易碰到。
+2. 500 类错误前一分钟界面仍显示「已同步」，之后的提示直接显示服务器原文，且写「暂停」实际仍会自动恢复（I3）。
+3. A9 的对话框和下载的 zip 里列出了 `.quiet/meta/…json`、`device.json` 等内部文件；zip 名用 UTC 日期。
+4. 收起顶层文件夹后立刻（<0.6 秒）刷新，收起状态丢失（B2）。
+5. 回收站「位置」对根目录文档显示「我的文档」而不是顶层文件夹名（桌面同样）。
+6. F7 删除后列表「29 天」与确认框「30 天」不一致。
+7. 同一浏览器在一个库里留下多个网页设备目录；CLI 设备「上次使用」不随同步更新（F5）。
+8. 粘贴的图片在 `.assets` 里是纯 UUID 名（D2，选择框和拖入的都保留原名）。
+9. Chrome PDF 查看器标题栏仍是 blob UUID；PDF 预览视图只有图标（C4）。
+
+### 待决策（沿用并更新）
+- 网页上仍显示：顶层文件夹菜单的「停止同步（本机文件保留）」「从侧栏移除」；Agent 设置页（npx skills / CLI 安装说明）；关于 › 「导入最新的开始指南」。要不要在网页上藏起来。
