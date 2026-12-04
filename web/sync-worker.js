@@ -171,7 +171,9 @@ async function handle(m) {
     case "export_unsynced": {
       // A worker can make the link; the page follows it.
       const url = URL.createObjectURL(new Blob([w.unsynced_zip()], { type: "application/zip" }));
-      return post({ t: "download", url, name: `Quiet — not uploaded ${new Date().toISOString().slice(0, 10)}.zip` });
+      // named by the day where the person is, not in UTC
+      const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      return post({ t: "download", url, name: `Quiet — not uploaded ${day}.zip` });
     }
     case "req": return request(m);
   }

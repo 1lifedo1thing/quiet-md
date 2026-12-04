@@ -177,6 +177,9 @@ fn what_would_be_lost_is_known_offline_and_zipped() {
     // The browser's own folders count, the guides don't.
     Dir(local.join("Drafts")).write("a.md", b"draft").unwrap();
     Dir(local.join(fdl_core::guides::folder_name(false))).write("Welcome.xml", b"guide").unwrap();
+    // A library's own records aren't the person's files: neither listed nor zipped.
+    Dir(local.join("Drafts")).write(".quiet/meta/abc/device.json", b"{}").unwrap();
+    s.web.apply(vec![Edit { path: s.web.opened[0].path.join(".quiet/meta/abc/device.json"), ver: 0, bytes: Some(b"{}".to_vec()), dir: false }]).unwrap();
     // Signed out elsewhere: the service says no, the list is the same.
     s.web.http = Arc::new(Cookie { cloud: s.cloud.clone(), token: "qs_revoked".into() });
     assert!(s.web.sync(&s.lib.id, true, None, &|_| {}).signed_out);
