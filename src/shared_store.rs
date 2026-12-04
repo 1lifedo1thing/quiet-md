@@ -79,7 +79,7 @@ impl SharedStore {
         s
     }
     /// After top-level folders came or went: whether there is a top-level folder's look to use.
-    fn folders_changed(&self) { crate::settings::set_has_folders(self.0.borrow().tops.first().is_some()); }
+    fn folders_changed(&self) { crate::settings::set_has_folders(self.0.borrow().tops.first().is_some()); crate::disk_watch::look_again(); }
     pub fn file_task_busy(&self) -> bool { self.1.load(Ordering::Acquire) }
     pub fn begin_file_task(&self) -> Option<FileTaskGuard> {
         self.1.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok().then(|| FileTaskGuard(self.1.clone()))
@@ -109,7 +109,7 @@ impl SharedStore {
         self.folders_changed();
         Ok(())
     }
-    pub fn retry_folder(&self, key: &str) { self.0.borrow_mut().tops.retry(key) }
+    pub fn retry_folder(&self, key: &str) { self.0.borrow_mut().tops.retry(key); crate::disk_watch::look_again(); }
     /// `folders.json` as it is now against the list here: top-level folders another program
     /// (the `quiet` CLI) added there, and the keys of those it removed (`TopFolders::changed_elsewhere`).
     pub fn changed_elsewhere(&self, now: &[fdl_core::top_folders::TopFolderEntry]) -> (Vec<fdl_core::top_folders::TopFolderEntry>, Vec<String>) { self.0.borrow().tops.changed_elsewhere(now) }
@@ -140,7 +140,8 @@ impl SharedStore {
         let back: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_none() && here(&r.path)).map(|r| r.key.clone()).collect();
         for k in &lost { sh.tops.lose(k, crate::settings::tr("文件夹不在原来的位置了", "The folder is no longer where it was").to_string()); sh.entries.retain(|(e, _)| e != k); }
         for k in &back { sh.tops.retry(k); }
-        let back = back.into_iter().filter(|k| sh.tops.store(k).is_some()).collect();
+        let back: Vec<String> = back.into_iter().filter(|k| sh.tops.store(k).is_some()).collect();
+        if !lost.is_empty() || !back.is_empty() { crate::disk_watch::look_again(); }
         (lost, back)
     }
     /// The window's rows from what was last listed, without reading the disk.
@@ -155,6 +156,7 @@ impl SharedStore {
         // Writing `folders.json` points `active_dir` at the first top-level folder; the one in front stays in front.
         let front = sh.active.clone().and_then(|k| sh.tops.folder(&k).filter(|r| r.store.is_some()).map(|r| r.path.clone())).or_else(|| sh.tops.first().map(|r| r.path.clone()));
         if let Some(p) = front { Store::set_active_dir(&p); }
+        crate::disk_watch::look_again();
         r
     }
     /// The top-level folders in the order of `keys` (`TopFolders::arrange`); the one in front stays in front.
@@ -214,6 +216,7 @@ impl SharedStore {
         let mut sh = self.0.borrow_mut();
         let moved = sh.tops.follow_moves();
         if moved.is_empty() { return }
+        crate::disk_watch::look_again();
         if let Some(p) = sh.active.clone().filter(|k| moved.contains(k)).and_then(|k| sh.tops.folder(&k).map(|r| r.path.clone())) { Store::set_active_dir(&p); }
         for k in moved { if !sh.moved.contains(&k) { sh.moved.push(k); } }
     }

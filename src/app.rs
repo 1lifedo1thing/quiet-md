@@ -631,7 +631,13 @@ impl Workspace {
         });
         let p = crate::settings::prefs();
         let (quick_path_field, quick_name_field) = (quick_field("YYYY/MM", &p.quick_note_path, cx), quick_field("YYYYMMDD", &p.quick_note_name, cx));
+        // #497: the disk is looked at when the system says something changed under what the window
+        // shows (`disk_watch`), or after a long fallback; not while the window can't be seen, and at
+        // once when it can again.
+        let watch = crate::disk_watch::Watch::default();
+        let shown = std::rc::Rc::new(std::cell::Cell::new(window.is_visible()));
         let subs = vec![
+            cx.observe_window_visibility(window, { let (poke, shown) = (watch.poker(), shown.clone()); move |_, v, _, _| { shown.set(v.is_visible()); if v.is_visible() { poke() } } }),
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
@@ -731,8 +737,24 @@ impl Workspace {
             let dirs = |cx: &mut AsyncApp| this.update(cx, |w, _| w.store.top_keys_dirs()).unwrap_or_default();
             let (mut folders, mut last) = shape(HashMap::new(), dirs(cx)).await;
             let mut last_file = None;
+            let mut watch = watch;
+            // A look put off (a write on its way, a rename open) is tried again soon.
+            let mut soon = false;
             loop {
-                bg.timer(Duration::from_secs(2)).await;
+                // Every open top-level folder, and the open document's own folder (it may be outside them).
+                let Ok(targets) = this.update(cx, |w, _| {
+                    let mut t: Vec<_> = w.store.top_keys_dirs().into_iter().map(|(_, path)| crate::disk_watch::Target { path, deep: true }).collect();
+                    if let Some(dir) = w.current.as_ref().and_then(|id| w.store.file_path(id)).and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                        && !t.iter().any(|x| dir.starts_with(&x.path)) { t.push(crate::disk_watch::Target { path: dir, deep: false }); }
+                    t
+                }) else { break };
+                watch.follow(targets);
+                // Reported changes leave a look every half minute for what the system can't report (a
+                // folder's parent renamed, `folders.json` moves); without them, every couple of seconds.
+                let fallback = (shown.get() || soon).then(|| Duration::from_secs(if watch.covers() && !soon { 30 } else { 2 }));
+                watch.wait(fallback, &bg).await;
+                let Ok(busy) = this.update(cx, |w, _| w.store.file_task_busy() || w.store.loading() || w.tree_writes_pending()) else { break };
+                soon = busy;
                 // A top-level folder gone from the disk leaves the sidebar (and nothing is written
                 // there any more); one that is back returns.
                 if this.update(cx, |w, cx| { let _s = crate::devtools::span("check-folders"); w.check_folders(cx) }).is_err() { break }
@@ -749,6 +771,7 @@ impl Workspace {
                 if file != last_file {
                     let Ok(settled) = this.update(cx, |w, cx| { let _s = crate::devtools::span("refresh-external"); w.refresh_external(None, cx) }) else { break };
                     last_file = if settled { file } else { None };
+                    soon |= !settled;
                 }
                 if now == last { continue }
                 // Only what changed; a top-level folder just added is listed as it is added.
@@ -758,16 +781,19 @@ impl Workspace {
                     if w.rename.is_some() || w.move_dlg.is_some() || w.store.file_task_busy() || w.store.loading() || w.tree_writes_pending() { return false }
                     w.relist(changed, cx)
                 });
-                match reloaded { Ok(true) => last = now, Ok(false) => {}, Err(_) => break }
+                match reloaded { Ok(true) => last = now, Ok(false) => soon = true, Err(_) => break }
             }
         })
         .detach();
         // 日期提醒: post what fell due since the last look (not what was
         // missed while the app was closed).
+        // #497: until the next one falls due, looked at least every minute (one set meanwhile).
         cx.spawn(async |this, cx| {
             let mut last = crate::time::now_ms() as i64;
             loop {
-                cx.background_executor().timer(Duration::from_secs(15)).await;
+                let Ok(next) = this.update(cx, |w, cx| w.next_reminder(last, cx)) else { break };
+                let wait = next.map_or(60_000, |t| (t - last).clamp(250, 60_000)) as u64;
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
                 let now = crate::time::now_ms() as i64;
                 if this.update(cx, |w, cx| { let _s = crate::devtools::span("reminders"); w.check_reminders(last, now, cx) }).is_err() {
                     break;
@@ -1286,6 +1312,8 @@ impl Workspace {
             && self.document_peers(previous, window, cx).is_empty() { self.store.forget_loaded(previous); }
         self.editor = Some(editor);
         self.current = Some(id.to_string());
+        // A document from outside the top-level folders: the disk loop follows its folder too.
+        if let Some(path) = self.store.file_path(id) && !self.store.top_dirs().iter().any(|d| path.starts_with(d)) { crate::disk_watch::look_again(); }
         // Pasted images, 数据库 and 画板 belong to this document's top-level folder, and it has its own look.
         if self.store.set_active(id) { cx.defer(crate::settings::top_switched); }
         // Web images pasted earlier whose download landed after it closed (#220).
@@ -1721,6 +1749,15 @@ impl Workspace {
             let _ = this.update(cx, |w, cx| w.flush(cx));
         }));
         cx.notify();
+    }
+
+    /// When the soonest reminder after `from` is due, in `check_reminders`' terms.
+    fn next_reminder(&self, from: i64, cx: &App) -> Option<i64> {
+        let open = self.editor.as_ref().map(|e| e.read(cx).core.doc.reminders());
+        self.entries.iter().flat_map(|e| match &open {
+            Some(rs) if self.current.as_deref() == Some(e.id.as_str()) => rs.iter().filter(|r| r.should_notify && r.notify > from).map(|r| r.notify).min(),
+            _ => e.reminders.iter().filter(|r| r.should_notify && r.notify > from).map(|r| r.notify).min(),
+        }).min()
     }
 
     fn check_reminders(&mut self, from: i64, to: i64, cx: &mut Context<Self>) {

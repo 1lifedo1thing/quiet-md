@@ -18,6 +18,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// How long a caret blinks after the last thing done at it (`Editor::restart_blink`).
+const BLINK_FOR: Duration = Duration::from_secs(10);
+
 pub enum EditorEvent {
     Changed,
     /// ⌘S: write to disk now instead of waiting for the autosave debounce.
@@ -417,7 +420,11 @@ impl Editor {
             f.placeholder_color = theme::ta(0xbb, 0xbf, 0xc4, 1.);
             f
         });
+        let focus = cx.focus_handle().tab_stop(true);
         let mut subs = vec![
+            // the caret blinks only while it is focused in the front window (`restart_blink`)
+            cx.on_focus(&focus, window, |e, window, cx| e.restart_blink(window, cx)),
+            cx.observe_window_activation(window, |e, window, cx| { e.restart_blink(window, cx); cx.notify(); }),
             cx.subscribe_in(&number_field, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 if !matches!(this.menu, Some(Menu::OrderedNumber { edit: true, .. })) { return }
                 match ev {
@@ -478,7 +485,7 @@ impl Editor {
         subs.extend(rm_subs);
         let mut e = Editor {
             core: Core::new(doc),
-            focus: cx.focus_handle().tab_stop(true),
+            focus: focus.clone(),
             cache: Default::default(),
             block_bounds: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
@@ -621,21 +628,33 @@ impl Editor {
             self.blink = None;
             return;
         }
+        // #497: only a caret the user is typing at blinks, in the focused editor of the front
+        // window, and only for BLINK_FOR after the last keystroke, click or caret move (GTK's
+        // cursor-blink-timeout; Windows stops a caret after 5 s). Then, and anywhere else, it
+        // stays still and no timer runs: each blink draws the window and wakes the app twice a
+        // second. Typing, a click, focus or the window coming back starts it again.
+        if !self.blinks(window) {
+            self.blink = None;
+            return;
+        }
+        let since = web_time::Instant::now();
         self.blink = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                let ok = this.update_in(cx, |e, window, cx| {
-                    if e.focus.is_focused(window) {
-                        e.caret_visible = !e.caret_visible;
-                        cx.notify();
-                    }
+                let go_on = this.update_in(cx, |e, window, cx| {
+                    let on = e.blinks(window) && since.elapsed() < BLINK_FOR;
+                    e.caret_visible = !e.caret_visible || !on;
+                    cx.notify();
+                    on
                 });
-                if ok.is_err() {
+                if !go_on.unwrap_or(false) {
                     break;
                 }
             }
         }));
     }
+
+    fn blinks(&self, window: &Window) -> bool { window.is_window_active() && self.focus.is_focused(window) }
 
     /// Markdown parsing allocates fresh block ids. Prefer the same paragraph
     /// near its old position, then fall back to that position in the new file.

@@ -13,7 +13,7 @@ use gpui::{prelude::FluentBuilder, *};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 // ---- preferences
 
@@ -327,6 +327,7 @@ pub(crate) fn top_switched(cx: &mut App) {
     let now = prefs();
     if (now.theme_id(), &now.doc_family) == (before.theme_id(), &before.doc_family) && themes::dir() == *THEMES_DIR.lock().unwrap() { return }
     *THEMES_DIR.lock().unwrap() = themes::dir();
+    crate::disk_watch::look_again();
     themes::load(&now.theme_id(), themes::all_loaded(), || cx.text_system().all_font_names());
     check_fonts(cx);
     for w in cx.windows() {
@@ -524,16 +525,25 @@ fn open_in_editor(p: &std::path::Path, cx: &mut App) {
     cx.open_url(&format!("file://{}", p.display()));
 }
 
-/// Theme files are watched: saving one in an editor redraws at once.
+/// Theme files are watched: saving one in an editor redraws at once. One watch for the app, every
+/// window redrawn (#497: through `disk_watch`; where the system can't report changes, a look every
+/// 0.8 s as before).
 pub(crate) fn watch_themes(cx: &mut Context<Workspace>) {
-    static LAST: Mutex<Option<Vec<(std::path::PathBuf, web_time::SystemTime, u64)>>> = Mutex::new(None);
-    *LAST.lock().unwrap() = Some(themes::stamp());
-    cx.spawn(async |this, cx| loop {
-        cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) { return }
+    let mut last = themes::stamp();
+    let mut watch = crate::disk_watch::Watch::default();
+    cx.spawn(async move |_, cx| loop {
+        // The folder may not be there yet (no theme of the user's): its parent says when it is.
+        // It moves with the top-level folder in front, which wakes the loop (`disk_watch::look_again`).
+        let dir = themes::dir();
+        let target = if dir.exists() { Some(dir) } else { dir.parent().map(|p| p.to_path_buf()) };
+        watch.follow(target.map(|path| crate::disk_watch::Target { path, deep: false }).into_iter().collect());
+        watch.wait((!watch.covers()).then_some(std::time::Duration::from_millis(800)), cx.background_executor()).await;
         let now = cx.background_executor().spawn(async { themes::stamp() }).await;
-        let changed = { let mut l = LAST.lock().unwrap(); let c = l.as_ref() != Some(&now); *l = Some(now); c };
-        if changed && this.update(cx, |w, cx| w.reload_themes(cx)).is_err() { break }
-        if this.upgrade().is_none() { break }
+        if now == last { continue }
+        last = now;
+        cx.update(|cx| for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) { let _ = w.update(cx, |w, _, cx| w.reload_themes(cx)); });
     }).detach();
 }
 

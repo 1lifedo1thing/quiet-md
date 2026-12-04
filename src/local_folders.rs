@@ -330,13 +330,19 @@ impl Workspace {
 /// thread; a test run's fixed list (`QUIET_MD_HOME`) follows nothing.
 pub(crate) fn follow_folder_list(cx: &mut App) {
     if cfg!(target_family = "wasm") { return }
+    // #497: read when the system says its folder changed (`disk_watch`); where it can't say, every
+    // couple of seconds as before. A look put off (a write on its way) is retried as soon.
+    let mut watch = crate::disk_watch::Watch::default();
+    let mut retry = false;
     cx.spawn(async move |cx| loop {
-        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+        if let Some(dir) = fdl_core::top_folders::TopFolders::list_file().parent() { watch.follow(vec![crate::disk_watch::Target { path: dir.to_path_buf(), deep: false }]); }
+        watch.wait((retry || !watch.covers()).then_some(std::time::Duration::from_secs(2)), cx.background_executor()).await;
+        retry = false;
         let Some(now) = cx.background_executor().spawn(async { fdl_core::top_folders::TopFolders::listed_now() }).await else { continue };
         cx.update(|cx| {
             let _s = crate::devtools::span("folders-json");
             let mut store = cx.global::<crate::shared_store::SharedStore>().clone();
-            if store.file_task_busy() || store.loading() { return }
+            if store.file_task_busy() || store.loading() { retry = true; return }
             let (added, removed) = store.changed_elsewhere(&now);
             if added.is_empty() && removed.is_empty() { return }
             let windows: Vec<WindowHandle<Workspace>> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect();
@@ -347,7 +353,7 @@ pub(crate) fn follow_folder_list(cx: &mut App) {
             for k in &removed {
                 // Every window lets go of what it shows from there (saved first; the next look retries meanwhile).
                 let left: Vec<bool> = windows.iter().map(|h| h.update(cx, |w, _, cx| w.leave_folder(k, cx, |_, _, _| {})).unwrap_or(true)).collect();
-                if !left.iter().all(|l| *l) { crate::logging::write(&format!("folders.json: {k} waits for a window ({left:?})")); continue }
+                if !left.iter().all(|l| *l) { crate::logging::write(&format!("folders.json: {k} waits for a window ({left:?})")); retry = true; continue }
                 if let Err(e) = store.remove_folder(k) { crate::logging::write(&format!("folders.json: could not remove {k}: {e:#}")); }
                 gone = true;
             }

@@ -133,7 +133,9 @@ pub(super) struct CdUi {
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// The duration list, then the time panel's hour and minute columns.
     lists: [ScrollHandle; 3],
-    _tick: Task<()>,
+    /// Runs only while a countdown is on screen (#497): drawing one starts it (`R::countdown`).
+    ticking: Rc<std::cell::Cell<bool>>,
+    tick: RefCell<Option<Task<()>>>,
 }
 
 impl CdUi {
@@ -176,14 +178,6 @@ impl CdUi {
                 })
             })
             .collect();
-        let tick = cx.spawn(async |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                if this.update(cx, |e, cx| e.tick_countdowns(cx)).is_err() {
-                    break;
-                }
-            }
-        });
         let ui = CdUi {
             hover: None,
             palette: None,
@@ -196,7 +190,8 @@ impl CdUi {
             last: HashMap::new(),
             bounds: Rc::default(),
             lists: std::array::from_fn(|_| ScrollHandle::new()),
-            _tick: tick,
+            ticking: Rc::default(),
+            tick: RefCell::new(None),
         };
         (ui, subs)
     }
@@ -228,6 +223,19 @@ impl R<'_> {
         let now = crate::time::now_ms();
         if !self.ghost {
             ed.cd.drawn.borrow_mut().insert(id, Instant::now());
+            if !ed.cd.ticking.replace(true) {
+                let ticking = ed.cd.ticking.clone();
+                *ed.cd.tick.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        // stops once no countdown was drawn for a while (scrolled away, deleted)
+                        if !this.update(cx, |e, cx| e.tick_countdowns(cx)).unwrap_or(false) {
+                            break;
+                        }
+                    }
+                    ticking.set(false);
+                }));
+            }
         }
         let left = c.remaining(now);
         let parts = [left / 86_400, left / 3600 % 24, left / 60 % 60, left % 60];
@@ -429,11 +437,13 @@ impl Editor {
 
     /// Redraws on-screen countdowns when a digit changes, and shows
     /// 倒计时已结束 when one reaches zero.
-    fn tick_countdowns(&mut self, cx: &mut Context<Self>) {
+    /// False once no countdown was drawn for a while: the tick stops until one is drawn again.
+    fn tick_countdowns(&mut self, cx: &mut Context<Self>) -> bool {
         let now = crate::time::now_ms();
         let recent: Vec<BlockId> = {
             let mut drawn = self.cd.drawn.borrow_mut();
             drawn.retain(|_, t| t.elapsed() < Duration::from_secs(5));
+            if drawn.is_empty() { return false }
             drawn.iter().filter(|(_, t)| t.elapsed() < Duration::from_millis(1500)).map(|(id, _)| *id).collect()
         };
         let (mut dirty, mut ended) = (false, false);
@@ -452,6 +462,7 @@ impl Editor {
         if dirty {
             cx.notify();
         }
+        true
     }
 
     // ---- 倒计时设置
