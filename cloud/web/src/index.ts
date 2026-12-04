@@ -41,7 +41,7 @@ const WEB_LIFETIME = 30 * DAY;
 const RECENT = 10 * 60_000;
 /**
  * Signing out (from the client or from a page) and deleting the account leave nothing of the
- * account in this browser (a shared computer): the client's copies (OPFS), the sidebar's picture
+ * account in this browser (a shared computer): the client's copies (OPFS), the sidebar's and the window's pictures
  * and the account row (localStorage), the service worker's and the HTTP cache's files.
  */
 const CLEAR_SITE = '"cache", "storage"';
@@ -84,11 +84,13 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/auth/sign-out" && m === "POST") return signOut(req, env);
   if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
 
-  const s = await session(req, env);
   // The site is the web client (§12), signed in or not (signed out it opens on this browser's
-  // folders and offers to sign in). The start page is for a sign-in that went wrong or that
-  // another page asked for (`next`), and for a site without the client built.
-  if (p === "/") return (!url.searchParams.has("error") && !url.searchParams.has("next") && (await client(req, url, env, !!s))) || home(url, env);
+  // folders and offers to sign in): sent without looking up the session first, which it doesn't
+  // need. The start page is for a sign-in that went wrong or that another page asked for
+  // (`next`), and for a site without the client built.
+  if (p === "/" && !url.searchParams.has("error") && !url.searchParams.has("next")) { const c = await client(req, url, env, async () => !!(await session(req, env))); if (c) return c; }
+  const s = await session(req, env);
+  if (p === "/") return home(url, env);
   if (!p.startsWith("/settings/account")) return page({ title: "Not found", narrow: true, status: 404, signedIn: !!s }, `<h1>Not found</h1><p class="lede">There's no page here. <a href="/">Go to the start.</a></p>`);
   if (!s) return m === "GET" ? redirect(`/?next=${encodeURIComponent(p)}`) : redirect("/");
 
@@ -241,10 +243,10 @@ async function signOut(req: Request, env: Env): Promise<Response> {
  * X-Quiet-Shell). Its other files are under names by their content: in /a/, which the edge
  * serves itself (wrangler.jsonc, public/_headers), and in /z/, compressed(). Null: not built.
  */
-async function client(req: Request, url: URL, env: Env, signedIn: boolean): Promise<Response | null> {
+async function client(req: Request, url: URL, env: Env, signedIn: () => Promise<boolean>): Promise<Response | null> {
   if (req.method !== "GET" && req.method !== "HEAD") return null;
   const r = await env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), { method: req.method }));
-  if (!r.ok) return signedIn ? page({ title: "Not available", narrow: true, status: 503, signedIn }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. Your account is <a href="/settings/account">here</a>.</p>`) : null;
+  if (!r.ok) return (await signedIn()) ? page({ title: "Not available", narrow: true, status: 503, signedIn: true }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. Your account is <a href="/settings/account">here</a>.</p>`) : null;
   const out = new Response(r.body, { status: 200, headers: { ...APP_SECURITY, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Quiet-Shell": "1" } });
   return out;
 }

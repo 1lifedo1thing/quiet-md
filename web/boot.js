@@ -44,31 +44,58 @@ async function download(bar) {
   return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
 }
 
-/** The sidebar's picture for the next visit's skeleton, when src/web.rs `snap_tick` asks: read off the
- * canvas inside the task that drew the frame, the only time a GPU canvas still holds it. */
+/** Pictures for the next visit's skeleton, when src/web.rs `snap_tick` asks: read off the canvas inside
+ * the task that drew the frame, the only time a GPU canvas still holds it. The sidebar's (`quiet.snap`),
+ * and the whole window's (`quiet.full`): with the window at the same size, the next visit shows that at
+ * once, before the editor has even downloaded, and the editor's first frame takes its place. */
 function keepPictures() {
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (cb) => raf((t) => { cb(t); if (window.quietSnapWanted) picture(); });
 }
 function picture() {
   const want = window.quietSnapWanted, c = document.querySelector("canvas");
+  if (window.quietNoPictures) { window.quietSnapWanted = null; return; }
   if (!c?.clientWidth) return;
   window.quietSnapWanted = null;
   const k = c.width / c.clientWidth, w = Math.round(want.side * k), h = c.height;
   const snap = { v: 1, side: want.side, foot: want.foot, dark: want.dark, dpr: k, vh: c.clientHeight };
   try {
+    // A frame the editor didn't draw reads empty: wait for one it does.
+    const probe = document.createElement("canvas"); probe.width = 48; probe.height = 30;
+    const pg = probe.getContext("2d", { willReadFrequently: true });
+    pg.drawImage(c, 0, 0, 48, 30);
+    const thumb = pg.getImageData(0, 0, 48, 30).data;
+    let ink = false; for (let i = 3; i < thumb.length; i += 4) if (thumb[i]) { ink = true; break; }
+    if (!ink) { window.quietSnapWanted = want; return; }
+    if (want.full) fullPicture(c, k, want.dark, thumb);
+    if (!want.side_too) return;
     if (w) {
       const o = document.createElement("canvas"); o.width = w; o.height = h;
-      const g = o.getContext("2d", { willReadFrequently: true });
-      g.drawImage(c, 0, 0, w, h, 0, 0, w, h);
-      // A frame the editor didn't draw reads empty: wait for one it does.
-      const px = g.getImageData(0, 0, w, h).data;
-      let ink = false; for (let i = 3; i < px.length; i += 4) if (px[i]) { ink = true; break; }
-      if (!ink) { window.quietSnapWanted = want; return; }
+      o.getContext("2d").drawImage(c, 0, 0, w, h, 0, 0, w, h);
       snap.url = o.toDataURL("image/webp", 0.92);
     }
-    localStorage.setItem("quiet.snap", JSON.stringify(snap));
+    if (!window.quietNoPictures) localStorage.setItem("quiet.snap", JSON.stringify(snap));
   } catch (e) { console.warn("sidebar picture", e); }
+}
+/** The whole window, copied now (still in the frame's task) and encoded off the main thread; skipped when
+ * it looks as it did at the last one (`thumb`, a 48×30 reading of it). */
+let lastThumb = null, encoding = false;
+function fullPicture(c, k, dark, thumb) {
+  if (encoding || typeof OffscreenCanvas === "undefined") return;
+  if (lastThumb && lastThumb.length === thumb.length) { let d = 0; for (let i = 0; i < thumb.length; i++) d += Math.abs(thumb[i] - lastThumb[i]); if (d < 600) return; }
+  lastThumb = thumb;
+  const o = new OffscreenCanvas(c.width, c.height);
+  o.getContext("2d").drawImage(c, 0, 0);
+  const meta = { v: 1, w: c.clientWidth, h: c.clientHeight, dpr: k, dark };
+  encoding = true;
+  // Half resolution on a sharp screen: a few hundred KB, enough for the moment it shows.
+  const s = k > 1.5 ? 0.6 : 1, small = new OffscreenCanvas(Math.round(c.width * s), Math.round(c.height * s));
+  const g = small.getContext("2d"); g.imageSmoothingQuality = "high"; g.drawImage(o, 0, 0, small.width, small.height);
+  small.convertToBlob({ type: "image/webp", quality: 0.82 })
+    .then((b) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); }))
+    .then((url) => { if (!window.quietNoPictures && String(url).startsWith("data:image/webp")) try { localStorage.setItem("quiet.full", JSON.stringify({ ...meta, url })); } catch { localStorage.removeItem("quiet.full"); } })
+    .catch((e) => console.warn("window picture", e))
+    .finally(() => { encoding = false; });
 }
 
 /** The window as the editor will draw it, until it does (src/web.rs calls `quietDrawn`): the sidebar as
@@ -84,6 +111,21 @@ function skeleton() {
     const face = new FontFace("QuietInter", `url(${A[`fonts/Inter-${f}.ttf`]})`, { weight: String(wt) }); document.fonts.add(face); face.load().catch(() => {});
   }
   const root = el("div", "sk"); root.id = "skeleton";
+  const dark0 = matchMedia("(prefers-color-scheme: dark)").matches;
+  // The whole window as it was at the end of the last visit, when it is the same size now: shown at
+  // once, and the editor's first frame (the same picture, live) takes its place without a fade.
+  let full = null;
+  try { full = JSON.parse(localStorage.getItem("quiet.full") || "null"); } catch {}
+  if (full?.v === 1 && full.w === innerWidth && full.h === innerHeight && Math.abs(full.dpr - devicePixelRatio) < 0.01 && full.dark === dark0 && String(full.url).startsWith("data:image/webp")) {
+    root.classList.add("full");
+    const img = el("img"); img.alt = ""; img.setAttribute("elementtiming", "quiet-picture"); img.src = full.url; img.decoding = "sync";
+    const track = el("div", "track"), bar = el("i"); track.append(bar);
+    root.append(img, track);
+    document.body.prepend(root);
+    performance.mark("quiet-picture");
+    window.quietDrawn = () => { window.quietDrawn = null; root.remove(); };
+    return bar;
+  }
   const side = el("div", "side");
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   // The sidebar's width as src/sidebar.rs `sidebar_w` clamps it in this window.

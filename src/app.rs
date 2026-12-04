@@ -2406,7 +2406,7 @@ impl Render for Workspace {
         crate::loading::drawn(cx);
         // The web page's skeleton goes once the sidebar is drawn as it will stay (not its loading rows).
         #[cfg(target_family = "wasm")]
-        if !crate::loading::phase(cx).moving() || crate::loading::remote(cx) { crate::web::DRAWN.store(true, std::sync::atomic::Ordering::Relaxed); }
+        if !crate::loading::phase(cx).moving() || crate::loading::remote(cx) { crate::web::drawn(); }
         #[cfg(target_family = "wasm")] self.note_snap(window, cx);
         let load = crate::loading::phase(cx);
         if load.moving() { window.request_animation_frame(); }

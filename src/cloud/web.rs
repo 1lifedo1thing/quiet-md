@@ -416,9 +416,11 @@ fn save_as(url: &str, name: &str) {
 
 fn sign_out_now() {
     let Some(w) = web_sys::window() else { return };
-    // The account row and the sidebar's picture (its folders' and files' names) go too; the
+    // The account row and the pictures of the sidebar and the window (names, the note) go too; the
     // sign-out's Clear-Site-Data takes the rest, and these where a browser doesn't honour it.
-    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); let _ = s.remove_item("quiet.snap"); }
+    // web/boot.js keeps no more pictures from here on (one being encoded is dropped).
+    let _ = Reflect::set(&w, &"quietNoPictures".into(), &true.into());
+    if let Ok(Some(s)) = w.local_storage() { let _ = s.remove_item("quiet.shell"); let _ = s.remove_item("quiet.snap"); let _ = s.remove_item("quiet.full"); }
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     let p = w.fetch_with_str_and_init("/auth/sign-out", &init);

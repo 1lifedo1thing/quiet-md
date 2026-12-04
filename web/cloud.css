@@ -6,6 +6,7 @@ canvas { display: block; width: 100%; height: 100%; outline: none; }
 #status:empty { display: none; }
 .sk { position: fixed; inset: 0; z-index: 1; display: flex; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Inter, sans-serif; transition: opacity 0.3s ease; --grey: rgba(31, 34, 37, 0.07); --light: rgba(255, 255, 255, 0.75); --person: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='9' cy='6' r='2.75'/%3E%3Cpath d='M3.9 14.5C3.9 11.7 6.15 10.25 9 10.25S14.1 11.7 14.1 14.5'/%3E%3C/svg%3E"); --updown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='5.75 11.5 9 14.75 12.25 11.5'/%3E%3Cpolyline points='5.75 6.5 9 3.25 12.25 6.5'/%3E%3C/svg%3E"); }
 .sk.out { opacity: 0; pointer-events: none; }
+.sk.full > img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 /* Laid out as src/sidebar.rs draws it, measured off the editor's frame at 1280×800: the header's two
    buttons centred 24 down at 32 and 66, a folder's heading every 30 + 1 + 12 (ROW_H, ROW_GAP, TOP_GAP) from 44,
    its name 8 in from SB_X in SemiBold #333739 (Theme::sidebar_section) with a 12px chevron after it. */
