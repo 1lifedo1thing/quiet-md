@@ -40,17 +40,17 @@
 
 ## 3. Google Cloud（console.cloud.google.com › APIs & Services › Credentials）
 
-1. 项目选 **quiet-516421**（桌面客户端 `314653000605-…` 所在的那个）。
-2. 左栏 **Clients** › **+ Create client** › Application type 选 **iOS** › Name `Quiet iOS` › Bundle ID 填 `com.s1dashu.quietmd`（App Store ID 可留空，Team ID 填 `9UXM7M6CX5`）› Create。
-3. 复制得到的 **Client ID**（形如 `314653000605-xxxx.apps.googleusercontent.com`，不是密钥，可以进仓库），填进 `packaging/ios/Config/Base.xcconfig` 的 `GOOGLE_IOS_CLIENT_ID = ` 后面，提交。
-4. 把同一个 Client ID 发给同步线会话，由网页会话加进三个环境的 `GOOGLE_CLIENT_IDS`（否则服务端会拒收 iOS 拿到的 id token）。
+1. ~~项目选 **quiet-516421**，建 iOS 客户端（Bundle ID `com.s1dashu.quietmd`，Team `9UXM7M6CX5`）~~ **已代办（2026-12-04）**：Client ID `314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com`。
+2. ~~填进 `packaging/ios/Config/Base.xcconfig` 的 `GOOGLE_IOS_CLIENT_ID`~~ **已填**；回调 scheme 是它的反转 `com.googleusercontent.apps.314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff`，由登录弹窗（ASWebAuthenticationSession）接住，不用另注册 URL Type。
+3. ~~把 Client ID 加进服务端 `GOOGLE_CLIENT_IDS`~~ 网页会话在加；加好之前真机上 Google 登录会被服务端拒收。
+4. **你本人在真机上点一次 Google 登录**确认能进（会话不代点）。
 5. OAuth consent screen 若还在 Testing 状态，要 Publish App 改成 In production，否则只有测试用户能登录。
 
 ## 4. 服务端（网页会话做，需要你提供密钥）
 
 - `POST /v1/auth/apple` 已上 staging 和 prod（feat/cloud-web-client b8c700d8）：aud = `com.s1dashu.quietmd`，nonce = sha256hex(原文)。
 - 删号撤销 Apple 授权：等第 1 节第 2 步的三个 secret 配好就生效。
-- `GOOGLE_CLIENT_IDS` 加上 iOS 客户端 ID（第 3 节第 4 步）。
+- `GOOGLE_CLIENT_IDS` 加上 iOS 客户端 ID（第 3 节第 3 步，网页会话在做）。
 
 ## 5. 出包和上传（你的 Mac，Xcode 已登录团队账号）
 
