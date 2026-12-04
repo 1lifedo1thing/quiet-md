@@ -140,7 +140,7 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
             .into_any_element();
     }
     let query = v.aux.read(cx).query().trim().to_lowercase();
-    let shown: Vec<&SelectOption> = f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query)).collect();
+    let shown: Vec<&SelectOption> = f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query) || fdl_core::spell::matches(&o.name, &query)).collect();
     let exact = f.opts.options.iter().any(|o| o.name.to_lowercase() == query);
     let mut list = crate::design::scroll::make_room(div().id("tb-select-list").max_h(px(280.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-select-list")).flex().flex_col(), "tb-select-list", crate::design::menu::PAD);
     for o in shown {
@@ -243,7 +243,7 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
     let mut shown = 0;
     for o in &other.records {
         let title = other.title(o);
-        if !query.is_empty() && !title.to_lowercase().contains(&query) { continue; }
+        if !query.is_empty() && !title.to_lowercase().contains(&query) && !fdl_core::spell::matches(&title, &query) { continue; }
         // a table can be long: the search narrows it
         shown += 1;
         if shown > 200 { break; }

@@ -762,7 +762,7 @@ fn arrange(term: &str, others: bool, families: &[String], downloads: &[&'static 
     let sort_key = |(f, d): &(String, Option<&'static fd::Entry>)| { let i = font_info(f, *d); (order.iter().position(|c| *c == i.class), rank(&i, lang), d.is_some(), crate::font_classes::known_rank(f), name(f, *d).to_lowercase()) };
     let term = term.trim().to_lowercase();
     if !term.is_empty() {
-        let mut hits: Vec<_> = all.into_iter().filter(|(f, d)| f.to_lowercase().contains(&term) || d.is_some_and(|d| d.zh.to_lowercase().contains(&term) || d.en.to_lowercase().contains(&term))).collect();
+        let mut hits: Vec<_> = all.into_iter().filter(|(f, d)| f.to_lowercase().contains(&term) || fdl_core::spell::matches(f, &term) || d.is_some_and(|d| d.zh.to_lowercase().contains(&term) || fdl_core::spell::matches(&d.zh, &term) || d.en.to_lowercase().contains(&term))).collect();
         hits.sort_by_cached_key(sort_key);
         return hits.iter().map(|(f, d)| font(f, *d, true)).collect();
     }

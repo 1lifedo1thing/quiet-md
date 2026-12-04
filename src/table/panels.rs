@@ -336,7 +336,7 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
     let others: Vec<&&Field> = fields.iter().filter(|f| Some(f.id) != primary && carried.is_none_or(|(id, _)| f.id != id)).collect();
     let gap = || div().flex_none().h(px(34.)).mx(px(4.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::fill_hover());
     for f in fields.iter() {
-        if !query.is_empty() && !f.name.to_lowercase().contains(&query) { continue; }
+        if !query.is_empty() && !f.name.to_lowercase().contains(&query) && !fdl_core::spell::matches(&f.name, &query) { continue; }
         any = true;
         let (fid, first, hidden) = (f.id, Some(f.id) == primary, view.opts.hidden.contains(&f.id));
         if carried.is_some_and(|(id, _)| id == fid) { continue; }

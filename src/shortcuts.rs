@@ -681,7 +681,7 @@ impl Workspace {
         let mut groups: Vec<Vec<AnyElement>> = (0..GROUPS.len()).map(|_| vec![]).collect();
         for (id, title, key) in rows(cx).into_iter().filter(|(id, _, _)| !is_global(id)) {
             let Some((g, zh, en)) = info(&id) else { continue };
-            if !q.is_empty() && ![zh.to_lowercase(), en.to_lowercase(), pretty(&key).to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q)) { continue; }
+            if !q.is_empty() && ![zh.to_lowercase(), en.to_lowercase(), pretty(&key).to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q)) && !fdl_core::spell::matches(zh, &q) { continue; }
             let recording = self.shortcut_recording.as_ref() == Some(&id);
             let error = self.shortcut_error.as_ref().filter(|(e, _)| *e == id).map(|(_, m)| m.clone());
             let is_custom = customized.contains(&id);
@@ -705,7 +705,7 @@ impl Workspace {
         let global = global_key();
         let last = key_of(cx, LAST_ID);
         let toggle = key_of(cx, TOGGLE_ID);
-        let matches = |zh: &str, en: &str, key: &str| q.is_empty() || [zh.to_lowercase(), en.to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q));
+        let matches = |zh: &str, en: &str, key: &str| q.is_empty() || [zh.to_lowercase(), en.to_lowercase(), key.to_lowercase()].iter().any(|s| s.contains(&q)) || fdl_core::spell::matches(zh, &q);
         let show_global = cfg!(target_os = "macos") && (matches("快速新建笔记", "Quick note", &pretty(&global)) || matches("打开上次使用的文档", "Open last used document", &pretty(&last)) || matches("显示 / 隐藏 Quiet", "Show / hide Quiet", &pretty(&toggle)));
         let empty = empty && !show_global;
         let global_row = |id: &'static str, n: u32, title: &'static str, key: String, default: &'static str, cx: &mut Context<Self>| {

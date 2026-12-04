@@ -401,7 +401,7 @@ enum Choice { New, Note(String) }
 /// notes whose titles have it, by title.
 fn choices(index: &HashMap<String, NoteInfo>, query: &str, new: bool) -> Vec<Choice> {
     let query = query.trim().to_lowercase();
-    let mut notes: Vec<(&String, &NoteInfo)> = index.iter().filter(|(_, n)| query.is_empty() || n.title.to_lowercase().contains(&query)).collect();
+    let mut notes: Vec<(&String, &NoteInfo)> = index.iter().filter(|(_, n)| query.is_empty() || (n.title.to_lowercase().contains(&query) || fdl_core::spell::matches(&n.title, &query))).collect();
     notes.sort_by(|a, b| field::text_cmp(&a.1.title, &b.1.title).then(a.0.cmp(b.0)));
     new.then_some(Choice::New).into_iter().chain(notes.into_iter().take(200).map(|(rel, _)| Choice::Note(rel.clone()))).collect()
 }
