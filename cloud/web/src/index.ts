@@ -1,6 +1,7 @@
 // Worker "web" (app.quiet.md), lane L2 of docs/design/cloud-sync.md §14:
-// signing in on the web (§4.3), the web client at / (§12) with the account
-// page under it (/settings/account, §0.2), privacy, terms, status, and the
+// signing in on the web (§4.3), the web client at / (§12), whose Settings ›
+// Sync is the account (§0.2: the old /account… and /settings/account open it,
+// and its 注销 posts to /settings/account/delete), privacy, terms, status, and the
 // page the desktop shows when its sign-in is done.
 //
 // Signing in: Google's authorization code flow with PKCE (S256), state and
@@ -37,6 +38,8 @@ const SESSION = "__Host-quiet_session";
 const OAUTH = "__Host-quiet_oauth";
 const DAY = 86_400_000;
 const WEB_LIFETIME = 30 * DAY;
+/** The client opened to Settings › Sync, where the account is. */
+const SYNC = "/?settings=sync";
 /** Deleting the account wants a sign-in this recent (§10). */
 const RECENT = 10 * 60_000;
 /**
@@ -67,7 +70,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p.startsWith("/z/")) return (await compressed(req, url, env)) ?? new Response("Not found", { status: 404, headers: SECURITY });
   // Addresses of before the web client was the site: the client's first home, the account page's.
   if (p === "/app" || p === "/app/" || p === "/app/index.html") return redirect(`/${url.search}`);
-  if (p === "/account" || p.startsWith("/account/")) return m === "GET" ? redirect(`/settings${p}${url.search}`) : redirect("/settings/account");
+  // The account is Settings › Sync in the client: the account page's addresses (and older ones) open there.
+  if (m === "GET" && (p === "/account" || p.startsWith("/account/") || p === "/settings/account" || p === "/settings/account/")) return redirect(SYNC);
   if (m === "POST" && !sameOrigin(req, url)) return page({ title: "Not allowed", narrow: true, status: 403 }, `<h1>Not allowed</h1><p class="lede">That request didn't come from this site.</p>`);
   if (m !== "GET" && m !== "HEAD" && m !== "POST") return new Response("Method not allowed", { status: 405, headers: SECURITY });
 
@@ -94,34 +98,13 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (!p.startsWith("/settings/account")) return page({ title: "Not found", narrow: true, status: 404, signedIn: !!s }, `<h1>Not found</h1><p class="lede">There's no page here. <a href="/">Go to the start.</a></p>`);
   if (!s) return m === "GET" ? redirect(`/?next=${encodeURIComponent(p)}`) : redirect("/");
 
-  if (p === "/settings/account" && m === "GET") return account(url, env, s);
-  let r: RegExpMatchArray | null;
-  if (m === "POST" && (r = p.match(/^\/settings\/account\/libraries\/([a-z0-9_]+)\/(delete|undelete)$/))) {
-    const res = r[2] === "delete" ? await env.INTERNAL.deleteLibrary(s.user, r[1]) : await env.INTERNAL.undeleteLibrary(s.user, r[1]);
-    return redirect(`/settings/account?msg=${res.ok ? (r[2] === "delete" ? "deleted" : "undeleted") : "not_found"}`);
-  }
-  if (m === "POST" && p === "/settings/account/export") {
-    const form = await req.formData();
-    const res = await env.INTERNAL.startExport(s.user, form.get("history") === "1");
-    return redirect(`/settings/account?msg=${res.ok ? "export_started" : res.code === "rate_limited" ? "export_limit" : "error"}#export`);
-  }
-  if (m === "GET" && (r = p.match(/^\/settings\/account\/export\/([a-z0-9_]+)\/download$/))) {
-    const res = await env.INTERNAL.exportStatus(s.user, r[1]);
-    if (!res.ok || !res.value.url) return redirect("/settings/account?msg=export_gone#export");
-    return new Response(null, { status: 302, headers: { Location: res.value.url, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store" } });
-  }
-  // Ending sign-ins (§4.2): one device's, or every one. When this browser's own ends with them, its
-  // copies go too, as on signing out.
-  if (m === "POST" && (r = p.match(/^\/settings\/account\/sessions\/(all|[0-9a-f]{16})\/sign-out$/))) {
-    const res = await env.INTERNAL.revokeSessions(s.user, r[1] === "all" ? null : r[1], s.hash);
-    if (res.ok && res.value.current) return redirect(`/?msg=${r[1] === "all" ? "signed_out_everywhere" : "signed_out"}`, { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
-    return redirect(`/settings/account?msg=${res.ok ? "session_ended" : res.code === "not_found" ? "session_gone" : "error"}#devices`);
-  }
+  // Deleting the account (from the client's Settings › Sync, which posts here): with a sign-in this
+  // recent, else Google again first and back to Settings › Sync to confirm once more.
   if (m === "POST" && p === "/settings/account/delete") {
-    if (Date.now() - s.created > RECENT) return redirect("/settings/account?msg=reauth#delete");
+    if (Date.now() - s.created > RECENT) return redirect(`/auth/google?next=${encodeURIComponent(SYNC)}`);
     const form = await req.formData();
     const res = await env.INTERNAL.deleteAccount(s.user, String(form.get("confirm") ?? ""));
-    if (!res.ok) return redirect(`/settings/account?msg=${res.code === "bad_request" ? "confirm_mismatch" : "error"}#delete`);
+    if (!res.ok) return redirect(SYNC);
     return redirect("/settings/account/deleted", { "Set-Cookie": clear(SESSION), "Clear-Site-Data": CLEAR_SITE });
   }
   return page({ title: "Not found", narrow: true, status: 404, signedIn: true }, `<h1>Not found</h1>`);
@@ -246,7 +229,7 @@ async function signOut(req: Request, env: Env): Promise<Response> {
 async function client(req: Request, url: URL, env: Env, signedIn: () => Promise<boolean>): Promise<Response | null> {
   if (req.method !== "GET" && req.method !== "HEAD") return null;
   const r = await env.ASSETS.fetch(new Request(new URL("/index.html", url.origin), { method: req.method }));
-  if (!r.ok) return (await signedIn()) ? page({ title: "Not available", narrow: true, status: 503, signedIn: true }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. Your account is <a href="/settings/account">here</a>.</p>`) : null;
+  if (!r.ok) return (await signedIn()) ? page({ title: "Not available", narrow: true, status: 503, signedIn: true }, `<h1>Quiet on the web isn't here yet</h1><p class="lede">Please use the Quiet app for now. You can manage your account in the app, under Settings › Sync.</p>`) : null;
   const out = new Response(r.body, { status: 200, headers: { ...APP_SECURITY, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Quiet-Shell": "1" } });
   return out;
 }
@@ -328,74 +311,6 @@ function closedBeta(env: Env): Response {
     <h1>Quiet sync is in a closed beta</h1>
     <p class="lede">${h(ERRORS.closed_beta)} The Quiet app works fully without it: your notes are files on your computer.</p></div>
     <div class="card center"><p>${again}</p><p class="muted"><a href="https://quiet.md">Get Quiet</a></p></div>`);
-}
-
-async function account(url: URL, env: Env, s: Session): Promise<Response> {
-  const [me, libs, exps, sess] = await Promise.all([env.INTERNAL.me(s.user), env.INTERNAL.libraries(s.user), env.INTERNAL.exports(s.user), env.INTERNAL.sessions(s.user, s.hash)]);
-  if (!me.ok || !libs.ok || !exps.ok || !sess.ok) return page({ title: "Account", signedIn: true, status: 503 }, `<h1>Account</h1><p class="note err">Your account couldn't be loaded. Please try again in a moment.</p>`);
-  const m: Me = me.value, { libraries, deleted } = libs.value as { libraries: Library[]; deleted: DeletedLibrary[] }, exports: Export[] = exps.value;
-  const t = Date.now();
-  const u = m.usage, pct = (n: number) => `${Math.min(100, (n / Math.max(1, u.quota)) * 100).toFixed(2)}%`;
-  const free = Math.max(0, u.quota - u.current - u.history);
-  const avatar = s.picture ? `<span class="avatar"><img src="${h(s.picture)}" alt="" referrerpolicy="no-referrer"></span>` : `<span class="avatar">${h((s.name || s.email).slice(0, 1).toUpperCase())}</span>`;
-  const running = exports.some((e) => e.status === "running");
-  const recent = t - s.created <= RECENT;
-
-  const libList = libraries.length ? `<ul class="list">${libraries.map((l) => `
-      <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">${bytes(l.bytes)} · ${l.files.toLocaleString("en")} file${l.files === 1 ? "" : "s"} · ${l.head ? `synced ${ago(l.updated, t)}` : "not synced yet"}</div></div>
-      <a class="btn" href="/?library=${encodeURIComponent(l.id)}">Open</a>
-      <form method="post" action="/settings/account/libraries/${h(l.id)}/delete"><button class="btn danger">Delete from cloud</button></form></li>`).join("")}</ul>`
-    : `<p class="muted">No folders in the cloud yet. Turn on sync for a folder in the Quiet app.</p>`;
-  const delList = deleted.length ? `<h2 style="margin-top:20px">Recently deleted</h2><ul class="list">${deleted.map((l) => `
-      <li><div class="grow"><div class="name">${h(l.name)}</div><div class="muted">Deleted ${date(l.deleted)} · removed for good on ${date(l.purge_at)}</div></div>
-      <form method="post" action="/settings/account/libraries/${h(l.id)}/undelete"><button class="btn">Bring back</button></form></li>`).join("")}</ul>` : "";
-  const signins: Signin[] = sess.value;
-  const kind = { app: "Quiet app", cli: "Command line", web: "Web" } as Record<string, string>;
-  const devList = `<ul class="list">${signins.map((d) => `
-      <li><div class="grow"><div class="name">${h(d.device_name || kind[d.kind] || d.kind)}${d.current ? ` <span class="badge">This browser</span>` : ""}</div><div class="muted">${h([kind[d.kind] ?? d.kind, d.app_version && `Quiet ${d.app_version}`].filter(Boolean).join(" · "))} · signed in ${date(d.created)} · last used ${ago(d.last_seen, t)}</div></div>
-      <form method="post" action="/settings/account/sessions/${h(d.id)}/sign-out"><button class="btn">Sign out</button></form></li>`).join("")}</ul>`;
-  const expList = exports.length ? `<ul class="list">${exports.slice(0, 5).map((e) => {
-    const what = `${e.history ? "All files and history" : "Current files"} · started ${ago(e.created, t)}`;
-    const state = e.status === "running" ? `<span class="badge warn">Preparing…</span>`
-      : e.status === "ready" ? `<a class="btn primary" href="/settings/account/export/${h(e.id)}/download">Download ${bytes(e.bytes)}</a>`
-      : `<span class="muted">${{ downloaded: "Downloaded", expired: "Expired", failed: "Failed, please try again" }[e.status as string] ?? h(e.status)}</span>`;
-    const sub = e.status === "ready" && e.expires ? `<div class="muted">${e.files.toLocaleString("en")} files · one download, until ${time(e.expires)}</div>` : "";
-    return `<li><div class="grow"><div>${what}</div>${sub}</div>${state}</li>`;
-  }).join("")}</ul>` : "";
-
-  return page({ title: "Your account · Quiet", signedIn: true, refresh: running ? 5 : undefined, noindex: true }, `
-    <h1>Your account</h1>
-    ${note(url.searchParams.get("msg"))}
-    <section class="card"><div class="row">${avatar}<div class="grow"><div class="name">${h(s.name || s.email)} <span class="badge">Beta</span></div><div class="muted">${h(s.email)} · signed in with Google</div></div></div></section>
-
-    <section class="card"><h2>Cloud space</h2>
-      <div class="bar" role="img" aria-label="${bytes(u.current + u.history)} of ${bytes(u.quota)} used"><i class="cur" style="width:${pct(u.current)}"></i><i class="his" style="width:${pct(u.history)}"></i></div>
-      <div class="legend"><span><b class="cur"></b>Current files ${bytes(u.current)}</span><span><b class="his"></b>Older versions ${bytes(u.history)}</span><span>${bytes(free)} free of ${bytes(u.quota)}</span></div>
-    </section>
-
-    <section class="card"><h2>Folders in the cloud</h2>${libList}${delList}</section>
-
-    <section class="card" id="devices"><h2>Where you're signed in</h2>
-      <p class="muted">Signing a device out stops it syncing until someone signs in there again. Its folders stay on it.</p>
-      ${devList}
-      <form method="post" action="/settings/account/sessions/all/sign-out" style="margin-top:12px"><button class="btn danger">Sign out everywhere</button></form>
-    </section>
-
-    <section class="card" id="export"><h2>Export your data</h2>
-      <p class="muted">A zip of every folder as it is now, optionally with every older version. You get one download, for 24 hours.</p>
-      <form method="post" action="/settings/account/export" class="row" style="margin-top:12px">
-        <label class="check"><input type="checkbox" name="history" value="1"> Include older versions</label>
-        <button class="btn"${running ? " disabled" : ""}>Make an export</button>
-      </form>${expList}
-    </section>
-
-    <section class="card danger-zone" id="delete"><h2>Delete your account</h2>
-      <p class="muted">Signs you out everywhere and deletes all your folders in the cloud, their history and your account within 24 hours. This can't be undone. The files on your computers stay.</p>
-      ${recent ? `<form method="post" action="/settings/account/delete" style="margin-top:12px">
-        <p><label for="confirm">Type <strong>${h(s.email)}</strong> to confirm</label></p>
-        <div class="row"><div class="grow"><input type="email" id="confirm" name="confirm" autocomplete="off" required></div><button class="btn danger solid">Delete account</button></div>
-      </form>` : `<p><a class="btn danger" href="/auth/google?next=${encodeURIComponent("/settings/account#delete")}">Sign in again to delete</a></p>`}
-    </section>`, { "Cache-Control": "no-store" });
 }
 
 async function legal(req: Request, env: Env, title: string, body: string): Promise<Response> {

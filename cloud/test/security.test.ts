@@ -225,31 +225,28 @@ describe("sessions per device", () => {
     for (const t of [a, b]) expect((await call(t, "GET", "/v1/me")).status).toBe(401);
   });
 
-  it("shows the account page's devices, signs one out, and signing out everywhere clears this browser", async () => {
+  it("lists the devices to the web client, signs one out, and signing out everywhere clears this browser", async () => {
     const email = "webdevices@example.com";
     const app = await signIn(email);
     const cookie = await webSignIn(email);
-    const get = async () => (await web.fetch(new Request(`${WEB}/settings/account`, { headers: { Cookie: cookie } }), webEnv())).text();
-    const html = await get();
-    expect(html).toContain("Where you're signed in");
-    expect(html).toContain("This browser");
-    expect(html).toContain("Sign out everywhere");
-    const ids = [...html.matchAll(/sessions\/([0-9a-f]{16})\/sign-out/g)].map((x) => x[1]);
-    expect(ids.length).toBe(2);
-    const post = (path: string) => web.fetch(new Request(`${WEB}${path}`, { method: "POST", headers: { Cookie: cookie, Origin: WEB }, redirect: "manual" }), webEnv());
-    // Not this browser: the page comes back without it, the app is signed out.
-    const appId = ((await (await call(app, "GET", "/v1/sessions")).json() as any).sessions as any[]).find((s) => s.current).id;
-    const one = await post(`/settings/account/sessions/${appId}/sign-out`);
-    expect(one.headers.get("Location")).toContain("msg=session_ended");
-    expect(one.headers.get("Clear-Site-Data")).toBeNull();
+    const v1 = (method: string, path: string, origin = WEB) => SELF.fetch(`${WEB}${path}`, { method, headers: { Cookie: cookie, Origin: origin, "Quiet-Protocol": "1" } });
+    const list = (await (await v1("GET", "/v1/sessions")).json() as any).sessions as any[];
+    expect(list.length).toBe(2);
+    expect(list.filter((s) => s.current).length).toBe(1);
+    // Not this browser: the app is signed out, this browser isn't.
+    const appId = list.find((s) => !s.current).id;
+    expect((await v1("DELETE", `/v1/sessions/${appId}`)).status).toBe(200);
     expect((await call(app, "GET", "/v1/me")).status).toBe(401);
-    // From another site: refused.
-    const forged = await web.fetch(new Request(`${WEB}/settings/account/sessions/all/sign-out`, { method: "POST", headers: { Cookie: cookie, Origin: "https://evil.example" }, redirect: "manual" }), webEnv());
+    expect((await v1("GET", "/v1/me")).status).toBe(200);
+    // From another site: the cookie isn't taken, nothing ended.
+    expect((await v1("DELETE", "/v1/sessions", "https://evil.example")).status).toBe(401);
+    const forged = await web.fetch(new Request(`${WEB}/settings/account/delete`, { method: "POST", headers: { Cookie: cookie, Origin: "https://evil.example", "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ confirm: email }), redirect: "manual" }), webEnv());
     expect(forged.status).toBe(403);
-    const all = await post("/settings/account/sessions/all/sign-out");
-    expect(all.headers.get("Location")).toContain("msg=signed_out_everywhere");
-    expect(all.headers.get("Clear-Site-Data")).toBe('"cache", "storage"');
-    expect(all.headers.get("Set-Cookie")).toContain("Max-Age=0");
+    expect((await v1("GET", "/v1/me")).status).toBe(200);
+    // Everywhere: every session ends, then this browser signs out and its copies go.
+    expect(await (await v1("DELETE", "/v1/sessions")).json()).toEqual({ revoked: 1, current: true });
+    const out = await web.fetch(new Request(`${WEB}/auth/sign-out`, { method: "POST", headers: { Cookie: cookie, Origin: WEB }, redirect: "manual" }), webEnv());
+    expect(out.headers.get("Set-Cookie")).toContain("Max-Age=0");
     expect((await SELF.fetch(`${WEB}/v1/me`, { headers: { Cookie: cookie, "Quiet-Protocol": "1" } })).status).toBe(401);
   });
 });

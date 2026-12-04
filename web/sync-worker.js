@@ -17,9 +17,14 @@
 // another device moved the head (polling every 60 s while it's down); when the
 // tab comes forward; hourly; and after a failure, when the engine says.
 //
+// Memory: the folders' big files (pictures, attachments, anything from BIG up) aren't held here.
+// They stay in OPFS, read when the engine asks for one (quietRead, synchronous: FileReaderSync on
+// the File last written), and let go of again once written there; the page gets pictures as
+// `lazy` and reads those it shows from OPFS itself.
+//
 // web/build-cloud.sh renames the files by content: the two names below are rewritten with them.
 
-import init, { QuietSync, seed, seed_dir } from "./quiet_sync.js";
+import init, { QuietSync, seed, seed_backed, seed_dir, evict } from "./quiet_sync.js";
 
 const STEP = 3000, QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
 /** The copies' folder in OPFS. */
@@ -36,6 +41,19 @@ const queue = [];        // libraries with a first download to go on with, the s
 const fetching = new Set(); // libraries the page shows loading until their first step
 let stepping = false;    // a step is waiting its turn
 let chain = Promise.resolve();
+/** Files left in OPFS, not held (`seed_backed` / `evict`): path → File as last written. */
+const kept = new Map();
+const BIG = 32 * 1024;
+/** What may be left there: the folders' files (the engine's own records are small and read often). */
+const keepable = (path, len) => len >= BIG && (path.startsWith("/Cloud/") || path.startsWith("/Local/"));
+
+/** The engine's loader for a file left in OPFS (crates/web-sync `load`). */
+self.quietRead = (path) => {
+  const f = kept.get(path);
+  if (!f) return null;
+  try { return new Uint8Array(new FileReaderSync().readAsArrayBuffer(f)); }
+  catch (e) { console.warn("opfs read", path, e); return null; }
+};
 
 /** One thing at a time: wasm calls block, OPFS writes wait their turn. */
 const later = (f) => (chain = chain.then(f).catch((e) => { console.error(e); }));
@@ -61,17 +79,14 @@ async function folderOf(path, create) {
   return [d, name];
 }
 
-/** A library's pictures: left for after the window opens (the page reads those it shows from OPFS itself). */
-const later_read = (path) => path.startsWith("/Cloud/") && path.includes("/.assets/");
-
-/** Every file kept in OPFS back into memory, but the pictures: those go into `deferred` as [path, File]. */
-async function loadAll(deferred, dir = opfs, prefix = "") {
+/** Every file kept in OPFS back into memory, but the big ones: those are only listed (`kept`). */
+async function loadAll(dir = opfs, prefix = "") {
   let n = 0;
   for await (const [name, h] of dir.entries()) {
     const path = `${prefix}/${name}`;
-    if (h.kind === "directory") { seed_dir(path); n += await loadAll(deferred, h, path); continue; }
+    if (h.kind === "directory") { seed_dir(path); n += await loadAll(h, path); continue; }
     const f = await h.getFile();
-    if (later_read(path)) deferred.push([path, f]);
+    if (keepable(path, f.size)) { kept.set(path, f); seed_backed(path, f.size, f.lastModified); }
     else seed(path, new Uint8Array(await f.arrayBuffer()), f.lastModified);
     n++;
   }
@@ -84,6 +99,18 @@ async function writeFile(path, bytes) {
   // A worker's synchronous handle: in every browser that has OPFS (createWritable came later to Safari).
   const h = await f.createSyncAccessHandle();
   try { h.truncate(0); h.write(bytes, { at: 0 }); h.flush(); } finally { h.close(); }
+  return f.getFile();
+}
+
+/** `path` was just written (`file`, `len` bytes): a big one is let go of here. */
+function written(path, file, len) {
+  if (keepable(path, len)) { kept.set(path, file); if (!evict(path, len)) kept.delete(path); }
+  else kept.delete(path);
+}
+
+/** `path` (a file or a folder) is gone from OPFS. */
+function unkept(path) {
+  for (const k of [...kept.keys()]) if (k === path || k.startsWith(path + "/")) kept.delete(k);
 }
 
 async function removePath(path) {
@@ -93,12 +120,12 @@ async function removePath(path) {
 
 /** What the engine changed: into OPFS, and to the page what it should have. */
 async function flush() {
-  const t = w.take();
+  const t = w.take(!!opfs);
   if (opfs) for (const f of t.persist) {
     try {
       if (f.dir) await folderOf(f.path + "/x", true);
-      else if (f.bytes) await writeFile(f.path, f.bytes);
-      else await removePath(f.path);
+      else if (f.bytes) written(f.path, await writeFile(f.path, f.bytes), f.bytes.length);
+      else { await removePath(f.path); unkept(f.path); }
     } catch (e) { console.warn("opfs", f.path, e); }
   }
   if (ready && t.page.length) sendFiles(t.page);
@@ -156,7 +183,8 @@ async function forget() {
   libs.clear();
   queue.length = 0;
   w.forget_all();
-  w.take();
+  w.take(false);
+  kept.clear();
   if (opfs) { try { const root = await navigator.storage.getDirectory(); await root.removeEntry(ROOT, { recursive: true }); } catch {} }
   return post({ t: "forgotten" });
 }
@@ -202,20 +230,17 @@ async function request(m) {
 
 async function start(requested) {
   await init({ module_or_path: new URL("./quiet_sync_bg.wasm", import.meta.url) });
-  let kept = 0;
-  const deferred = [];
+  let n = 0;
   try {
     const root = await navigator.storage.getDirectory();
     opfs = await root.getDirectoryHandle(ROOT, { create: true });
     // Ask to keep the copies when the browser is short of space.
     navigator.storage.persist?.().catch(() => {});
-    kept = await loadAll(deferred);
+    n = await loadAll();
   } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
   w = new QuietSync(location.origin, deviceName());
-  // With copies here, the window opens on them at once; who is signed in comes after. The
-  // pictures come into memory after that and before anything syncs (a sync reads the folders whole).
-  if (kept) open_window(true, deferred.map(([p]) => p));
-  for (const [p, f] of deferred) seed(p, new Uint8Array(await f.arrayBuffer()), f.lastModified);
+  // With copies here, the window opens on them at once; who is signed in comes after.
+  if (n) open_window(true);
   const b = JSON.parse(w.boot());
   if (b.error) {
     // Signed out: the app opens on what is here (folders of this browser, the guides) and syncs
@@ -244,10 +269,9 @@ async function start(requested) {
   setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
 }
 
-/** The page gets every file and opens its window; `early`: before asking who is signed in; `lazy`: pictures it reads from OPFS. */
-function open_window(early, lazy = []) {
-  sendFiles(w.all());
-  if (lazy.length) post({ t: "lazy", paths: lazy });
+/** The page gets every file (pictures as `lazy`: it reads those from OPFS) and opens its window; `early`: before asking who is signed in. */
+function open_window(early) {
+  sendFiles(w.all(!!opfs));
   post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
   ready = true;
 }

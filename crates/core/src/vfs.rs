@@ -150,7 +150,7 @@ pub fn lazy(path: &Path) -> bool {
 }
 
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, set_fetcher, lazy_under, journal, take_journal, unjournaled};
+pub use mem::{add_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -159,7 +159,9 @@ pub fn seed(path: &Path, bytes: Vec<u8>) {
     let _ = write(path, bytes);
 }
 
-#[cfg(target_family = "wasm")]
+// Also built for the tests on the desktop, which try it directly (`mem::tests`).
+#[cfg(any(target_family = "wasm", test))]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod mem {
         use std::collections::BTreeMap;
     use std::ffi::OsString;
@@ -168,7 +170,9 @@ mod mem {
     use std::sync::{Arc, LazyLock, Mutex};
     use web_time::SystemTime;
 
-    enum Node { Dir(SystemTime), File(Arc<Mutex<Vec<u8>>>, SystemTime) }
+    /// `Backed`: a file whose bytes stay where the loader reads them (the sync worker's OPFS
+    /// copy), `key` there, `len` long; read each time it's asked for, held only once written to.
+    enum Node { Dir(SystemTime), File(Arc<Mutex<Vec<u8>>>, SystemTime), Backed { key: PathBuf, len: u64, at: SystemTime } }
 
     static NODES: LazyLock<Mutex<BTreeMap<PathBuf, Node>>> = LazyLock::new(|| Mutex::new(BTreeMap::from([(PathBuf::from("/"), Node::Dir(SystemTime::now()))])));
 
@@ -185,6 +189,35 @@ mod mem {
     }
     fn not_found(p: &Path) -> io::Error { io::Error::new(io::ErrorKind::NotFound, format!("{}: not found", p.display())) }
     fn with<R>(f: impl FnOnce(&mut BTreeMap<PathBuf, Node>) -> R) -> R { f(&mut NODES.lock().unwrap()) }
+    static LOADER: Mutex<Option<fn(&Path) -> Option<Vec<u8>>>> = Mutex::new(None);
+    /// Reads a backed file's bytes by its key, synchronously.
+    pub fn set_loader(f: fn(&Path) -> Option<Vec<u8>>) { *LOADER.lock().unwrap() = Some(f); }
+    fn load(key: &Path) -> io::Result<Vec<u8>> {
+        let f = *LOADER.lock().unwrap();
+        f.and_then(|f| f(key)).ok_or_else(|| io::Error::other(format!("{}: couldn't be read", key.display())))
+    }
+    /// A file left where the loader reads it (`key`, `len` bytes, changed at `ms` since 1970), unnoted.
+    pub fn seed_backed(path: &Path, key: &Path, len: u64, ms: u64) {
+        let p = norm(path);
+        let at = web_time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        if let Some(d) = p.parent() { let _ = unjournaled(|| create_dir_all(d)); }
+        with(|m| { m.insert(p.clone(), Node::Backed { key: key.to_path_buf(), len, at }); });
+        arrived(&p);
+    }
+    /// A file held in memory, `len` long, now kept by the loader as `path`: let go of its bytes.
+    /// Not if it changed meanwhile (another length) or is open. One backed already (moved here)
+    /// is read from here from now on.
+    pub fn evict(path: &Path, len: u64) -> bool {
+        let p = norm(path);
+        with(|m| {
+            if let Some(Node::Backed { key, len: l, .. }) = m.get_mut(&p) { if *l != len { return false } *key = p.clone(); return true }
+            let Some(Node::File(d, at)) = m.get(&p) else { return false };
+            if Arc::strong_count(d) > 1 || d.lock().unwrap().len() as u64 != len { return false }
+            let at = *at;
+            m.insert(p.clone(), Node::Backed { key: p, len, at });
+            true
+        })
+    }
     fn parent_is_dir(m: &BTreeMap<PathBuf, Node>, p: &Path) -> bool {
         p.parent().is_none_or(|d| matches!(m.get(d), Some(Node::Dir(_))))
     }
@@ -223,7 +256,7 @@ mod mem {
 
     // Lazy files (pictures): known by path, fetched the first time something
     // asks about them. Until they arrive they don't exist (`pending` is true).
-    enum Lazy { Remote(String), Loading }
+    enum Lazy { Remote(String), Loading(String) }
     static LAZY: LazyLock<Mutex<BTreeMap<PathBuf, Lazy>>> = LazyLock::new(Default::default);
     static FETCHER: Mutex<Option<fn(PathBuf, String)>> = Mutex::new(None);
 
@@ -235,8 +268,8 @@ mod mem {
         let p = norm(p);
         let mut lazy = LAZY.lock().unwrap();
         let start = match lazy.get_mut(&p) {
-            Some(l @ Lazy::Remote(_)) => match std::mem::replace(l, Lazy::Loading) { Lazy::Remote(url) => Some(url), Lazy::Loading => None },
-            Some(Lazy::Loading) => None,
+            Some(l @ Lazy::Remote(_)) => { let Lazy::Remote(url) = l else { unreachable!() }; let url = url.clone(); *l = Lazy::Loading(url.clone()); Some(url) }
+            Some(Lazy::Loading(_)) => None,
             None => return false,
         };
         drop(lazy);
@@ -245,9 +278,11 @@ mod mem {
     }
     pub(super) fn set_time(p: &Path, at: SystemTime) -> io::Result<()> {
         let p = norm(p);
-        with(|m| match m.get_mut(&p) { Some(Node::File(_, t) | Node::Dir(t)) => { *t = at; Ok(()) } None => Err(not_found(&p)) })
+        with(|m| match m.get_mut(&p) { Some(Node::File(_, t) | Node::Dir(t) | Node::Backed { at: t, .. }) => { *t = at; Ok(()) } None => Err(not_found(&p)) })
     }
     pub(super) fn lazy(p: &Path) -> bool { LAZY.lock().unwrap().contains_key(&norm(p)) }
+    /// Where a lazy file not here yet is fetched from.
+    pub fn lazy_url(p: &Path) -> Option<String> { LAZY.lock().unwrap().get(&norm(p)).map(|(Lazy::Remote(u) | Lazy::Loading(u))| u.clone()) }
     fn arrived(p: &Path) { LAZY.lock().unwrap().remove(p); }
     /// The lazy files under `dir` (itself included), not fetched yet.
     pub fn lazy_under(dir: &Path) -> Vec<PathBuf> { let d = norm(dir); LAZY.lock().unwrap().keys().filter(|k| k.starts_with(&d)).cloned().collect() }
@@ -278,6 +313,7 @@ mod mem {
         with(|m| match m.get(&p) {
             Some(Node::Dir(t)) => Ok(Metadata { kind: FileType { dir: true }, len: 0, modified: *t }),
             Some(Node::File(d, t)) => Ok(Metadata { kind: FileType { dir: false }, len: d.lock().unwrap().len() as u64, modified: *t }),
+            Some(Node::Backed { len, at, .. }) => Ok(Metadata { kind: FileType { dir: false }, len: *len, modified: *at }),
             None => Err(not_found(&p)),
         })
     }
@@ -290,11 +326,13 @@ mod mem {
 
     pub fn read<P: AsRef<Path>>(p: P) -> io::Result<Vec<u8>> {
         let p = norm(p.as_ref());
-        with(|m| match m.get(&p) {
-            Some(Node::File(d, _)) => Ok(d.lock().unwrap().clone()),
-            Some(Node::Dir(_)) => Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")),
-            None => Err(not_found(&p)),
-        })
+        let key = with(|m| match m.get(&p) {
+            Some(Node::File(d, _)) => Err(Ok(d.lock().unwrap().clone())),
+            Some(Node::Backed { key, .. }) => Ok(key.clone()),
+            Some(Node::Dir(_)) => Err(Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory"))),
+            None => Err(Err(not_found(&p))),
+        });
+        match key { Ok(k) => load(&k), Err(r) => r }
     }
     pub fn read_to_string<P: AsRef<Path>>(p: P) -> io::Result<String> {
         String::from_utf8(read(p)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -326,7 +364,7 @@ mod mem {
             for a in p.ancestors().collect::<Vec<_>>().into_iter().rev() {
                 match m.get(a) {
                     Some(Node::Dir(_)) => {}
-                    Some(Node::File(..)) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
+                    Some(Node::File(..) | Node::Backed { .. }) => return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory")),
                     None => { note(a); m.insert(a.to_path_buf(), Node::Dir(SystemTime::now())); }
                 }
             }
@@ -335,9 +373,11 @@ mod mem {
     }
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
-        arrived(&p);
+        // One not fetched yet is gone too (and so goes from the copy elsewhere).
+        let was_lazy = LAZY.lock().unwrap().remove(&p).is_some();
         with(|m| match m.get(&p) {
-            Some(Node::File(..)) => { m.remove(&p); note(&p); Ok(()) }
+            Some(Node::File(..) | Node::Backed { .. }) => { m.remove(&p); note(&p); Ok(()) }
+            None if was_lazy => { note(&p); Ok(()) }
             Some(Node::Dir(_)) => Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")),
             None => Err(not_found(&p)),
         })
@@ -368,8 +408,19 @@ mod mem {
         let (from, to) = (norm(from.as_ref()), norm(to.as_ref()));
         if from == to { return metadata(&from).map(|_| ()) }
         with(|m| {
-            if !m.contains_key(&from) { return Err(not_found(&from)) }
             if !parent_is_dir(m, &to) { return Err(not_found(&to)) }
+            // A file not fetched yet: it is fetched from where it was until the copy elsewhere has it here.
+            if !m.contains_key(&from) {
+                let mut lazy = LAZY.lock().unwrap();
+                let Some(l) = lazy.remove(&from) else { return Err(not_found(&from)) };
+                let url = match l { Lazy::Remote(u) | Lazy::Loading(u) => u };
+                m.remove(&to);
+                lazy.insert(to.clone(), Lazy::Remote(url));
+                drop(lazy);
+                note(&from);
+                note(&to);
+                return Ok(())
+            }
             let mut moved: Vec<(PathBuf, Node)> = Vec::new();
             let keys: Vec<PathBuf> = std::iter::once(from.clone()).chain(children(m, &from).cloned()).collect();
             for k in keys {
@@ -382,15 +433,15 @@ mod mem {
                 for k in gone { m.remove(&k); }
             }
             for (k, n) in moved { m.insert(k, n); }
-            // Lazy files go along; one fetched from where it is (its path as the url) is then
-            // fetched from where it went.
+            // Lazy files go along, still fetched from where they were (`lazy_url`: the copy
+            // elsewhere is told to take them from there, and then they are fetched from here).
             let mut lazy = LAZY.lock().unwrap();
             let keys: Vec<PathBuf> = lazy.keys().filter(|k| k.starts_with(&from)).cloned().collect();
             for k in keys {
                 let rest = k.strip_prefix(&from).unwrap();
                 let at = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
-                let l = match lazy.remove(&k).unwrap() { Lazy::Remote(u) if Path::new(&u) == k => Lazy::Remote(at.to_string_lossy().into_owned()), l => l };
-                lazy.insert(at, l);
+                let url = match lazy.remove(&k).unwrap() { Lazy::Remote(u) | Lazy::Loading(u) => u };
+                lazy.insert(at, Lazy::Remote(url));
             }
             drop(lazy);
             note(&from);
@@ -399,6 +450,14 @@ mod mem {
         })
     }
     pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
+        // A file not fetched yet: the copy is one too, from the same place (nothing read here).
+        let (f, t) = (norm(from.as_ref()), norm(to.as_ref()));
+        if !with(|m| m.contains_key(&f)) && let Some(url) = lazy_url(&f) {
+            with(|m| { if !parent_is_dir(m, &t) { return Err(not_found(&t)) } m.remove(&t); Ok(()) })?;
+            LAZY.lock().unwrap().insert(t.clone(), Lazy::Remote(url));
+            note(&t);
+            return Ok(0)
+        }
         let data = read(from)?;
         let n = data.len() as u64;
         write(to, data)?;
@@ -443,6 +502,11 @@ mod mem {
         pub fn create_new(&mut self, v: bool) -> &mut Self { self.create_new = v; self }
         pub fn open<P: AsRef<Path>>(&self, p: P) -> io::Result<File> {
             let p = norm(p.as_ref());
+            // A backed file opened: held from now on (it may be written to).
+            if let Some((key, at)) = with(|m| match m.get(&p) { Some(Node::Backed { key, at, .. }) => Some((key.clone(), *at)), _ => None }) {
+                let bytes = if self.truncate { Vec::new() } else { load(&key)? };
+                with(|m| { if matches!(m.get(&p), Some(Node::Backed { .. })) { m.insert(p.clone(), Node::File(Arc::new(Mutex::new(bytes)), at)); } });
+            }
             let data = with(|m| -> io::Result<Arc<Mutex<Vec<u8>>>> {
                 match m.get(&p) {
                     Some(Node::File(d, _)) => {
@@ -451,6 +515,7 @@ mod mem {
                         Ok(d.clone())
                     }
                     Some(Node::Dir(_)) => Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")),
+                    Some(Node::Backed { .. }) => Err(io::Error::other("changed while opening")),
                     None if (self.create || self.create_new) && parent_is_dir(m, &p) => {
                         let d = Arc::new(Mutex::new(Vec::new()));
                         m.insert(p.clone(), Node::File(d.clone(), SystemTime::now()));
@@ -513,6 +578,62 @@ mod mem {
             if at < 0 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start")) }
             self.pos = at as u64;
             Ok(self.pos)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn loader(key: &Path) -> Option<Vec<u8>> { key.starts_with("/opfs-test").then(|| key.to_string_lossy().as_bytes().to_vec()) }
+
+        /// The web client's two kinds of files not held: backed (the worker's, read through the
+        /// loader) and lazy (the page's, fetched when shown), through the moves the page makes.
+        #[test]
+        fn backed_and_lazy_files_move_without_being_read() {
+            set_loader(loader);
+            let r = Path::new("/opfs-test");
+            create_dir_all(r.join("a/.assets")).unwrap();
+            // Backed: its size and time without reading, its bytes from the loader each time.
+            seed_backed(&r.join("a/.assets/p.png"), &r.join("a/.assets/p.png"), 20, 1_700_000_000_000);
+            let m = metadata(r.join("a/.assets/p.png")).unwrap();
+            assert_eq!((m.len(), m.modified().unwrap()), (20, web_time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)));
+            assert_eq!(read(r.join("a/.assets/p.png")).unwrap(), b"/opfs-test/a/.assets/p.png");
+            // Moved: still read from where it was kept, until kept here (`evict` with its length).
+            rename(r.join("a/.assets/p.png"), r.join("a/.assets/q.png")).unwrap();
+            assert_eq!(read(r.join("a/.assets/q.png")).unwrap(), b"/opfs-test/a/.assets/p.png");
+            assert!(!evict(&r.join("a/.assets/q.png"), 3));
+            assert!(evict(&r.join("a/.assets/q.png"), 20));
+            assert_eq!(read(r.join("a/.assets/q.png")).unwrap(), b"/opfs-test/a/.assets/q.png");
+            // Written: held, then let go of once kept; open for writing: held again.
+            write(r.join("a/n.bin"), b"12345").unwrap();
+            assert!(evict(&r.join("a/n.bin"), 5));
+            assert_eq!(read(r.join("a/n.bin")).unwrap(), b"/opfs-test/a/n.bin");
+            { let mut f = OpenOptions::new().append(true).open(r.join("a/n.bin")).unwrap(); f.write_all(b"!").unwrap(); }
+            assert_eq!(read(r.join("a/n.bin")).unwrap(), b"/opfs-test/a/n.bin!");
+            assert!(!evict(&r.join("a/n.bin"), 5));
+            // Lazy: copied and moved without the bytes, each still fetched from where it is now.
+            journal(true);
+            add_lazy(&r.join("a/.assets/l.png"), "/opfs-test/a/.assets/l.png".into());
+            assert!(!exists(r.join("a/.assets/l.png")).unwrap() && lazy(&r.join("a/.assets/l.png")));
+            create_dir_all(r.join("b/.assets")).unwrap();
+            copy(r.join("a/.assets/l.png"), r.join("b/.assets/l.png")).unwrap();
+            assert_eq!(lazy_url(&r.join("b/.assets/l.png")).as_deref(), Some("/opfs-test/a/.assets/l.png"));
+            rename(r.join("a"), r.join("c")).unwrap();
+            assert_eq!(lazy_url(&r.join("c/.assets/l.png")).as_deref(), Some("/opfs-test/a/.assets/l.png"));
+            assert_eq!(lazy_under(&r.join("c")), vec![r.join("c/.assets/l.png")]);
+            rename(r.join("c/.assets/l.png"), r.join("c/.assets/m.png")).unwrap();
+            assert_eq!(lazy_url(&r.join("c/.assets/m.png")).as_deref(), Some("/opfs-test/a/.assets/l.png"));
+            // Removed before it was fetched: gone, and noted (the copy elsewhere removes it too).
+            take_journal();
+            remove_file(r.join("b/.assets/l.png")).unwrap();
+            assert!(!lazy(&r.join("b/.assets/l.png")));
+            assert_eq!(take_journal(), vec![r.join("b/.assets/l.png")]);
+            // Fetched while loading: still where it is fetched from.
+            assert!(pending(&r.join("c/.assets/m.png")));
+            assert_eq!(lazy_url(&r.join("c/.assets/m.png")).as_deref(), Some("/opfs-test/a/.assets/l.png"));
+            journal(false);
+            remove_dir_all(r).unwrap();
         }
     }
 }

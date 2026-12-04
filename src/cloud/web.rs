@@ -18,7 +18,7 @@
 //! the sidebar's footer offers to sign in (src/sidebar.rs).
 
 use super::{Cloud, Keep};
-use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
+use fdl_core::remote::cloud::api::{self, DeletedLibrary, Export, FileVersion, Library, Session, Usage, User};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::status::*;
 use fdl_core::remote::engine::{Dir, Folder};
@@ -61,18 +61,14 @@ struct Page {
     waiting_fetch: bool,
     /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
     stale: Option<Vec<String>>,
-    /// Pictures (`.assets/`) the worker left in OPFS at start (`vfs::add_lazy`, fetched when shown):
-    /// all of them are read in a few at a time from `fill_at` (ms) on, so that copying a page to
-    /// another folder finds its pictures here.
-    lazy: std::collections::VecDeque<PathBuf>,
-    fill_at: f64,
-    /// Edits held back until the pictures in a folder they move have come (the worker takes a
-    /// moved folder as what the page sends of it).
-    held: Vec<PathBuf>,
+    /// Settings › Sync's account pieces, asked of the service by the page itself (`refresh_account`):
+    /// where the account is signed in, folders removed in the last 30 days, the latest export.
+    devices: Vec<Session>,
+    deleted: Vec<DeletedLibrary>,
+    export: Option<Export>,
+    /// When they were last asked for (ms); an export being packed is asked after every 4 s.
+    account_at: f64,
 }
-
-/// Lazy pictures being read from OPFS.
-static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A file of the worker's OPFS copy (`quiet/<path>`), read by the page itself.
 async fn opfs_read(path: &str) -> Result<Vec<u8>, JsValue> {
@@ -90,36 +86,39 @@ async fn opfs_read(path: &str) -> Result<Vec<u8>, JsValue> {
     Ok(Uint8Array::new(&JsFuture::from(call(&file, "arrayBuffer", &[])?).await?).to_vec())
 }
 
-/// `vfs`'s fetcher here: a lazy picture from OPFS (its url is its path), put in unnoted. One the
-/// worker has sent meanwhile stays as sent; one that can't be read is let go (shown missing).
+/// `vfs`'s fetcher here: a picture the worker sent as `lazy` (in OPFS, its url the path it is at
+/// there), put in unnoted when shown; never all of them (the page holds only what it showed).
+/// The worker may be writing it just then, or not have put it where it went yet (a picture
+/// moved before it was shown): asked again a few times before it counts as missing. One the
+/// worker has sent meanwhile stays as sent.
 fn fetch_lazy(path: PathBuf, url: String) {
-    use std::sync::atomic::Ordering;
-    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     wasm_bindgen_futures::spawn_local(async move {
-        let r = opfs_read(&url).await;
-        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        let mut r = opfs_read(&url).await;
+        for wait in [150, 400, 1000, 2500] {
+            if r.is_ok() || !vfs::lazy(&path) { break }
+            sleep(wait).await;
+            // Moved meanwhile: from where it is now.
+            let url = vfs::lazy_url(&path).unwrap_or_else(|| url.clone());
+            r = opfs_read(&url).await;
+        }
         match r {
             Ok(b) if vfs::lazy(&path) => { vfs::unjournaled(|| vfs::seed(&path, b)); PAGE.with(|p| p.borrow_mut().arrived = true); }
             Ok(_) => {}
+            Err(_) if !vfs::lazy(&path) => {}
             Err(e) => { log::warn!("cloud: {} isn't in this browser's copy: {e:?}", path.display()); vfs::unjournaled(|| { let _ = vfs::remove_file(&path); }); PAGE.with(|p| p.borrow_mut().arrived = true); }
         }
     });
 }
 
-/// A few more lazy pictures read in, once it's time.
-fn fill() {
-    use std::sync::atomic::Ordering;
-    let due = PAGE.with(|p| { let p = p.borrow(); p.fill_at > 0. && js_sys::Date::now() >= p.fill_at });
-    if !due { return }
-    while IN_FLIGHT.load(Ordering::SeqCst) < 4 {
-        let Some(path) = PAGE.with(|p| p.borrow_mut().lazy.pop_front()) else { break };
-        if vfs::lazy(&path) { vfs::pending(&path); }
-    }
+async fn sleep(ms: i32) {
+    let p = js_sys::Promise::new(&mut |done, _| { if let Some(w) = web_sys::window() { let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&done, ms); } });
+    let _ = wasm_bindgen_futures::JsFuture::from(p).await;
 }
 
 struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
 
 thread_local! {
+    static SETTINGS_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BRIDGE: RefCell<Option<Bridge>> = const { RefCell::new(None) };
     static PAGE: RefCell<Page> = RefCell::new(Page::default());
 }
@@ -227,6 +226,12 @@ fn handle(msg: &JsValue) {
                 top = top.max(ver);
                 let bytes = get(&f, "bytes");
                 if get(&f, "dir").is_truthy() { let _ = vfs::create_dir_all(&path); }
+                // A picture left in OPFS: read from there when shown (what was here goes).
+                else if get(&f, "lazy").is_truthy() {
+                    let _ = vfs::remove_file(&path);
+                    if let Some(d) = path.parent() { let _ = vfs::create_dir_all(d); }
+                    vfs::add_lazy(&path, path.to_string_lossy().into_owned());
+                }
                 else if bytes.is_null() || bytes.is_undefined() {
                     if path.fs_is_dir() { let _ = vfs::remove_dir_all(&path); } else { let _ = vfs::remove_file(&path); }
                 } else { vfs::seed(&path, Uint8Array::new(&bytes).to_vec()) }
@@ -251,12 +256,6 @@ fn handle(msg: &JsValue) {
                 }
                 p.status_changed = true;
             });
-        }
-        // Pictures left in OPFS: fetched when shown, and all of them a little after the window opens.
-        "lazy" => {
-            let paths: Vec<PathBuf> = Array::from(&get(msg, "paths")).iter().filter_map(|p| p.as_string()).map(PathBuf::from).collect();
-            for p in &paths { vfs::add_lazy(p, p.to_string_lossy().into_owned()); }
-            PAGE.with(|pg| { let mut pg = pg.borrow_mut(); pg.lazy.extend(paths); pg.fill_at = js_sys::Date::now() + 3000.; });
         }
         "fetching" => {
             let ids: Array = get(msg, "ids").unchecked_into();
@@ -366,8 +365,13 @@ pub fn pump(cx: &mut App) {
         handle(&m);
     }
     send_edits();
-    fill();
+    account_tick();
     notice_closed(cx);
+    // Opened to Settings › Sync (`/?settings=sync`): once there is a window to open it in.
+    if !SETTINGS_ASKED.get() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+        SETTINGS_ASKED.set(true);
+        if take_settings_wanted() { let _ = h.update(cx, |ws, _, cx| ws.open_settings(crate::settings::Page::Sync, cx)); }
+    }
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
     if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
         let shown: Vec<String> = files.iter().map(|f| f.trim_start_matches(CLOUD_ROOT).trim_start_matches(LOCAL_ROOT).trim_start_matches('/').to_string()).collect();
@@ -403,18 +407,11 @@ fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
     let roots = fdl_core::store::local_data_dir().join("roots");
     let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
-    journal.extend(PAGE.with(|p| std::mem::take(&mut p.borrow_mut().held)));
-    // A folder made or moved with pictures still in OPFS: those first (they go with it), then all of it.
-    let waiting: Vec<PathBuf> = journal.iter().filter(|p| p.fs_is_dir()).flat_map(|d| vfs::lazy_under(d)).collect();
-    if !waiting.is_empty() {
-        for p in &waiting { vfs::pending(p); }
-        PAGE.with(|p| p.borrow_mut().held = journal);
-        return;
-    }
-    // A folder that came (a rename, as the guides are put in) goes with what is in it.
+    // A folder that came (a rename, as the guides are put in) goes with what is in it, the
+    // pictures not read here too.
     fn under(d: &Path, out: &mut Vec<PathBuf>) { for e in vfs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.fs_is_dir() { under(&p, out) } out.push(p) } }
     let mut inner = Vec::new();
-    for d in journal.iter().filter(|p| p.fs_is_dir()) { under(d, &mut inner) }
+    for d in journal.iter().filter(|p| p.fs_is_dir()) { under(d, &mut inner); inner.extend(vfs::lazy_under(d)) }
     journal.extend(inner);
     journal.sort(); journal.dedup();
     if journal.is_empty() { return }
@@ -428,6 +425,14 @@ fn send_edits() {
             set(&o, "gen", &(p.vers.get(&path).copied().unwrap_or(0) as f64).into());
             if path.fs_is_dir() { set(&o, "dir", &true.into()); set(&o, "bytes", &Uint8Array::new_with_length(0)); }
             else if let Ok(b) = vfs::read(&path) { let a = Uint8Array::from(&b[..]); transfer.push(&a.buffer()); set(&o, "bytes", &a); }
+            // A picture copied or moved before it was shown: the worker takes it from where it
+            // has it, and from then on it is read from here. Already here: nothing to send.
+            else if let Some(url) = vfs::lazy_url(&path) {
+                let here = path.to_string_lossy().into_owned();
+                if url == here { continue }
+                set(&o, "from", &url.as_str().into());
+                vfs::add_lazy(&path, here);
+            }
             else { set(&o, "bytes", &JsValue::NULL); }
             edits.push(&o);
         }
@@ -461,7 +466,9 @@ fn rebuild(cx: &mut App) {
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
-        CloudStatus { account, usage: p.usage, folders, elsewhere, ..Default::default() }
+        let signed_in = p.user.is_some();
+        CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] },
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, ..Default::default() }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
@@ -473,10 +480,107 @@ pub fn sign_in(_: &mut App) { go("/auth/google?next=%2F") }
 pub fn sign_in_error(_: &App) -> Option<String> { None }
 pub fn cancel_sign_in(_: &mut App) {}
 
-/// The copies in this browser go first (a shared computer), then the session.
-pub fn sign_out(everywhere: bool, _: &mut App) { if everywhere { go("/settings/account#devices") } else { post("sign_out", |_| {}) } }
-/// The account page lists the devices here, with their buttons.
-pub fn revoke_session(_: &str, _: &mut App) {}
+/// The copies in this browser go first (a shared computer), then the session; `everywhere`: every
+/// other device's session ends before.
+pub fn sign_out(everywhere: bool, _: &mut App) {
+    if !everywhere { return post("sign_out", |_| {}) }
+    wasm_bindgen_futures::spawn_local(async { let _ = call("DELETE", "/v1/sessions", None).await; post("sign_out", |_| {}) });
+}
+/// Signs another device out (this browser's own: as signing out here).
+pub fn revoke_session(id: &str, _: &mut App) {
+    PAGE.with(|p| { let mut p = p.borrow_mut(); p.devices.retain(|d| d.id != id); p.status_changed = true; });
+    let path = format!("/v1/sessions/{id}");
+    wasm_bindgen_futures::spawn_local(async move {
+        let r = call("DELETE", &path, None).await.ok().and_then(|v| serde_json::from_value::<api::Revoked>(v).ok());
+        if r.is_some_and(|r| r.current) { return post("sign_out", |_| {}) }
+        refresh_account();
+    });
+}
+
+/// The service's `/v1` from the page (the worker's engine has its own, synchronous): the session
+/// cookie goes along. The body of a 2xx, or why not.
+async fn call(method: &str, path: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    use wasm_bindgen_futures::JsFuture;
+    let w = web_sys::window().ok_or("no window")?;
+    let init = web_sys::RequestInit::new();
+    init.set_method(method);
+    let h = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;
+    let _ = h.set(api::H_PROTOCOL, &api::PROTOCOL.to_string());
+    let _ = h.set(api::H_APP, &fdl_core::remote::cloud::local::app_header("web"));
+    if let Some(b) = &body { let _ = h.set("Content-Type", "application/json"); init.set_body(&b.to_string().into()); }
+    init.set_headers(&h);
+    let r: web_sys::Response = JsFuture::from(w.fetch_with_str_and_init(path, &init)).await.map_err(|e| format!("{e:?}"))?.unchecked_into();
+    let text = JsFuture::from(r.text().map_err(|e| format!("{e:?}"))?).await.ok().and_then(|t| t.as_string()).unwrap_or_default();
+    let v: serde_json::Value = if text.is_empty() { serde_json::Value::Null } else { serde_json::from_str(&text).unwrap_or(serde_json::Value::Null) };
+    if r.ok() { Ok(v) } else { Err(v.pointer("/error/message").and_then(|m| m.as_str()).map_or_else(|| format!("HTTP {}", r.status()), str::to_string)) }
+}
+
+/// Settings › Sync's account pieces, asked again (signed in only).
+pub fn refresh_account() {
+    if PAGE.with(|p| { let mut p = p.borrow_mut(); if p.user.is_none() { return true } p.account_at = js_sys::Date::now(); false }) { return }
+    wasm_bindgen_futures::spawn_local(async {
+        let (s, d, x) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None));
+        PAGE.with(|p| {
+            let mut p = p.borrow_mut();
+            if let Some(s) = s.ok().and_then(|v| serde_json::from_value::<api::Sessions>(v).ok()) { p.devices = s.sessions }
+            if let Some(d) = d.ok().and_then(|v| serde_json::from_value::<api::DeletedLibraries>(v).ok()) { p.deleted = d.libraries }
+            if let Some(x) = x.ok().and_then(|v| serde_json::from_value::<api::Exports>(v).ok()) { p.export = x.exports.into_iter().next() }
+            p.status_changed = true;
+        });
+    });
+}
+/// Asked for again after a minute, or every 4 s while an export is being packed.
+fn account_tick() {
+    let due = PAGE.with(|p| { let p = p.borrow(); p.user.is_some() && js_sys::Date::now() - p.account_at > if p.export.as_ref().is_some_and(|x| x.status == "running") { 4_000. } else { 60_000. } });
+    if due { refresh_account() }
+}
+
+/// Brings back a folder removed from the cloud in the last 30 days; the worker lists it again.
+pub fn restore(library: &str, _: &mut App) {
+    PAGE.with(|p| { let mut p = p.borrow_mut(); p.deleted.retain(|d| d.library.id != library); p.status_changed = true; });
+    let path = format!("/v1/libraries/{library}/undelete");
+    wasm_bindgen_futures::spawn_local(async move { let _ = call("POST", &path, None).await; post("focus", |_| {}); refresh_account(); });
+}
+/// Starts an export of every folder in the cloud (with older versions when `history`).
+pub fn start_export(history: bool, _: &mut App) {
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Some(x) = call("POST", "/v1/me/export", Some(serde_json::json!({ "history": history }))).await.ok().and_then(|v| serde_json::from_value::<Export>(v).ok()) {
+            PAGE.with(|p| { let mut p = p.borrow_mut(); p.export = Some(x); p.account_at = js_sys::Date::now(); p.status_changed = true; });
+        }
+    });
+}
+/// A ready export's one-time link: the browser downloads the zip.
+pub fn download_export(id: &str, _: &mut App) {
+    let path = format!("/v1/me/export/{id}");
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Some(url) = call("GET", &path, None).await.ok().and_then(|v| serde_json::from_value::<Export>(v).ok()).and_then(|x| x.url) { go(&url) }
+        refresh_account();
+    });
+}
+/// Deletes the account through the site's own form (it wants a recent sign-in, and asks for one
+/// again otherwise), which signs out and clears this browser.
+pub fn delete_account(cx: &mut App) {
+    let AccountState::SignedIn { email, .. } = &cx.global::<Cloud>().status.account else { return };
+    let Some(d) = web_sys::window().and_then(|w| w.document()) else { return };
+    let (Ok(f), Ok(i)) = (d.create_element("form"), d.create_element("input")) else { return };
+    let _ = f.set_attribute("method", "post");
+    let _ = f.set_attribute("action", "/settings/account/delete");
+    let _ = i.set_attribute("type", "hidden");
+    let _ = i.set_attribute("name", "confirm");
+    let _ = i.set_attribute("value", email);
+    let _ = f.append_child(&i);
+    if let Some(b) = d.body() { let _ = b.append_child(&f); }
+    if let Ok(submit) = Reflect::get(&f, &"submit".into()) && let Ok(s) = submit.dyn_into::<js_sys::Function>() { let _ = s.call0(&f); }
+}
+
+/// The page was opened to Settings › Sync (`/?settings=sync`: where the account page's old address
+/// and the site's links go): once, then the address is just `/` again.
+pub fn take_settings_wanted() -> bool {
+    let Some(w) = web_sys::window() else { return false };
+    let wanted = w.location().search().ok().and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get("settings")).is_some_and(|v| v == "sync");
+    if wanted && let Ok(h) = Reflect::get(&w, &"history".into()) && let Ok(f) = Reflect::get(&h, &"replaceState".into()) && let Ok(f) = f.dyn_into::<js_sys::Function>() { let _ = f.call3(&h, &JsValue::NULL, &"".into(), &"/".into()); }
+    wanted
+}
 
 /// The worker's zip of what didn't reach the cloud, saved by the browser.
 pub fn export_unsynced() { post("export_unsynced", |_| {}) }
@@ -510,7 +614,7 @@ pub fn pause(_: &str, _: bool, _: &mut App) {}
 pub fn download(library: &str, _into: PathBuf, _: &mut App) { post("open", |o| set(o, "library", &library.into())) }
 pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; }).detach(); }
 pub fn merge_first(_: &str, _: &mut App) {}
-pub fn focused(_: &mut App) { post("focus", |_| {}) }
+pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
 
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }
 
@@ -577,6 +681,3 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
     cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
 }
 
-pub fn account_url() -> String {
-    web_sys::window().and_then(|w| w.location().origin().ok()).map(|o| format!("{o}/settings/account")).unwrap_or_else(|| "https://app.quiet.md/settings/account".into())
-}
