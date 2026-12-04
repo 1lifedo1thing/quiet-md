@@ -32,16 +32,24 @@ mod bind {
     fn set(o: &Object, k: &str, v: &JsValue) { let _ = Reflect::set(o, &k.into(), v); }
 
     /// A file as the page (or OPFS) takes it: `{path, ver, bytes}`, `bytes` null when it is gone,
-    /// `dir` for a folder; `lazy` (the page, with the files kept in OPFS): a picture or attachment
-    /// the page reads from OPFS itself when it shows it, without bytes here.
+    /// `dir` for a folder; `lazy` (the page, with the files kept in OPFS): a picture the page
+    /// reads from OPFS itself when it shows it, without bytes here.
     fn entry(w: &Worker, p: &Path, lazy: bool) -> JsValue {
         let o = Object::new();
         set(&o, "path", &p.to_string_lossy().as_ref().into());
         set(&o, "gen", &(w.ver(p) as f64).into());
         if p.fs_is_dir() { set(&o, "dir", &true.into()); set(&o, "bytes", &JsValue::NULL); }
-        else if lazy && p.to_string_lossy().contains("/.assets/") && p.fs_is_file() { set(&o, "lazy", &true.into()); set(&o, "bytes", &JsValue::NULL); }
+        else if lazy && picture(p) && p.fs_is_file() { set(&o, "lazy", &true.into()); set(&o, "bytes", &JsValue::NULL); }
         else { set(&o, "bytes", &vfs::read(p).map(|b| Uint8Array::from(&b[..]).into()).unwrap_or(JsValue::NULL)); }
         o.into()
+    }
+
+    /// A picture in a folder's `.assets/`: what the page reads only when it shows it (pictures,
+    /// covers and thumbnails ask for it and wait). Attachments, tables and the rest come whole:
+    /// the page reads those as it goes (a card's size, a preview, an embedded table).
+    fn picture(p: &Path) -> bool {
+        const EXT: [&str; 11] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "heic", "tif", "tiff"];
+        p.to_string_lossy().contains("/.assets/") && p.extension().is_some_and(|e| EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
     }
 
     /// A file left in OPFS, read by the script's `quietRead(path)` (synchronously, in the worker).

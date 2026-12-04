@@ -538,7 +538,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 ### 12.4 持久化（OPFS）
 
 - Worker 把日志里的每个改动写进 OPFS 的 `quiet/`，同样的路径（`createSyncAccessHandle`，Safari 也支持）；启动时整份读回内存，再同步。刷新不重新下载，离线也能打开上次的副本，联网后补传。
-- 内存（2026-12-04）：文件夹里 32 KB 以上的文件（图片、附件、大文档）Worker 不常驻：启动时只记下 OPFS 里的 `File`（`vfs::seed_backed`，大小和修改时间照旧，同步列目录不读内容），引擎要读时 `quietRead` 用 `FileReaderSync` 当场读；写进 OPFS 后 `vfs::evict` 放掉内存里那份。页面收到的 `.assets/` 文件是 `lazy`（不带字节），显示时自己从 OPFS 读（`vfs::add_lazy`，读失败先重试几次），不再后台预读全部；没显示过的图片被复制或移动时，页面只发 `{path, from}`，Worker 从自己那份拷过去。
+- 内存（2026-12-04）：文件夹里 32 KB 以上的文件（图片、附件、大文档）Worker 不常驻：启动时只记下 OPFS 里的 `File`（`vfs::seed_backed`，大小和修改时间照旧，同步列目录不读内容），引擎要读时 `quietRead` 用 `FileReaderSync` 当场读；写进 OPFS 后 `vfs::evict` 放掉内存里那份。页面收到的 `.assets/` 里的图片是 `lazy`（不带字节；附件、数据表等照旧带字节，页面要同步读它们的大小和内容），显示时自己从 OPFS 读（`vfs::add_lazy`，读失败先重试几次），不再后台预读全部；没显示过的图片被复制或移动时，页面只发 `{path, from}`，Worker 从自己那份拷过去。
 - 同步状态、设备 id（每个浏览器一个设备）、打开了哪些库（`web/opened.json`）也在里面。请求 `navigator.storage.persist()`。
 - 没有 OPFS（个别浏览器的无痕窗口）时只在内存里，刷新要重新下载。
 - 退出登录：清掉 OPFS 里的全部副本，云端不受影响。
