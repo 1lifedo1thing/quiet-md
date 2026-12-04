@@ -410,7 +410,7 @@ pub fn init(cx: &mut App) {
     // all: what the editor holds goes to the worker (which isn't held back) as the tab goes.
     let app = cx.to_async();
     let away = Closure::<dyn FnMut()>::new(move || {
-        app.update(|cx| { flush_windows(cx); send_edits(); });
+        app.update(|cx| { flush_windows(cx); send_edits(); crate::web_state::save_now(cx); });
     });
     if let Some(w) = web_sys::window() {
         if let Some(d) = w.document() { let _ = d.add_event_listener_with_callback("visibilitychange", away.as_ref().unchecked_ref()); }
