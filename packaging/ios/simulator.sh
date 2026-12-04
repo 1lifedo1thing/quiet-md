@@ -19,7 +19,10 @@ cd "$(git rev-parse --show-toplevel)"
 dev=${1:-booted}
 profile=${PROFILE:-debug}
 flag=(); [[ $profile == release ]] && flag=(--release)
-if [[ -z $QUIET_GOOGLE_DESKTOP_SECRET ]]; then
+# The iOS client (Config/Base.xcconfig) needs no secret: the desktop one is built in only while it is empty.
+if [[ -n $(sed -n "s/^GOOGLE_IOS_CLIENT_ID *= *//p" packaging/ios/Config/Base.xcconfig) ]]; then
+  unset QUIET_GOOGLE_DESKTOP_SECRET
+elif [[ -z $QUIET_GOOGLE_DESKTOP_SECRET ]]; then
   QUIET_GOOGLE_DESKTOP_SECRET=$(security find-generic-password -s quiet-google-desktop-secret -w 2>/dev/null || true)
   [[ -n $QUIET_GOOGLE_DESKTOP_SECRET ]] && export QUIET_GOOGLE_DESKTOP_SECRET
 fi
@@ -29,7 +32,10 @@ app=target/ios/$profile/Quiet.app
 rm -rf target/ios/$profile/Quiet.md.app
 mkdir -p $app
 cp target/aarch64-apple-ios-sim/$profile/quiet_md $app/quiet_md
-cp packaging/ios/Info.plist $app/
+# Info.plist's build variables, as device.sh fills them (an unfilled $(GOOGLE_IOS_CLIENT_ID) read as a client id).
+xc() { sed -n "s/^$1 *= *//p" packaging/ios/Config/Base.xcconfig | head -1 }
+sed -e "s/\$(MARKETING_VERSION)/$(xc MARKETING_VERSION)/" -e "s/\$(CURRENT_PROJECT_VERSION)/${BUILD:-1}/" -e "s/\$(GOOGLE_IOS_CLIENT_ID)/$(xc GOOGLE_IOS_CLIENT_ID)/" packaging/ios/Info.plist > $app/Info.plist
+cp packaging/ios/PrivacyInfo.xcprivacy $app/
 packaging/ios/icons.sh $app
 codesign --force --sign - $app
 xcrun simctl install $dev $app
