@@ -40,7 +40,7 @@ fn another_device_moving_the_head_is_pushed_live() {
         assert!(first.elapsed() < Duration::from_secs(15), "no head on connect");
     }
     let run = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), app: "0.0.0/e2e".into() };
-    let (_, out) = local::sync_folder(&run, &link, &|| false, &|_, _, _| {}).unwrap();
+    let (_, out) = local::sync_folder(&run, &link, &|| false, &|_, _, _, _| {}).unwrap();
     let pushed = out.commit.unwrap();
     let t = Instant::now();
     loop {
@@ -75,17 +75,17 @@ fn latency_of_an_edit_reaching_another_device() {
     for i in 0..30 { std::fs::write(ra.join(format!("n{i}.md")), format!("# {i}\n\nv0\n")).unwrap(); }
     let la = local::turn_on(&a, &a.api(http.clone(), "cli"), "k", &ra, "Lat", None).unwrap();
     let run_a = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), app: "0.0.0/e2e".into() };
-    local::sync_folder(&run_a, &la, &|| false, &|_, _, _| {}).unwrap();
+    local::sync_folder(&run_a, &la, &|| false, &|_, _, _, _| {}).unwrap();
     let lb = local::turn_on(&b, &b.api(http.clone(), "cli"), "k", &rb, "Lat", Some(&la.library)).unwrap();
     let run_b = Run { home: &b, http: http.clone(), token: b.token().unwrap(), user: ub.id, device: b.device().unwrap(), app: "0.0.0/e2e".into() };
-    local::sync_folder(&run_b, &lb, &|| false, &|_, _, _| {}).unwrap();
+    local::sync_folder(&run_b, &lb, &|| false, &|_, _, _, _| {}).unwrap();
     let mut feed = live::connect(&base, &b.token().unwrap(), "0.0.0/e2e", &lb.library).unwrap();
     let mut rows = vec![];
     for round in 1..=4 {
         std::fs::write(ra.join("n3.md"), format!("# 3\n\nv{round}\n")).unwrap();
         let t0 = Instant::now();
         // As the app syncs after an edit here (the head taken to be where it was).
-        let (_, out) = local::sync_edit(&run_a, &la, &|| false, &|_, _, _| {}).unwrap();
+        let (_, out) = local::sync_edit(&run_a, &la, &|| false, &|_, _, _, _| {}).unwrap();
         let pushed = out.commit.unwrap();
         let t1 = Instant::now();
         loop {
@@ -93,7 +93,7 @@ fn latency_of_an_edit_reaching_another_device() {
             assert!(t1.elapsed() < Duration::from_secs(15), "the move wasn't pushed");
         }
         let t2 = Instant::now();
-        local::sync_folder(&run_b, &lb, &|| false, &|_, _, _| {}).unwrap();
+        local::sync_folder(&run_b, &lb, &|| false, &|_, _, _, _| {}).unwrap();
         let t3 = Instant::now();
         assert_eq!(std::fs::read_to_string(rb.join("n3.md")).unwrap(), format!("# 3\n\nv{round}\n"));
         rows.push(((t1 - t0).as_millis(), (t2 - t1).as_millis(), (t3 - t2).as_millis(), (t3 - t0).as_millis()));

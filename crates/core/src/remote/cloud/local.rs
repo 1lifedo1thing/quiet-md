@@ -15,7 +15,7 @@ use super::conflict;
 use super::status::{Phase, Reason, SyncState};
 use super::{QuietCloud, Session, now};
 use super::super::engine::{self, Dir, First, Folder, Local, Options, Outcome, State};
-use super::super::{Error, Http, Request, Result, SyncRemote, safe_path};
+use super::super::{Entry, Error, Http, Request, Result, SyncRemote, safe_path};
 #[cfg(not(target_family = "wasm"))]
 use super::super::UreqHttp;
 use crate::vfs::PathExt;
@@ -290,6 +290,16 @@ impl Api {
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
+    /// Libraries removed in the last 30 days, newest first.
+    pub fn deleted(&self) -> Result<Vec<api::DeletedLibrary>> { self.call::<api::DeletedLibraries>("GET", "/v1/libraries?deleted=1", None).map(|l| l.libraries) }
+    pub fn undelete(&self, id: &str) -> Result<Library> { self.call("POST", &format!("/v1/libraries/{id}/undelete"), None) }
+    /// Starts an export of every folder (with every older version when `history`); one at a time.
+    pub fn start_export(&self, history: bool) -> Result<api::Export> { self.call("POST", "/v1/me/export", Some(serde_json::to_value(api::NewExport { history }).expect("encodes"))) }
+    /// The account's exports, newest first; a ready one's `url` comes from [`Api::export`].
+    pub fn exports(&self) -> Result<Vec<api::Export>> { self.call::<api::Exports>("GET", "/v1/me/export", None).map(|e| e.exports) }
+    pub fn export(&self, id: &str) -> Result<api::Export> { self.call("GET", &format!("/v1/me/export/{id}"), None) }
+    /// Deletes the account and everything in the cloud (`confirm`: its email); the files on computers stay.
+    pub fn delete_account(&self, confirm: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", "/v1/me", Some(serde_json::to_value(api::DeleteAccount { confirm: confirm.into() }).expect("encodes"))).map(|_| ()) }
     /// A file's versions, newest first.
     pub fn history(&self, library: &str, path: &str) -> Result<Vec<FileVersion>> {
         // In the body: addresses end up in the service's logs, file names mustn't.
@@ -369,9 +379,9 @@ fn absorb(all: &mut Outcome, o: Outcome) {
 
 /// One sync of `link`'s folder (§6.3, §6.4): under the folder's lock; a big
 /// first upload in batches with progress, stopping between batches when
-/// `paused()` says so; conflicts become records (§6.5). `progress(phase, done, total)`.
+/// `paused()` says so; conflicts become records (§6.5). `progress(phase, done, total, bytes)`: files, and bytes (done, all) where known.
 /// The head is asked together with what changed since the last sync (one request).
-pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<(Done, Outcome)> {
     sync_in(run, link, &Dir(link.path.clone()), false, paused, progress)
 }
 
@@ -379,13 +389,13 @@ pub fn sync_folder(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: 
 /// last sync left it, so the edit goes up in one request. Safe when it has
 /// moved: the push is refused with the head and the sync goes on from there.
 /// When there turns out to be nothing to push, the head is asked after all.
-pub fn sync_edit(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+pub fn sync_edit(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<(Done, Outcome)> {
     sync_in(run, link, &Dir(link.path.clone()), true, paused, progress)
 }
 
 /// [`sync_folder`] (or [`sync_edit`], `assume`) through `folder`, which
 /// stands for the link's folder: the web client's notes what each write replaces.
-pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64)) -> Result<(Done, Outcome)> {
+pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<(Done, Outcome)> {
     let _lock = run.home.folder_lock(&link.key, true)?;
     if !link.path.fs_is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
     let dir = run.home.state_dir(&link.key);
@@ -402,6 +412,14 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     };
     let copy = |p: &str| format!("{p}.conflict");
     let message = |paths: &[String]| engine::titles(paths).join("、");
+    // A first upload, the push under way: the files and bytes before it, its bytes, all the files and bytes.
+    // Each of its requests moves the progress on (files counted, the bar by bytes).
+    let window = std::cell::Cell::new((0u64, 0u64, 0u64, 0u64, 0u64));
+    let on_sent = |s: crate::remote::Sent| {
+        let (files, bytes, these, all_files, all_bytes) = window.get();
+        let part = if s.bytes.1 == 0 { these } else { (these as u128 * s.bytes.0.min(s.bytes.1) as u128 / s.bytes.1 as u128) as u64 };
+        progress(Phase::FirstUpload, (files + s.files.0).min(all_files), all_files, Some(((bytes + part).min(all_bytes), all_bytes)));
+    };
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
     o.first = if link.merge { First::Merge } else { First::Ask };
@@ -409,7 +427,7 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     o.too_large = api::MAX_FILE_BYTES;
     o.large = api::MAX_FILE_BYTES;
 
-    progress(Phase::Checking, 0, 0);
+    progress(Phase::Checking, 0, 0, None);
     let mut pending: Vec<Local> = folder.list()?.into_iter().filter(|f| engine::synced(&f.path) && !state.files.contains_key(&f.path)).collect();
     pending.sort_by(|a, b| a.path.cmp(&b.path));
     let bytes: u64 = pending.iter().map(|f| f.size).sum();
@@ -417,30 +435,48 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     let assumed = assume && small && state.commit.is_some();
     let head = if assumed { state.commit.clone() } else { remote.head_since(state.commit.as_deref())? };
     remote.prime_head(head.clone());
-    // A first download: how much is coming, for the progress.
-    if state.commit.is_none() && let Some(h) = &head && pending.is_empty() { progress(Phase::FirstDownload, 0, remote.tree(h)?.len() as u64) }
+    // A first download (or one cut short, its files here already): how much is coming, for the progress,
+    // which each file taken moves on.
+    let first_total = match &head {
+        Some(h) if state.commit.is_none() && (pending.is_empty() || link.merge) => {
+            let total = remote.tree(h)?.iter().filter(|e| engine::synced(&e.path)).count() as u64;
+            progress(Phase::FirstDownload, (pending.len() as u64).min(total), total, None);
+            Some(total)
+        }
+        _ => None,
+    };
+    let here = pending.len() as u64;
+    let on_file = |n: u64| if let Some(total) = first_total { progress(Phase::FirstDownload, (here + n).min(total), total, None) };
+    if first_total.is_some() { o.on_file = Some(&on_file) }
     // Batches only up to an empty or known remote: a first sync into files already there merges in one go.
     let batched = !small && (head.is_none() || state.commit.is_some());
     let mut all = Outcome::default();
     if batched {
         let total = pending.len() as u64;
-        let mut done = 0usize;
-        progress(Phase::FirstUpload, 0, total);
+        let (mut done, mut sent) = (0usize, 0u64);
+        o.on_sent = Some(&on_sent);
+        progress(Phase::FirstUpload, 0, total, Some((0, bytes)));
         while done < pending.len() {
             if paused() { return Ok((Done::Paused { done: done as u64, total }, all)) }
             let (mut n, mut size) = (0, 0u64);
             while done + n < pending.len() && n < BATCH_FILES && (n == 0 || size + pending[done + n].size <= BATCH_BYTES) { size += pending[done + n].size; n += 1 }
             let gate = Gate { inner: folder, hidden: pending[done + n..].iter().map(|f| f.path.clone()).collect() };
+            window.set((done as u64, sent, size, total, bytes));
             match engine::sync(&gate, &remote, &dir, &o) {
                 Ok(out) if out.needs_choice => return Ok((Done::NeedsChoice, out)),
                 Ok(out) => absorb(&mut all, out),
                 Err(Error::Other(m)) if m == GATED => break,
                 Err(e) => return Err(e),
             }
-            done += n;
-            progress(Phase::FirstUpload, done as u64, total);
+            (done, sent) = (done + n, sent + size);
+            progress(Phase::FirstUpload, done as u64, total, Some((sent, bytes)));
         }
         if done >= pending.len() { return Ok((Done::Synced, all)) }
+    }
+    if state.commit.is_none() && first_total.is_none() && !pending.is_empty() {
+        window.set((0, 0, bytes, here, bytes));
+        o.on_sent = Some(&on_sent);
+        progress(Phase::FirstUpload, 0, here, Some((0, bytes)));
     }
     let mut out = engine::sync(folder, &remote, &dir, &o)?;
     // Nothing went up, so the assumed head was never checked: ask, and sync from it
@@ -495,15 +531,23 @@ pub fn retry_at(e: &Error, failures: u32) -> Option<u64> {
 /// Links folder `key` at `path` with `join` (an existing library, chosen by
 /// the person), else the library it synced with before sync was turned off
 /// for it (if that is still in the cloud: put together with what the folder
-/// has now), else a new library named `name`.
+/// has now), else — the folder empty — the cloud folder named `name` that
+/// nothing here syncs with, else a new library named `name`.
 pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join: Option<&str>) -> Result<Link> {
     if home.other_sync(key) { return Err(Error::Local("this folder already syncs with GitHub".into())) }
     let c = home.load();
     if let Some(l) = c.link(key) { return Ok(l.clone()) }
+    let libraries = || api.libraries();
+    // A folder with nothing of its own yet (Quiet's `.quiet/` aside) and a cloud folder of the same name no
+    // other folder here syncs with: that is the one meant, so it is joined, not uploaded as a second.
+    let empty = || crate::remote::engine::Dir(path.to_path_buf()).list().is_ok_and(|l| l.iter().all(|f| f.path.starts_with(".quiet/")));
     let (library, merge) = match (join, c.former.get(key)) {
-        (Some(id), _) => (api.libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id, false),
-        (None, Some(id)) if api.libraries()?.iter().any(|l| &l.id == id) => (id.clone(), true),
-        (None, _) => (api.create(name)?.id, false),
+        (Some(id), _) => (libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id, false),
+        (None, Some(id)) if libraries()?.iter().any(|l| &l.id == id) => (id.clone(), true),
+        (None, _) => match libraries()?.into_iter().find(|l| l.name == name && !c.folders.iter().any(|x| x.library == l.id)) {
+            Some(l) if empty() => (l.id, true),
+            _ => (api.create(name)?.id, false),
+        },
     };
     let link = Link { key: key.into(), path: path.into(), library, merge, paused: false };
     let l = link.clone();
@@ -526,13 +570,25 @@ pub fn download_to(run: &Run, library: &str, commit: Option<&str>, dest: &Path) 
     let head = match commit { Some(c) => Some(c.to_string()), None => remote.head("main")? };
     let Some(head) = head else { return Ok(0) };
     let folder = Dir(dest.to_path_buf());
-    let mut n = 0;
-    for (path, bytes) in remote.snapshot(&head)? {
-        if !safe_path(&path) { continue }
-        folder.write(&path, &bytes)?;
-        n += 1;
+    let files: Vec<Entry> = remote.tree(&head)?.into_iter().filter(|e| safe_path(&e.path)).collect();
+    // Small files a batch at a time, large ones in pieces: never the whole library in memory.
+    let mut i = 0;
+    while i < files.len() {
+        let (mut j, mut size) = (i, 0u64);
+        while j < files.len() && files[j].size <= 4 << 20 && j - i < 200 && (j == i || size + files[j].size <= 16 << 20) { size += files[j].size; j += 1 }
+        if j == i {
+            folder.write_parts(&files[i].path, &mut |put| remote.blob_parts(&files[i].sha, put))?;
+            i += 1;
+            continue;
+        }
+        let shas: Vec<String> = files[i..j].iter().map(|e| e.sha.clone()).collect();
+        let got = remote.blobs(&shas)?;
+        for e in &files[i..j] {
+            match got.get(&e.sha) { Some(b) => folder.write(&e.path, b)?, None => folder.write(&e.path, &remote.blob(&e.sha)?)? }
+        }
+        i = j;
     }
-    Ok(n)
+    Ok(files.len())
 }
 
 /// A version of `path` in `library` (from [`Api::history`]), checked against its commit.

@@ -10,7 +10,7 @@
 
 use super::api::{self, ChangedFile, Changes, ChangesFrom, ErrorBody, Head, Missing, MoveHead, Push, Shas};
 use super::object::{self, Chunks, Commit, Item, Kind, Node};
-use super::super::{Change, Entry, Error, Http, Request, Response, Result, Sha, Status, SyncRemote, blob_sha};
+use super::super::{Change, Entry, Error, Http, Request, Response, Result, Sent, Sha, Status, SyncRemote, blob_sha};
 use crate::vfs::PathExt;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -88,7 +88,10 @@ impl QuietCloud {
 
     fn legacy(&self) -> bool { LEGACY.lock().unwrap().as_ref().is_some_and(|l| l.contains(&self.session.base)) }
 
-    fn raw(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>) -> Result<Response> {
+    fn raw(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>) -> Result<Response> { self.raw_counted(method, path, body, kind, None) }
+
+    /// [`raw`](Self::raw), told as the body goes out how many of its bytes have.
+    fn raw_counted(&self, method: &str, path: &str, body: Option<Vec<u8>>, kind: Option<Kind>, sent: Option<&dyn Fn(u64)>) -> Result<Response> {
         let s = &self.session;
         let mut headers = vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string()), (api::H_APP.into(), s.app.clone())];
         // No token: the browser's session cookie goes with the request instead (the web client).
@@ -101,7 +104,8 @@ impl QuietCloud {
             None if body.is_some() => headers.push(("Content-Type".into(), "application/json".into())),
             None => {}
         }
-        self.http.send(Request { method: method.into(), url: format!("{}{path}", s.base), headers, body })
+        let req = Request { method: method.into(), url: format!("{}{path}", s.base), headers, body };
+        match sent { Some(f) => self.http.send_counted(req, f), None => self.http.send(req) }
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<&impl serde::Serialize>) -> Result<T> {
@@ -204,15 +208,16 @@ impl QuietCloud {
         Ok(out)
     }
 
-    fn upload(&self, objs: &[(&str, Kind, &[u8])]) -> Result<()> {
-        self.send("POST", "/v1/objects/upload", Some(api::encode_batch(objs)), Some(Kind::Blob)).map(|_| ())
+    fn upload(&self, objs: &[(&str, Kind, &[u8])], sent: Option<&dyn Fn(u64)>) -> Result<()> {
+        let r = self.raw_counted("POST", "/v1/objects/upload", Some(api::encode_batch(objs)), Some(Kind::Blob), sent)?;
+        if (200..300).contains(&r.status) { Ok(()) } else { Err(self.failed(&r)) }
     }
 
     /// `objs` stored and the head moved to `commit`, in one request.
-    fn push(&self, expect: Option<&str>, commit: &str, objs: &[(&str, Kind, &[u8])]) -> Result<Pushed> {
+    fn push(&self, expect: Option<&str>, commit: &str, objs: &[(&str, Kind, &[u8])], sent: Option<&dyn Fn(u64)>) -> Result<Pushed> {
         if self.legacy() { return Ok(Pushed::Unsupported) }
         let body = api::encode_framed(&Push { expect: expect.map(Into::into), commit: commit.into() }, objs);
-        let r = self.raw("POST", &self.lib("/commit"), Some(body), Some(Kind::Blob))?;
+        let r = self.raw_counted("POST", &self.lib("/commit"), Some(body), Some(Kind::Blob), sent)?;
         if (200..300).contains(&r.status) { return Ok(Pushed::Moved) }
         if self.no_route(&r) { return Ok(Pushed::Unsupported) }
         if r.status == 409 && serde_json::from_slice::<ErrorBody>(&r.body).is_ok_and(|b| b.error.code == "missing_objects") { return Ok(Pushed::Missing) }
@@ -237,9 +242,14 @@ impl QuietCloud {
     }
 
     /// Small blobs, many per request; what didn't come is fetched one by one.
-    fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+    fn small_blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
         let mut got = HashMap::new();
-        for part in shas.chunks(api::MAX_SHAS_PER_REQUEST) {
+        {
+            let inline = self.inline.lock().unwrap();
+            for s in shas { if let Some(b) = inline.get(s) { got.insert(s.clone(), b.clone()); } }
+        }
+        let rest: Vec<Sha> = shas.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        for part in rest.chunks(api::MAX_SHAS_PER_REQUEST) {
             let mut want: Vec<Sha> = part.to_vec();
             while !want.is_empty() {
                 let r = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None)?;
@@ -300,13 +310,36 @@ impl SyncRemote for QuietCloud {
     fn snapshot(&self, commit: &str) -> Result<Vec<(String, Vec<u8>)>> {
         let files = self.files(commit)?;
         let small: Vec<Sha> = files.iter().filter(|(_, i)| i.chunks.is_none()).map(|(_, i)| i.sha.clone()).collect();
-        let mut got = self.blobs(&small)?;
+        let got = self.small_blobs(&small)?;
         let mut out = vec![];
         for (path, it) in files {
-            let bytes = match got.get(&it.sha) { Some(b) if it.chunks.is_none() => b.clone(), _ => { let b = self.blob(&it.sha)?; got.insert(it.sha.clone(), b.clone()); b } };
+            let bytes = match got.get(&it.sha) { Some(b) if it.chunks.is_none() => b.clone(), _ => self.blob(&it.sha)? };
             out.push((path, bytes));
         }
         Ok(out)
+    }
+
+    /// Chunked ones (a caller's mistake) are fetched whole, one by one.
+    fn blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+        let (chunked, small): (Vec<Sha>, Vec<Sha>) = {
+            let ch = self.chunked.lock().unwrap();
+            shas.iter().cloned().partition(|s| ch.contains_key(s))
+        };
+        let mut got = self.small_blobs(&small)?;
+        for s in chunked { let b = self.blob(&s)?; got.insert(s, b); }
+        Ok(got)
+    }
+
+    fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let list = self.chunked.lock().unwrap().get(sha).cloned();
+        let Some(list) = list else { return part(&self.blob(sha)?) };
+        let c = Chunks::decode(&self.meta(&list, Kind::Chunks)?)?;
+        // Each chunk is checked by its own id as it comes; the whole by the file's, at the end.
+        let mut h = sha1_smol::Sha1::new();
+        h.update(format!("blob {}\0", c.size).as_bytes());
+        for s in &c.chunks { let b = self.get(s, Kind::Blob)?; h.update(&b); part(&b)?; }
+        if h.digest().to_string() != sha { return Err(Error::Other(format!("file {sha} came back different"))) }
+        Ok(())
     }
 
     fn messages(&self, from: &str, to: &str) -> Result<Vec<String>> {
@@ -323,17 +356,31 @@ impl SyncRemote for QuietCloud {
     }
 
     fn commit(&self, _branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha> {
+        self.put(parent, changes, message, None)
+    }
+
+    fn commit_sent(&self, _branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str, sent: &dyn Fn(Sent)) -> Result<Sha> {
+        self.put(parent, changes, message, Some(sent))
+    }
+}
+
+impl QuietCloud {
+    /// `changes` on `parent` up and the head moved to them; `sent` (a first upload): in small requests, told after each.
+    fn put(&self, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str, sent: Option<&dyn Fn(Sent)>) -> Result<Sha> {
         let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
         let fetch = |s: &str| self.tree_items(s);
         let mut root = Node::open(base_tree.as_deref(), &fetch)?;
         // Contents to upload, in order: blobs and chunks, chunk lists, trees, the commit.
         let mut objs: Vec<(Sha, Kind, std::borrow::Cow<[u8]>)> = vec![];
+        // Each file's last object (its blob, or its chunk list): once that is up, so is the file.
+        let mut files: HashMap<Sha, u64> = HashMap::new();
         for (path, bytes) in changes {
             if !super::super::safe_path(path) { return Err(Error::Local(format!("can't sync a file named {path:?}"))) }
             match bytes {
                 Some(b) => {
                     if b.len() as u64 > api::MAX_FILE_BYTES { return Err(Error::Quota(format!("{path} is larger than 1 GB"))) }
                     let (item, o) = object::file_objects("", b);
+                    if let Some((s, _, _)) = o.last() { *files.entry(s.clone()).or_default() += 1 }
                     objs.extend(o);
                     root.set(path, Some(item), &fetch)?;
                 }
@@ -358,21 +405,59 @@ impl SyncRemote for QuietCloud {
         let expect = parent;
         let size: u64 = all.iter().map(|(_, _, b)| b.len() as u64 + 64).sum();
         // A small push (an edit): everything new in one request, without asking what the service has.
-        let mut done = all.len() <= api::MAX_UPLOAD_OBJECTS && size + 1024 <= api::MAX_REQUEST_BYTES && matches!(self.push(expect, &commit, &all)?, Pushed::Moved);
+        let mut done = sent.is_none() && all.len() <= api::MAX_UPLOAD_OBJECTS && size + 1024 <= api::MAX_REQUEST_BYTES && matches!(self.push(expect, &commit, &all, None)?, Pushed::Moved);
         if !done {
-            // A big one: only what's missing, many objects per request (blobs before the trees and commit
-            // that name them); the last request moves the head too.
+            // A big one (or a first upload, which is told how far it has got): only what's missing, many
+            // objects per request (blobs before the trees and commit that name them); the last request moves the head too.
             let ids: Vec<Sha> = all.iter().map(|(s, _, _)| s.to_string()).collect();
             let missing: HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
             let need: Vec<(&str, Kind, &[u8])> = all.iter().copied().filter(|(s, _, _)| missing.contains(*s)).collect();
             let mut parts = Self::parts(&need);
             let last = parts.pop().unwrap_or_default();
-            for p in &parts { self.upload(p)? }
-            done = matches!(self.push(expect, &commit, &last)?, Pushed::Moved);
+            // What the service has already counts as sent; each request moves on as its body goes out:
+            // the bytes, and each file whose last object the body has passed.
+            let len = |p: &[(&str, Kind, &[u8])]| p.iter().map(|(_, _, b)| b.len() as u64).sum::<u64>();
+            let all_files = files.values().sum::<u64>();
+            let up_files = |p: &[(&str, Kind, &[u8])]| p.iter().filter_map(|(s, _, _)| files.get(*s)).sum::<u64>();
+            let total = len(&all);
+            let at = std::cell::Cell::new(Sent { files: (all_files - up_files(&need), all_files), bytes: (total - len(&need), total) });
+            // Never back: a request sent again (a dropped connection) counts its body from the start.
+            let shown = std::cell::Cell::new(Sent::default());
+            let tell = |s: Sent| if let Some(f) = sent && s.bytes.0 >= shown.get().bytes.0 && s.files.0 >= shown.get().files.0 { shown.set(s); f(s) };
+            tell(at.get());
+            // One request's body (after `head` bytes of its own): where each object ends in it, its size, its files.
+            let request = |p: &[(&str, Kind, &[u8])], head: u64| {
+                let mut end = head;
+                p.iter().map(|(s, k, b)| {
+                    end += format!("{s} {} {}\n", k.name(), b.len()).len() as u64 + b.len() as u64;
+                    (end, b.len() as u64, files.get(*s).copied().unwrap_or(0))
+                }).collect::<Vec<_>>()
+            };
+            let going = |marks: &[(u64, u64, u64)], w: u64| {
+                let base = at.get();
+                let (mut f, mut b, mut prev) = (0, 0, 0);
+                for &(end, size, n) in marks {
+                    if w >= end { f += n; b += size } else { b += size * w.saturating_sub(prev).min(end - prev) / (end - prev).max(1); break }
+                    prev = end;
+                }
+                tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
+            };
+            let finished = |p: &[(&str, Kind, &[u8])]| { let a = at.get(); at.set(Sent { files: (a.files.0 + up_files(p), all_files), bytes: (a.bytes.0 + len(p), total) }); tell(at.get()) };
+            for p in &parts {
+                let marks = request(p, 0);
+                let counted = |w: u64| going(&marks, w);
+                self.upload(p, sent.map(|_| &counted as &dyn Fn(u64)))?;
+                finished(p);
+            }
+            let head = serde_json::to_vec(&Push { expect: expect.map(Into::into), commit: commit.clone() }).map_or(0, |v| v.len() as u64 + 1);
+            let marks = request(&last, head);
+            let counted = |w: u64| going(&marks, w);
+            done = matches!(self.push(expect, &commit, &last, sent.map(|_| &counted as &dyn Fn(u64)))?, Pushed::Moved);
             if !done {
-                if !last.is_empty() { self.upload(&last)? }
+                if !last.is_empty() { self.upload(&last, None)? }
                 let _: Head = self.json("POST", &self.lib("/head"), Some(&MoveHead { expect: expect.map(Into::into), commit: commit.clone() }))?;
             }
+            finished(&last);
         }
         // What this device just wrote it needn't fetch back next time (each sync has its own client).
         for (sha, kind, bytes) in objs {

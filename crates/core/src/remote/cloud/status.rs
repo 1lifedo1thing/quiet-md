@@ -22,6 +22,12 @@ pub struct CloudStatus {
     /// Why the last sign-in didn't go through (signed out); [`super::api::CLOSED_BETA`] for an account not on the beta's list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_error: Option<String>,
+    /// Libraries removed from the cloud in the last 30 days, restorable.
+    #[serde(default)]
+    pub deleted: Vec<super::api::DeletedLibrary>,
+    /// The account's latest export, if any.
+    #[serde(default)]
+    pub export: Option<super::api::Export>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

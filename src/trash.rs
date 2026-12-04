@@ -380,12 +380,13 @@ impl Workspace {
     /// quick notes included — that the disk does not (unsaved text, the
     /// snapshots Undo can still bring back), and the files opened on their own,
     /// whose pasted pictures are copied into the library's assets too.
-    pub(crate) fn sweep_inputs(&self, window: &Window, cx: &Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
+    pub(crate) fn sweep_inputs(&self, cx: &Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
         let mut live: Vec<String> = self.editor.as_ref().map(|e| e.read(cx).core.asset_refs()).unwrap_or_default();
-        // This window is being updated: reading it again would panic.
-        let me = window.window_handle().window_id();
-        for w in cx.windows().into_iter().filter(|w| w.window_id() != me).filter_map(|w| w.downcast::<Workspace>()) {
+        // This workspace is being updated: reading it again would panic.
+        let me = cx.entity_id();
+        for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) {
             let Ok(ws) = w.entity(cx) else { continue };
+            if ws.entity_id() == me { continue }
             if let Some(e) = &ws.read(cx).editor { live.extend(e.read(cx).core.asset_refs()); }
         }
         let outside = self.entries.iter().filter_map(|e| e.meta.path.as_ref().map(std::path::PathBuf::from)).collect();
@@ -398,13 +399,12 @@ impl Workspace {
             .description(crate::localized_format!("文件都保持原样：{}", "Every file stays as it was: {}", e)), cx);
     }
 
-    /// 设置 › 文档库 › 未使用资源 (#237): take away the listed files that are
+    /// A folder's ⋯ › 检查未使用资源 (#237): take away the listed files that are
     /// still unused. The sweep runs again first, off the UI thread: a page
     /// restored or a picture brought back by Undo since the list was made
     /// keeps its file.
-    pub(crate) fn remove_unused_assets(&mut self, names: Vec<(String, u64)>, window: &Window, cx: &mut Context<Self>) {
-        let root = crate::store::Store::active_dir();
-        let (live, outside) = self.sweep_inputs(window, cx);
+    pub(crate) fn remove_unused_assets(&mut self, root: std::path::PathBuf, names: Vec<(String, u64)>, cx: &mut Context<Self>) {
+        let (live, outside) = self.sweep_inputs(cx);
         cx.spawn(async move |this, cx| {
             let gone = cx.background_executor().spawn(async move {
                 let still = crate::store::Store::unused_assets_at(root.clone(), live, outside)?;
@@ -444,7 +444,7 @@ impl Workspace {
             Confirm::Restore(id) => self.restore_doc(&id, cx),
             Confirm::Purge(id) => self.purge_doc(&id, cx),
             Confirm::EmptyTrash => self.empty_trash(cx),
-            Confirm::RemoveUnused(files) => self.remove_unused_assets(files, window, cx),
+            Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
                     let mut s = self.store.settings();
@@ -458,6 +458,7 @@ impl Workspace {
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
             Confirm::RemoveFromCloud(key, _) => crate::cloud::Cloud::remove_from_cloud(&key, cx),
             Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
+            Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
@@ -532,7 +533,7 @@ impl Workspace {
                 true,
             ),
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),
-            Confirm::RemoveUnused(files) => (
+            Confirm::RemoveUnused(_, files) => (
                 crate::settings::text("清理未使用资源").to_string(),
                 crate::localized_format!("{} 个文件（{}）将移到文档库的 .quiet/removed-assets 文件夹，{} 天后自动删除；在此之前可以从那里拖回 .assets。", "{} files ({}) will be moved to .quiet/removed-assets in the library and deleted after {} days; until then they can be dragged back to .assets.",
                     files.len(), crate::docinfo::format_size(files.iter().map(|(_, n)| n).sum()), crate::store::TRASH_DAYS),
@@ -578,7 +579,7 @@ impl Workspace {
             ),
             Confirm::RemoveFromCloud(_, name) => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
-                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在账号页找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it from your account page for 30 days.").to_string(),
+                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it in Settings › Sync for 30 days.").to_string(),
                 crate::settings::tr("从云端删除", "Remove from Cloud"),
                 true,
             ),
@@ -592,6 +593,12 @@ impl Workspace {
                     false,
                 )
             }
+            Confirm::DeleteAccount(email) => (
+                crate::settings::tr("注销账号？", "Delete your account?").to_string(),
+                crate::localized_format!("{} 的账号和云端的所有文件夹、历史版本会立即删除，无法找回。这台电脑上的文件夹和文件都会保留。", "The account {} and every folder and version in the cloud are deleted right away and can’t be restored. Folders and files on this computer stay.", email),
+                crate::settings::tr("注销账号", "Delete Account"),
+                true,
+            ),
             Confirm::Convert { markdown, losses, .. } => (
                 if *markdown { crate::settings::tr("转换为 Markdown？", "Convert to Markdown?") } else { crate::settings::tr("转换为 Quiet 文档？", "Convert to a Quiet document?") }.to_string(),
                 crate::localized_format!("转换后会丢失：{}。原文件会移到回收站，可以从那里恢复。", "Converting drops {}. The original file goes to the Trash, where you can restore it.",

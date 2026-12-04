@@ -148,6 +148,23 @@ impl Cloud {
     pub fn pause(key: &str, paused: bool, cx: &mut App) { real!(cx, backend::pause(key, paused, cx)); }
     /// A library from the cloud into a new folder at `into`, added as a top-level folder.
     pub fn download(library: &str, into: PathBuf, cx: &mut App) { real!(cx, backend::download(library, into, cx)); }
+    /// Account pieces in Settings › Sync (the desktop; the web client leaves them to /settings/account).
+    pub fn restore(library: &str, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::restore(library, cx));
+        #[cfg(target_family = "wasm")] let _ = (library, cx);
+    }
+    pub fn start_export(history: bool, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::start_export(history, cx));
+        #[cfg(target_family = "wasm")] let _ = (history, cx);
+    }
+    pub fn download_export(id: &str, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::download_export(id, cx));
+        #[cfg(target_family = "wasm")] let _ = (id, cx);
+    }
+    pub fn delete_account(cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))] real!(cx, desktop::delete_account(cx));
+        #[cfg(target_family = "wasm")] let _ = cx;
+    }
     /// Removes the folder's library from the cloud (restorable for 30 days from the account page); the folder stays here.
     pub fn remove_from_cloud(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, false, cx) }
@@ -205,7 +222,9 @@ fn fake_status(state: &str) -> CloudStatus {
         "syncing" => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Syncing { phase: Phase::FirstUpload, done: 312, total: 2048, bytes: None }, true),
             folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
-        ], elsewhere, ..Default::default() },
+        ], elsewhere,
+            export: Some(fdl_core::remote::cloud::api::Export { id: "x2".into(), status: "running".into(), history: true, created: now - 20_000, ready: None, expires: None, bytes: 0, files: 0, url: None }),
+            ..Default::default() },
         "attention" => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Attention(Reason::TooLarge { files: vec![("videos/demo.mov".into(), 3 << 30)] }), true),
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
@@ -220,6 +239,19 @@ fn fake_status(state: &str) -> CloudStatus {
             device("d1", "app", "Han’s MacBook Pro", "0.2.1", now - 60_000, true),
             device("d2", "app", "Office PC", "0.2.1", now - 26 * 3_600_000, false),
             device("d3", "web", "Chrome on macOS", "", now - 3 * 86_400_000, false),
-        ], ..Default::default() },
+        ],
+            deleted: vec![fdl_core::remote::cloud::api::DeletedLibrary {
+                library: Library { id: "lib-old".into(), name: "Old drafts".into(), format: 6, head: None, created: now - 90 * 86_400_000, updated: now - 3 * 86_400_000, bytes: 3 << 20, files: 214 },
+                deleted: now - 2 * 86_400_000, purge_at: now + 28 * 86_400_000 }],
+            export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }), ..Default::default() },
     }
+}
+
+/// Where a cloud folder named `name` goes by default: 文稿/<name>, or `<name> (2)`… when that is taken.
+pub(crate) fn default_place(name: &str) -> PathBuf {
+    let docs = dirs::document_dir().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))).unwrap_or_default();
+    let clean: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    let clean = if clean.trim().is_empty() { "Quiet".to_string() } else { clean.trim().to_string() };
+    (1..).map(|n| docs.join(if n == 1 { clean.clone() } else { format!("{clean} ({n})") }))
+        .find(|p| !p.exists() || std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())).unwrap()
 }

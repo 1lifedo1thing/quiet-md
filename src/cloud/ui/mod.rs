@@ -31,12 +31,23 @@ pub enum Act {
     SignOutEverywhere,
     /// Another device (its session id).
     SignOutDevice(String),
-    /// app.quiet.md/settings/account in the browser (space, restoring a removed folder).
+    /// app.quiet.md/settings/account in the browser (only for buying more space, until that is in the app).
     ManageAccount,
+    /// Bring back a folder removed from the cloud (library id).
+    Restore(String),
+    /// Pack every folder in the cloud into a zip (true: with version history).
+    StartExport(bool),
+    /// Download a ready export (its id).
+    DownloadExport(String),
+    /// Ask, then delete the account and everything in the cloud.
+    DeleteAccount,
     /// Sync on or off for a top-level folder (key).
     Toggle(String, bool),
     /// A library from the cloud into a new folder here (library id, its name): pick where.
+    /// Pick where, then bring the cloud folder here (a folder that also has files of its own).
     Download(String, String),
+    /// Bring the cloud folder here, in 文稿, in one click.
+    SyncHere(String, String),
     /// Ask, then remove the folder's library from the cloud (key, name).
     RemoveFromCloud(String, String),
     /// Pause (true) or resume a first upload or download.
@@ -90,9 +101,12 @@ pub fn state_line(f: &FolderSync) -> String {
         SyncState::Off => tr("只在这台电脑上", "Only on this computer").to_string(),
         SyncState::Synced { at } => crate::localized_format!("已同步 · {}", "Synced · {}", ago(*at)),
         SyncState::Syncing { phase: Phase::Checking, .. } => tr("正在检查…", "Checking…").to_string(),
+        // Changes seen, how many not yet counted: no "0 of 0".
+        SyncState::Syncing { phase: Phase::Uploading | Phase::FirstUpload, total: 0, bytes: None, .. } => tr("正在上传…", "Uploading…").to_string(),
         SyncState::Syncing { phase, done, total, bytes } => {
             let up = matches!(phase, Phase::Uploading | Phase::FirstUpload);
-            let (a, b) = match bytes { Some((a, b)) => (size(*a), size(*b)), None => (count(*done), count(*total)) };
+            // An upload counts files (the bar goes by bytes); a download of large files counts bytes.
+            let (a, b) = match bytes { Some((a, b)) if !up => (size(*a), size(*b)), _ => (count(*done), count(*total)) };
             if up { crate::localized_format!("正在上传 {} / {}", "Uploading {} of {}", a, b) } else { crate::localized_format!("正在下载 {} / {}", "Downloading {} of {}", a, b) }
         }
         SyncState::Offline => tr("离线 · 联网后自动补传", "Offline · changes upload when you’re back online").to_string(),
@@ -156,8 +170,8 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
                 fix(tr("下载到新文件夹…", "Download into a new folder…"), Act::Download(f.library.clone().unwrap_or_default(), f.name.clone()), false)],
         ),
         Reason::LibraryGone => (
-            tr("这个文件夹已从云端删除，30 天内可以在账号页找回。这台电脑上的文件都还在。", "This folder was removed from the cloud; you can restore it from your account page for 30 days. The files on this computer are untouched.").to_string(),
-            vec![fix(tr("重新上传", "Upload again"), Act::Toggle(key.clone(), true), true), fix(tr("管理账号…", "Manage account…"), Act::ManageAccount, false)],
+            tr("这个文件夹已从云端删除，30 天内可以找回。这台电脑上的文件都还在。", "This folder was removed from the cloud and can be restored for 30 days. The files on this computer are untouched.").to_string(),
+            vec![fix(tr("找回", "Restore"), Act::Restore(f.library.clone().unwrap_or_default()), true), fix(tr("重新上传", "Upload again"), Act::Toggle(key.clone(), true), false)],
         ),
         Reason::OtherSync => (
             tr("这个文件夹也在用 GitHub 同步。一个文件夹只能用一种同步方式。", "This folder also syncs with GitHub. A folder can use only one kind of sync.").to_string(),
@@ -205,8 +219,11 @@ impl Workspace {
             }
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
-            // The web client opens it in the browser: nowhere to pick.
-            Act::Download(lib, _) if crate::cloud::web_client() => Cloud::download(&lib, PathBuf::new(), cx),
+            Act::SyncHere(lib, name) => {
+                // the web client opens it in this browser: nowhere to put it
+                let into = if crate::cloud::web_client() { PathBuf::new() } else { crate::devtools::take_pick().and_then(|p| p.into_iter().next()).unwrap_or_else(|| super::default_place(&name)) };
+                Cloud::download(&lib, into, cx);
+            }
             Act::Download(lib, name) => {
                 let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
                 let docs = dirs::document_dir().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))).unwrap_or_default();
@@ -217,6 +234,10 @@ impl Workspace {
                     let _ = this.update(cx, |_, cx| Cloud::download(&lib, into, cx));
                 }).detach();
             }
+            Act::Restore(lib) => Cloud::restore(&lib, cx),
+            Act::StartExport(history) => Cloud::start_export(history, cx),
+            Act::DownloadExport(id) => Cloud::download_export(&id, cx),
+            Act::DeleteAccount => if let AccountState::SignedIn { email, .. } = &Cloud::status(cx).account { self.confirm = Some(crate::app::Confirm::DeleteAccount(email.clone())) },
             Act::RemoveFromCloud(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFromCloud(key, name)),
             Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
             Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),

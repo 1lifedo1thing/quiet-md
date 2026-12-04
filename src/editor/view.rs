@@ -368,7 +368,7 @@ pub struct Editor {
     /// 阅读位置: where to put the page once this document's rows are laid out
     /// (item index, offset in item). Applied by the next render, then dropped.
     pub restore_top: Option<(usize, f32)>,
-    /// Vim 编辑模式 (设置 › 通用): its mode, pending keys and register (src/editor/vim.rs).
+    /// Vim 编辑模式 (设置 › 编辑): its mode, pending keys and register (src/editor/vim.rs).
     pub(super) vim: fdl_core::editor::vim::VimState,
     _subs: Vec<Subscription>,
 }

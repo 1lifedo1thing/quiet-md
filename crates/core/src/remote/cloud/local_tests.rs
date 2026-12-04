@@ -32,10 +32,14 @@ impl Pc {
     fn api(&self) -> Api { self.home.api(self.cloud.clone(), "macos") }
     fn link(&self) -> Link { self.home.load().link("k").cloned().unwrap() }
     fn on(&self, join: Option<&str>) -> Link { turn_on(&self.home, &self.api(), "k", &self.root, "Notes", join).unwrap() }
-    fn sync(&self) -> Result<(Done, Outcome)> { sync_folder(&self.run(), &self.link(), &|| false, &|_, _, _| {}) }
-    fn edit(&self) -> Result<(Done, Outcome)> { sync_edit(&self.run(), &self.link(), &|| false, &|_, _, _| {}) }
+    fn sync(&self) -> Result<(Done, Outcome)> { sync_folder(&self.run(), &self.link(), &|| false, &|_, _, _, _| {}) }
+    fn edit(&self) -> Result<(Done, Outcome)> { sync_edit(&self.run(), &self.link(), &|| false, &|_, _, _, _| {}) }
     fn state(&self) -> SyncState { folder_state(&SyncState::Off, &self.sync()) }
     fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
+    fn files_raw(&self) -> BTreeMap<String, Vec<u8>> {
+        let f = Dir(self.root.clone());
+        f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
+    }
     fn files(&self) -> BTreeMap<String, String> {
         let f = Dir(self.root.clone());
         f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
@@ -86,6 +90,26 @@ fn two_devices_offline_and_back() {
     let l = turn_off(&b.home, "k").unwrap().unwrap();
     assert_eq!(l.library, lib);
     assert!(b.home.load().link("k").is_none() && !b.home.state_dir("k").exists() && b.root.join("新.md").exists());
+}
+
+#[test]
+fn an_empty_folder_turned_on_joins_the_cloud_folder_of_its_name() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("周报.md", "a1");
+    let lib = turn_on(&a.home, &a.api(), "k", &a.root, "Notes", None).unwrap().library;
+    assert!(synced(&a.state()));
+    // B has only Quiet's own `.quiet/` in an empty folder of that name: on joins A's, and brings its files.
+    b.write(".quiet/format.json", "{}");
+    let l = turn_on(&b.home, &b.api(), "k", &b.root, "Notes", None).unwrap();
+    assert_eq!((l.library.as_str(), l.merge), (lib.as_str(), true));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    assert_eq!(b.files()["周报.md"], "a1");
+    assert_eq!(b.api().libraries().unwrap().len(), 1);
+    // A folder with files of its own is uploaded as a folder of its own, even with the same name.
+    let c = Pc::new(&cloud, "Air");
+    c.write("别的.md", "c");
+    assert_ne!(turn_on(&c.home, &c.api(), "k", &c.root, "Notes", None).unwrap().library, lib);
 }
 
 #[test]
@@ -187,6 +211,23 @@ fn a_full_account_and_a_lapsed_sign_in_say_so() {
 }
 
 #[test]
+fn a_small_first_upload_moves_file_by_file() {
+    // Ten notes go up in one request; the progress still moves as its body goes out, files counted, bytes too.
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    for i in 0..10 { a.write(&format!("n{i}.md"), &"x".repeat(1000 + i)); }
+    a.on(None);
+    let seen = RefCell::new(vec![]);
+    let r = sync_folder(&a.run(), &a.link(), &|| false, &|p, d, t, b| if p == Phase::FirstUpload { seen.borrow_mut().push((d, t, b)) });
+    assert!(synced(&folder_state(&SyncState::Off, &r)));
+    let s = seen.borrow();
+    assert_eq!(s.first().map(|x| (x.0, x.1)), Some((0, 10)));
+    assert_eq!(s.last().map(|x| x.0), Some(10));
+    assert!(s.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].2.unwrap().0 <= w[1].2.unwrap().0), "{s:?}");
+    assert!(s.iter().filter(|x| x.0 > 0 && x.0 < 10).count() >= 3, "{s:?}");
+}
+
+#[test]
 fn a_big_first_upload_goes_in_batches_and_pauses() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
@@ -194,14 +235,16 @@ fn a_big_first_upload_goes_in_batches_and_pauses() {
     let lib = a.on(None).library;
     let seen = RefCell::new(vec![]);
     let stop = std::cell::Cell::new(false);
-    let r = sync_folder(&a.run(), &a.link(), &|| stop.get(), &|p, d, t| { if p == Phase::FirstUpload { seen.borrow_mut().push((d, t)); if d >= 50 { stop.set(true) } } });
+    let r = sync_folder(&a.run(), &a.link(), &|| stop.get(), &|p, d, t, _| { if p == Phase::FirstUpload { seen.borrow_mut().push((d, t)); if d >= 50 { stop.set(true) } } });
     assert_eq!(folder_state(&SyncState::Off, &r), SyncState::Paused { done: 50, total: 120 });
-    assert_eq!(seen.borrow()[..2], [(0, 120), (50, 120)]);
+    // Steady, and moving within a batch too (its bytes going up), not only from one to the next.
+    let steady = |s: &[(u64, u64)], total: u64| s.first() == Some(&(0, total)) && s.windows(2).all(|w| w[0].0 <= w[1].0) && s.iter().all(|x| x.1 == total) && s.iter().any(|x| x.0 > 0 && x.0 < 50);
+    assert!(steady(&seen.borrow(), 120) && seen.borrow().contains(&(50, 120)), "{:?}", seen.borrow());
     // Resumed later: only what is left goes up, in batches.
     seen.borrow_mut().clear();
-    let r = sync_folder(&a.run(), &a.link(), &|| false, &|p, d, t| if p == Phase::FirstUpload { seen.borrow_mut().push((d, t)) });
+    let r = sync_folder(&a.run(), &a.link(), &|| false, &|p, d, t, _| if p == Phase::FirstUpload { seen.borrow_mut().push((d, t)) });
     assert!(synced(&folder_state(&SyncState::Off, &r)));
-    assert_eq!(*seen.borrow(), [(0, 70), (50, 70), (70, 70)]);
+    assert!(steady(&seen.borrow(), 70) && seen.borrow().contains(&(50, 70)) && seen.borrow().last() == Some(&(70, 70)), "{:?}", seen.borrow());
     b.on(Some(&lib));
     b.sync().unwrap();
     assert_eq!(b.files().len(), 120);
@@ -255,4 +298,142 @@ fn an_edit_assumes_the_head_and_is_corrected() {
     b.sync().unwrap();
     assert_eq!(a.files(), b.files());
     assert_eq!(a.files().len(), 4);
+}
+
+/// The fake service seen through a network that drops after `left` more batch requests
+/// (None: never), noting which blobs each batch asked for.
+struct Flaky { cloud: Arc<FakeCloud>, left: std::sync::Mutex<Option<usize>>, asked: std::sync::Mutex<Vec<Vec<String>>> }
+
+impl Http for Flaky {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        if req.url.ends_with("/v1/objects/batch") {
+            let mut left = self.left.lock().unwrap();
+            if *left == Some(0) { return Err(Error::Offline("cut".into())) }
+            if let Some(n) = left.as_mut() { *n -= 1 }
+            let shas: api::Shas = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+            self.asked.lock().unwrap().push(shas.shas);
+        }
+        self.cloud.send(req)
+    }
+}
+
+#[test]
+fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    // 60 pictures of 400 KB (24 MB, more than one batch), documents, and one 40 MB file (chunked).
+    let pic = |i: usize| { let mut v = vec![i as u8; 400 * 1024]; v[0] = 0x89; v };
+    let big: Vec<u8> = (0..40 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let f = Dir(a.root.clone());
+    for i in 0..60 { f.write(&format!(".assets/p{i:02}.png"), &pic(i)).unwrap() }
+    for i in 0..30 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
+    f.write(".assets/录像.mov", &big).unwrap();
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+
+    // The phone joins as the app does (into a folder Quiet made, put together on the first sync).
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let flaky = Arc::new(Flaky { cloud: cloud.clone(), left: std::sync::Mutex::new(Some(1)), asked: Default::default() });
+    let run = |http: Arc<Flaky>| Run { http, ..b.run() };
+    let seen = RefCell::new(vec![]);
+    let r = sync_folder(&run(flaky.clone()), &b.link(), &|| false, &|p, d, t, _| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
+    // The network went after the first batch: what came is on disk, whole, and the folder says offline.
+    assert_eq!(folder_state(&SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None }, &r), SyncState::Offline);
+    let first = b.files_raw();
+    let pics = first.keys().filter(|p| p.ends_with(".png")).count();
+    assert!(pics > 0 && pics < 60, "{pics} pictures after the cut");
+    for (p, bytes) in &first { if let Some(i) = p.strip_prefix(".assets/p").and_then(|n| n.strip_suffix(".png")) { assert_eq!(bytes, &pic(i.parse().unwrap())) } }
+    assert_eq!(seen.borrow().first().map(|s| s.1), Some(91), "{:?}", seen.borrow());
+    // No batch asks for more than 16 MB of pictures (the memory a download holds at once).
+    assert!(flaky.asked.lock().unwrap().iter().all(|s| s.len() <= 16 * 1024 / 400 + 1));
+
+    // Back online: it goes on, fetching nothing it already has.
+    let had: HashSet<String> = first.iter().filter(|(p, _)| *p != ".quiet/format.json").map(|(_, b)| crate::remote::blob_sha(b)).collect();
+    let again = Arc::new(Flaky { cloud: cloud.clone(), left: std::sync::Mutex::new(None), asked: Default::default() });
+    seen.borrow_mut().clear();
+    let r = sync_folder(&run(again.clone()), &b.link(), &|| false, &|p, d, t, _| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.asked.lock().unwrap().iter().flatten().all(|s| !had.contains(s)));
+    assert_eq!(seen.borrow().last(), Some(&(91, 91)));
+    let all = b.files_raw();
+    assert_eq!(all[".assets/录像.mov"], big);
+    assert_eq!(all.keys().filter(|p| p.ends_with(".png")).count(), 60);
+    assert_eq!(all["文档07.md"], "第 7 篇".as_bytes());
+    // Nothing half written left behind.
+    assert!(!all.keys().any(|p| p.ends_with(".tmp")));
+}
+
+#[test]
+fn an_export_writes_large_files_in_pieces() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    let big: Vec<u8> = (0..36 * 1024 * 1024u32).map(|i| (i % 253) as u8).collect();
+    Dir(a.root.clone()).write(".assets/大.mov", &big).unwrap();
+    a.write("a.md", "a");
+    let lib = a.on(None).library;
+    let r = a.sync().unwrap();
+    assert!(r.1.uploaded.len() == 2, "{r:?}");
+    let dest = temp("export");
+    assert_eq!(download_to(&a.run(), &lib, None, &dest).unwrap(), 2);
+    assert_eq!(vfs::read(dest.join(".assets/大.mov")).unwrap(), big);
+    assert_eq!(vfs::read_to_string(dest.join("a.md")).unwrap(), "a");
+}
+
+/// A folder on disk whose `settle` fails from the `n`th on (the power going before the batch reached the disk).
+struct Cut { dir: Dir, n: usize, calls: std::cell::Cell<usize> }
+
+impl Folder for Cut {
+    fn list(&self) -> Result<Vec<Local>> { self.dir.list() }
+    fn read(&self, p: &str) -> Result<Vec<u8>> { self.dir.read(p) }
+    fn write(&self, p: &str, b: &[u8]) -> Result<()> { self.dir.write(p, b) }
+    fn remove(&self, p: &str) -> Result<()> { self.dir.remove(p) }
+    fn exists(&self, p: &str) -> bool { self.dir.exists(p) }
+    fn write_batched(&self, p: &str, b: &[u8]) -> Result<()> { self.dir.write_batched(p, b) }
+    fn settle(&self, paths: &[String]) -> Result<()> {
+        self.calls.set(self.calls.get() + 1);
+        if self.calls.get() >= self.n { return Err(Error::Local("power cut".into())) }
+        self.dir.settle(paths)
+    }
+}
+
+#[test]
+fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    let pic = |i: usize| { let mut v = vec![i as u8; 400 * 1024]; v[0] = 0x89; v };
+    let f = Dir(a.root.clone());
+    for i in 0..60 { f.write(&format!(".assets/p{i:02}.png"), &pic(i)).unwrap() }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let flaky = Arc::new(Flaky { cloud: cloud.clone(), left: std::sync::Mutex::new(None), asked: Default::default() });
+    let run = Run { http: flaky.clone(), ..b.run() };
+    // The first batch settles; the second is written, and the power goes before it settles.
+    let cut = Cut { dir: Dir(b.root.clone()), n: 2, calls: Default::default() };
+    assert!(sync_in(&run, &b.link(), &cut, false, &|| false, &|_, _, _, _| {}).is_err());
+    let asked = flaky.asked.lock().unwrap().clone();
+    assert!(asked.len() >= 2, "{} batches", asked.len());
+    let shas = |i: usize| -> HashSet<String> { asked[i].iter().cloned().collect() };
+    let (first, second) = (shas(0), shas(1));
+    let writing = State::load(&b.home.state_dir("k")).unwrap().writing;
+    assert_eq!(writing.len(), second.len());
+    // What the drive lost: one of that batch gone, one torn.
+    let mut lost = writing.iter();
+    let (gone, torn) = (lost.next().unwrap().clone(), lost.next().unwrap().clone());
+    vfs::remove_file(b.root.join(&gone)).unwrap();
+    vfs::write(b.root.join(&torn), b"\x89half").unwrap();
+
+    flaky.asked.lock().unwrap().clear();
+    let r = sync_in(&run, &b.link(), &Dir(b.root.clone()), false, &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    let again: HashSet<String> = flaky.asked.lock().unwrap().iter().flatten().cloned().collect();
+    // That batch comes again, whole; the one that settled doesn't.
+    assert!(second.is_subset(&again), "the cut batch wasn't fetched again");
+    assert!(first.is_disjoint(&again), "a settled batch was fetched again");
+    assert!(State::load(&b.home.state_dir("k")).unwrap().writing.is_empty());
+    let all = b.files_raw();
+    for i in 0..60 { assert_eq!(all[&format!(".assets/p{i:02}.png")], pic(i)) }
+    assert!(!all.keys().any(|p| p.ends_with(".tmp")));
 }

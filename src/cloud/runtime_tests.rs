@@ -43,17 +43,17 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let elsewhere = temp("elsewhere");
     let run = Run { home: &other, http: cloud.clone(), token: other.token().unwrap(), user: other.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, app: "t".into() };
     let theirs = Link { path: elsewhere.clone(), ..link.clone() };
-    local::sync_folder(&run, &theirs, &|| false, &|_, _, _| {}).unwrap();
+    local::sync_folder(&run, &theirs, &|| false, &|_, _, _, _| {}).unwrap();
     assert_eq!(std::fs::read_to_string(elsewhere.join("a.md")).unwrap(), "one");
     // An edit here: the watcher wakes the thread, which waits for the files to settle.
     std::thread::sleep(Duration::from_millis(500));
     std::fs::write(root.join("b.md"), "two").unwrap();
     assert!(until(&rx, 30, synced), "synced after the edit");
-    local::sync_folder(&run, &theirs, &|| false, &|_, _, _| {}).unwrap();
+    local::sync_folder(&run, &theirs, &|| false, &|_, _, _, _| {}).unwrap();
     assert_eq!(std::fs::read_to_string(elsewhere.join("b.md")).unwrap(), "two");
     // An edit elsewhere comes down when asked (the live feed, a window coming forward).
     std::fs::write(elsewhere.join("c.md"), "three").unwrap();
-    local::sync_folder(&run, &theirs, &|| false, &|_, _, _| {}).unwrap();
+    local::sync_folder(&run, &theirs, &|| false, &|_, _, _, _| {}).unwrap();
     let _ = w.tx.send(Cmd::Pull);
     assert!(until(&rx, 20, synced));
     assert_eq!(std::fs::read_to_string(root.join("c.md")).unwrap(), "three");
