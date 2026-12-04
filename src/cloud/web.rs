@@ -61,6 +61,60 @@ struct Page {
     waiting_fetch: bool,
     /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
     stale: Option<Vec<String>>,
+    /// Pictures (`.assets/`) the worker left in OPFS at start (`vfs::add_lazy`, fetched when shown):
+    /// all of them are read in a few at a time from `fill_at` (ms) on, so that copying a page to
+    /// another folder finds its pictures here.
+    lazy: std::collections::VecDeque<PathBuf>,
+    fill_at: f64,
+    /// Edits held back until the pictures in a folder they move have come (the worker takes a
+    /// moved folder as what the page sends of it).
+    held: Vec<PathBuf>,
+}
+
+/// Lazy pictures being read from OPFS.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A file of the worker's OPFS copy (`quiet/<path>`), read by the page itself.
+async fn opfs_read(path: &str) -> Result<Vec<u8>, JsValue> {
+    use wasm_bindgen_futures::JsFuture;
+    let call = |o: &JsValue, m: &str, args: &[JsValue]| -> Result<js_sys::Promise, JsValue> {
+        let f: js_sys::Function = Reflect::get(o, &m.into())?.dyn_into()?;
+        Ok(f.apply(o, &args.iter().collect::<Array>())?.unchecked_into())
+    };
+    let storage = Reflect::get(&Reflect::get(&js_sys::global(), &"navigator".into())?, &"storage".into())?;
+    let mut dir = JsFuture::from(call(&storage, "getDirectory", &[])?).await?;
+    let parts: Vec<&str> = std::iter::once("quiet").chain(path.split('/').filter(|s| !s.is_empty())).collect();
+    let (name, dirs) = parts.split_last().ok_or(JsValue::NULL)?;
+    for d in dirs { dir = JsFuture::from(call(&dir, "getDirectoryHandle", &[(*d).into()])?).await?; }
+    let file = JsFuture::from(call(&JsFuture::from(call(&dir, "getFileHandle", &[(*name).into()])?).await?, "getFile", &[])?).await?;
+    Ok(Uint8Array::new(&JsFuture::from(call(&file, "arrayBuffer", &[])?).await?).to_vec())
+}
+
+/// `vfs`'s fetcher here: a lazy picture from OPFS (its url is its path), put in unnoted. One the
+/// worker has sent meanwhile stays as sent; one that can't be read is let go (shown missing).
+fn fetch_lazy(path: PathBuf, url: String) {
+    use std::sync::atomic::Ordering;
+    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    wasm_bindgen_futures::spawn_local(async move {
+        let r = opfs_read(&url).await;
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        match r {
+            Ok(b) if vfs::lazy(&path) => { vfs::unjournaled(|| vfs::seed(&path, b)); PAGE.with(|p| p.borrow_mut().arrived = true); }
+            Ok(_) => {}
+            Err(e) => { log::warn!("cloud: {} isn't in this browser's copy: {e:?}", path.display()); vfs::unjournaled(|| { let _ = vfs::remove_file(&path); }); PAGE.with(|p| p.borrow_mut().arrived = true); }
+        }
+    });
+}
+
+/// A few more lazy pictures read in, once it's time.
+fn fill() {
+    use std::sync::atomic::Ordering;
+    let due = PAGE.with(|p| { let p = p.borrow(); p.fill_at > 0. && js_sys::Date::now() >= p.fill_at });
+    if !due { return }
+    while IN_FLIGHT.load(Ordering::SeqCst) < 4 {
+        let Some(path) = PAGE.with(|p| p.borrow_mut().lazy.pop_front()) else { break };
+        if vfs::lazy(&path) { vfs::pending(&path); }
+    }
 }
 
 struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::MessageEvent)>, inbox: RefCell<mpsc::UnboundedReceiver<JsValue>> }
@@ -114,6 +168,7 @@ pub async fn boot() -> Result<Booted, String> {
     use futures::StreamExt as _;
     // Before the app first reads its folders (src/web.rs starts it after this).
     fdl_core::top_folders::set_web_listed();
+    vfs::set_fetcher(fetch_lazy);
     // web/boot.js starts the worker before the editor downloads (it reads this browser's copies
     // and asks who is signed in meanwhile) and keeps what it says until now; the demo's page doesn't.
     let early = web_sys::window().and_then(|w| Reflect::get(&w, &"quietSync".into()).ok()).filter(|v| v.is_object());
@@ -196,6 +251,12 @@ fn handle(msg: &JsValue) {
                 }
                 p.status_changed = true;
             });
+        }
+        // Pictures left in OPFS: fetched when shown, and all of them a little after the window opens.
+        "lazy" => {
+            let paths: Vec<PathBuf> = Array::from(&get(msg, "paths")).iter().filter_map(|p| p.as_string()).map(PathBuf::from).collect();
+            for p in &paths { vfs::add_lazy(p, p.to_string_lossy().into_owned()); }
+            PAGE.with(|pg| { let mut pg = pg.borrow_mut(); pg.lazy.extend(paths); pg.fill_at = js_sys::Date::now() + 3000.; });
         }
         "fetching" => {
             let ids: Array = get(msg, "ids").unchecked_into();
@@ -305,6 +366,7 @@ pub fn pump(cx: &mut App) {
         handle(&m);
     }
     send_edits();
+    fill();
     notice_closed(cx);
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
     if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
@@ -341,6 +403,14 @@ fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
     let roots = fdl_core::store::local_data_dir().join("roots");
     let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
+    journal.extend(PAGE.with(|p| std::mem::take(&mut p.borrow_mut().held)));
+    // A folder made or moved with pictures still in OPFS: those first (they go with it), then all of it.
+    let waiting: Vec<PathBuf> = journal.iter().filter(|p| p.fs_is_dir()).flat_map(|d| vfs::lazy_under(d)).collect();
+    if !waiting.is_empty() {
+        for p in &waiting { vfs::pending(p); }
+        PAGE.with(|p| p.borrow_mut().held = journal);
+        return;
+    }
     // A folder that came (a rename, as the guides are put in) goes with what is in it.
     fn under(d: &Path, out: &mut Vec<PathBuf>) { for e in vfs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.fs_is_dir() { under(&p, out) } out.push(p) } }
     let mut inner = Vec::new();

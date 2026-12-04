@@ -150,7 +150,7 @@ pub fn lazy(path: &Path) -> bool {
 }
 
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, set_fetcher, journal, take_journal, unjournaled};
+pub use mem::{add_lazy, set_fetcher, lazy_under, journal, take_journal, unjournaled};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -249,6 +249,8 @@ mod mem {
     }
     pub(super) fn lazy(p: &Path) -> bool { LAZY.lock().unwrap().contains_key(&norm(p)) }
     fn arrived(p: &Path) { LAZY.lock().unwrap().remove(p); }
+    /// The lazy files under `dir` (itself included), not fetched yet.
+    pub fn lazy_under(dir: &Path) -> Vec<PathBuf> { let d = norm(dir); LAZY.lock().unwrap().keys().filter(|k| k.starts_with(&d)).cloned().collect() }
 
     // What changed, for a copy kept elsewhere (the web client: the sync worker's copy and its
     // OPFS files): every path written, made, removed or renamed while the journal is on. Only
@@ -333,6 +335,7 @@ mod mem {
     }
     pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
         let p = norm(p.as_ref());
+        arrived(&p);
         with(|m| match m.get(&p) {
             Some(Node::File(..)) => { m.remove(&p); note(&p); Ok(()) }
             Some(Node::Dir(_)) => Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")),
@@ -357,6 +360,7 @@ mod mem {
             for k in gone { m.remove(&k); }
             m.remove(&p);
             note(&p);
+            LAZY.lock().unwrap().retain(|k, _| !k.starts_with(&p));
             Ok(())
         })
     }
@@ -378,6 +382,17 @@ mod mem {
                 for k in gone { m.remove(&k); }
             }
             for (k, n) in moved { m.insert(k, n); }
+            // Lazy files go along; one fetched from where it is (its path as the url) is then
+            // fetched from where it went.
+            let mut lazy = LAZY.lock().unwrap();
+            let keys: Vec<PathBuf> = lazy.keys().filter(|k| k.starts_with(&from)).cloned().collect();
+            for k in keys {
+                let rest = k.strip_prefix(&from).unwrap();
+                let at = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+                let l = match lazy.remove(&k).unwrap() { Lazy::Remote(u) if Path::new(&u) == k => Lazy::Remote(at.to_string_lossy().into_owned()), l => l };
+                lazy.insert(at, l);
+            }
+            drop(lazy);
             note(&from);
             note(&to);
             Ok(())

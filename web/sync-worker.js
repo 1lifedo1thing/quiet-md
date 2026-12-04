@@ -61,12 +61,19 @@ async function folderOf(path, create) {
   return [d, name];
 }
 
-async function loadAll(dir = opfs, prefix = "") {
+/** A library's pictures: left for after the window opens (the page reads those it shows from OPFS itself). */
+const later_read = (path) => path.startsWith("/Cloud/") && path.includes("/.assets/");
+
+/** Every file kept in OPFS back into memory, but the pictures: those go into `deferred` as [path, File]. */
+async function loadAll(deferred, dir = opfs, prefix = "") {
   let n = 0;
   for await (const [name, h] of dir.entries()) {
     const path = `${prefix}/${name}`;
-    if (h.kind === "directory") { seed_dir(path); n += await loadAll(h, path); }
-    else { const f = await h.getFile(); seed(path, new Uint8Array(await f.arrayBuffer()), f.lastModified); n++; }
+    if (h.kind === "directory") { seed_dir(path); n += await loadAll(deferred, h, path); continue; }
+    const f = await h.getFile();
+    if (later_read(path)) deferred.push([path, f]);
+    else seed(path, new Uint8Array(await f.arrayBuffer()), f.lastModified);
+    n++;
   }
   return n;
 }
@@ -196,16 +203,19 @@ async function request(m) {
 async function start(requested) {
   await init({ module_or_path: new URL("./quiet_sync_bg.wasm", import.meta.url) });
   let kept = 0;
+  const deferred = [];
   try {
     const root = await navigator.storage.getDirectory();
     opfs = await root.getDirectoryHandle(ROOT, { create: true });
     // Ask to keep the copies when the browser is short of space.
     navigator.storage.persist?.().catch(() => {});
-    kept = await loadAll();
+    kept = await loadAll(deferred);
   } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
   w = new QuietSync(location.origin, deviceName());
-  // With copies here, the window opens on them at once; who is signed in comes after.
-  if (kept) open_window(true);
+  // With copies here, the window opens on them at once; who is signed in comes after. The
+  // pictures come into memory after that and before anything syncs (a sync reads the folders whole).
+  if (kept) open_window(true, deferred.map(([p]) => p));
+  for (const [p, f] of deferred) seed(p, new Uint8Array(await f.arrayBuffer()), f.lastModified);
   const b = JSON.parse(w.boot());
   if (b.error) {
     // Signed out: the app opens on what is here (folders of this browser, the guides) and syncs
@@ -234,9 +244,10 @@ async function start(requested) {
   setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
 }
 
-/** The page gets every file and opens its window; `early`: before asking who is signed in. */
-function open_window(early) {
+/** The page gets every file and opens its window; `early`: before asking who is signed in; `lazy`: pictures it reads from OPFS. */
+function open_window(early, lazy = []) {
   sendFiles(w.all());
+  if (lazy.length) post({ t: "lazy", paths: lazy });
   post({ t: "ready", early, signed_out: signedOut, user: account ? JSON.stringify(account.user) : null, usage: account ? JSON.stringify(account.usage) : null, libraries: account ? JSON.stringify(account.libraries) : null, opened: w.opened(), states: w.states() });
   ready = true;
 }
