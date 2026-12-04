@@ -89,7 +89,8 @@ pub fn sign_in_apple(home: Home, http: Arc<dyn Http + Send + Sync>, cancelled: A
         if cancelled.load(Ordering::SeqCst) || answer.as_ref().is_err_and(|e| e == "cancelled") { return }
         let r = answer.and_then(|a| {
             let a = local::Apple { identity_token: a.identity_token, authorization_code: a.authorization_code, nonce, name: a.name };
-            let user = local::sign_in_apple(&home, http, &a, local::platform()).map_err(|e| e.to_string())?;
+            // the closed beta's sentence alone, as Google's (`finish` above)
+            let user = local::sign_in_apple(&home, http, &a, local::platform()).map_err(|e| match e { Error::Auth(m) if m == api::CLOSED_BETA => m, e => e.to_string() })?;
             Ok((user, home.token().unwrap_or_default()))
         });
         let _ = tx.send(Event::SignedIn(r));
