@@ -278,3 +278,21 @@ fn a_library_is_listed_once_its_marker_is_here() {
     desk_sync(&cloud, &desk, &link);
     assert_eq!(vfs::read_to_string(desk_root.join(".quiet/format.json")).unwrap(), "{\"format\":6,\"id\":\"the-library\"}");
 }
+
+/// Removed from the cloud on the web (F7): what the page still writes into the folder before it
+/// leaves the sidebar isn't kept, and the library found again opens under its own name.
+#[test]
+fn a_library_removed_from_the_cloud_leaves_nothing_here() {
+    let mut s = setup();
+    let path = s.web.opened[0].path.clone();
+    s.web.remove(&s.lib.id).unwrap();
+    assert!(!path.fs_exists());
+    s.web.apply(vec![Edit { path: path.clone(), ver: 0, bytes: Some(vec![]), dir: true }, Edit { path: path.join(".quiet/format.json"), ver: 0, bytes: Some(b"{}".to_vec()), dir: false }]).unwrap();
+    assert!(!path.fs_exists(), "the page's late writes aren't kept");
+    // One left by an older build goes at start.
+    vfs::create_dir_all(&path).unwrap(); vfs::write(path.join("note.xml"), b"left").unwrap();
+    s.web.tidy();
+    assert!(!path.fs_exists());
+    let o = s.web.open(&s.lib).unwrap();
+    assert_eq!(o.path, path, "under its own name");
+}

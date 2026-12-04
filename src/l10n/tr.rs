@@ -1796,6 +1796,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Klasörlerin bu cihaza kendiliğinden eşitlenir ve geldikçe burada görünür."),
     ("这个文件夹还有改动没同步完，等同步好了再删除", "Bu klasörde henüz eşitlenmemiş değişiklikler var; eşitlendikten sonra sil"),
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Klasör buluttan silinir ve hiçbir cihazında artık eşitlenmez; bu cihazdaki kopya da kaldırılır, diğer cihazlarındaki dosyalar kalır. 30 gün içinde Ayarlar › Eşitleme'den geri getirebilirsin."),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这个浏览器里的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Klasör buluttan silinir ve hiçbir cihazında artık eşitlenmez; bu tarayıcıdaki kopya da kaldırılır, diğer cihazlarındaki dosyalar kalır. 30 gün içinde Ayarlar › Eşitleme'den geri getirebilirsin."),
     ("这台设备", "Bu cihaz"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Quiet eşitleme kapalı betada ve bu hesap henüz listede değil."),
     ("新建文件夹…", "Yeni Klasör…"),
@@ -1803,4 +1804,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建文件夹失败", "Klasör oluşturulamadı"),
     ("文件夹在云端，登录这个账号的设备都会同步它。", "Klasör buluttadır; bu hesapla oturum açmış tüm cihazlar onu eşitler."),
     ("文件夹只保存在这个浏览器里。", "Klasör yalnızca bu tarayıcıda saklanır."),
+    ("这个浏览器已在别处退出登录", "Bu tarayıcının oturumu başka bir yerden kapatıldı"),
+    ("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Buradaki kopyalar silindi; klasörlerin bulutta duruyor. Kaldığın yerden devam etmek için yeniden giriş yap."),
 ];

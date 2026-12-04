@@ -200,6 +200,20 @@ impl Worker {
         self.opened.iter().filter(|o| self.done.contains(&o.id) || o.path.join(fdl_core::remote::engine::FORMAT_FILE).fs_is_file()).map(|o| o.id.clone()).collect()
     }
 
+    /// A path where libraries open that is in none of them: what the page still wrote into a library
+    /// just closed or removed from the cloud (its marker, its metadata) before its folder left the
+    /// sidebar. Kept, it would be a copy nobody sees, and the library opened again would find its
+    /// name taken (`Notes (2)`).
+    fn orphan(&self, p: &Path) -> bool { p.starts_with(&self.root) && p != self.root && !self.opened.iter().any(|o| p.starts_with(&o.path)) }
+
+    /// Folders where libraries open that belong to none of them (left by builds that took the
+    /// page's late writes in, see [`Worker::orphan`]) go, at start.
+    pub fn tidy(&mut self) {
+        for d in vfs::read_dir(&self.root).into_iter().flatten().flatten().map(|e| e.path()) {
+            if self.orphan(&d) { let _ = if d.fs_is_dir() { vfs::remove_dir_all(&d) } else { vfs::remove_file(&d) }; }
+        }
+    }
+
     fn folder_of(&self, p: &Path) -> Option<&Opened> { self.opened.iter().find(|o| p.starts_with(&o.path) && p != o.path) }
 
     pub fn ver(&self, p: &Path) -> u64 { self.gens.get(p).copied().unwrap_or(0) }
@@ -217,7 +231,7 @@ impl Worker {
     /// with a change it hadn't got yet) go back to it with the next [`Worker::for_page`].
     pub fn apply(&mut self, edits: Vec<Edit>) -> Result<()> {
         for e in edits {
-            if self.private(&e.path) || e.path.parent().is_none() { continue }
+            if self.private(&e.path) || e.path.parent().is_none() || self.orphan(&e.path) { continue }
             self.from_page.insert(e.path.clone());
             let in_folder = self.folder_of(&e.path).is_some();
             if e.dir || (e.bytes.is_none() && e.path.fs_is_dir()) {

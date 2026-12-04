@@ -435,6 +435,10 @@ pub fn pump(cx: &mut App) {
     if !SETTINGS_ASKED.get() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
         SETTINGS_ASKED.set(true);
         if take_settings_wanted() { let _ = h.update(cx, |ws, _, cx| ws.open_settings(crate::settings::Page::Sync, cx)); }
+        if take_query(SIGNED_OUT_ELSEWHERE) {
+            let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::settings::tr("这个浏览器已在别处退出登录", "This browser was signed out elsewhere"))
+                .description(crate::settings::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off.")), cx));
+        }
     }
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
     if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
@@ -493,6 +497,15 @@ fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
     let roots = fdl_core::store::local_data_dir().join("roots");
     let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
+    // What the app still wrote into a library that just left this browser (closed, removed from
+    // the cloud) before its folder left the sidebar: dropped here as in the worker, so nothing of
+    // it lingers unseen or takes the name when the library comes back.
+    let opened: Vec<PathBuf> = PAGE.with(|p| p.borrow().opened.iter().map(|o| o.path.clone()).collect());
+    journal.retain(|p| {
+        let orphan = p.starts_with(CLOUD_ROOT) && p.as_path() != Path::new(CLOUD_ROOT) && !opened.iter().any(|o| p.starts_with(o));
+        if orphan { vfs::unjournaled(|| { let _ = if p.fs_is_dir() { vfs::remove_dir_all(p) } else { vfs::remove_file(p) }; }) }
+        !orphan
+    });
     // A folder that came (a rename, as the guides are put in) goes with what is in it, the
     // pictures not read here too.
     fn under(d: &Path, out: &mut Vec<PathBuf>) { for e in vfs::read_dir(d).into_iter().flatten().flatten() { let p = e.path(); if p.fs_is_dir() { under(&p, out) } out.push(p) } }
@@ -676,10 +689,12 @@ pub fn restore(library: &str, _: &mut App) {
     let path = format!("/v1/libraries/{library}/undelete");
     wasm_bindgen_futures::spawn_local(async move { let _ = call("POST", &path, None).await; post("focus", |_| {}); refresh_account(); });
 }
-/// Starts an export of every folder in the cloud (with older versions when `history`).
+/// Starts an export of every folder in the cloud (with older versions when `history`); the zip's
+/// file times in this browser's local time (its minutes east of UTC).
 pub fn start_export(history: bool, _: &mut App) {
+    let tz_offset = -js_sys::Date::new_0().get_timezone_offset() as i32;
     wasm_bindgen_futures::spawn_local(async move {
-        if let Some(x) = call("POST", "/v1/me/export", Some(serde_json::json!({ "history": history }))).await.ok().and_then(|v| serde_json::from_value::<Export>(v).ok()) {
+        if let Some(x) = call("POST", "/v1/me/export", Some(serde_json::json!({ "history": history, "tz_offset": tz_offset }))).await.ok().and_then(|v| serde_json::from_value::<Export>(v).ok()) {
             PAGE.with(|p| { let mut p = p.borrow_mut(); p.export = Some(x); p.account_at = js_sys::Date::now(); p.status_changed = true; });
         }
     });
@@ -714,9 +729,15 @@ pub fn delete_account(cx: &mut App) {
 
 /// The page was opened to Settings › Sync (`/?settings=sync`: where the account page's old address
 /// and the site's links go): once, then the address is just `/` again.
-pub fn take_settings_wanted() -> bool {
+pub fn take_settings_wanted() -> bool { take_query(("settings", "sync")) }
+
+/// Where the page goes when the service ended its session (`sign_out_now`): it says so once there.
+const SIGNED_OUT_ELSEWHERE: (&str, &str) = ("signed-out", "elsewhere");
+
+/// The page was opened with `key=value`: once, then the address is just `/` again.
+fn take_query((key, value): (&str, &str)) -> bool {
     let Some(w) = web_sys::window() else { return false };
-    let wanted = w.location().search().ok().and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get("settings")).is_some_and(|v| v == "sync");
+    let wanted = w.location().search().ok().and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get(key)).is_some_and(|v| v == value);
     if wanted && let Ok(h) = Reflect::get(&w, &"history".into()) && let Ok(f) = Reflect::get(&h, &"replaceState".into()) && let Ok(f) = f.dyn_into::<js_sys::Function>() { let _ = f.call3(&h, &JsValue::NULL, &"".into(), &"/".into()); }
     wanted
 }
@@ -732,10 +753,11 @@ fn save_as(url: &str, name: &str) {
     if let Ok(click) = Reflect::get(&a, &"click".into()) && let Ok(f) = click.dyn_into::<js_sys::Function>() { let _ = f.call0(&a); }
 }
 
-/// The worker has cleared its copies (the session had ended): the rest goes, then the page starts over.
+/// The worker has cleared its copies (the service ended the session: signed out on another device,
+/// run out, the account deleted): the rest goes, then the page starts over signed out and says why.
 fn sign_out_now() {
     SIGNING_OUT.with(|s| s.set(true));
-    wasm_bindgen_futures::spawn_local(async { end_session().await; go("/") });
+    wasm_bindgen_futures::spawn_local(async { end_session().await; go(&format!("/?{}={}", SIGNED_OUT_ELSEWHERE.0, SIGNED_OUT_ELSEWHERE.1)) });
 }
 
 /// Off: the library closes in this browser (it stays in the cloud and on other computers).

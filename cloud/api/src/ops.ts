@@ -8,6 +8,7 @@ import { signInWith } from "./auth";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
 import { limitSignIn } from "./limiter";
+import type { Zone } from "./zip";
 
 const DAY = 86_400_000;
 /** How long a deleted library can be brought back (§0.2). */
@@ -111,7 +112,7 @@ function exportBody(r: any, url: string | null = null): Export {
   return { id: r.id, status: r.status, history: !!r.history, created: r.created_at, ready: r.ready_at ?? null, expires: r.expires_at ?? null, bytes: r.bytes, files: r.files, url };
 }
 
-export async function startExport(env: Env, user: string, history: boolean): Promise<Export> {
+export async function startExport(env: Env, user: string, history: boolean, tz: Zone = null): Promise<Export> {
   const t = now();
   const running = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? AND status = 'running'").bind(user).first<any>();
   if (running) return exportBody(running);
@@ -120,7 +121,7 @@ export async function startExport(env: Env, user: string, history: boolean): Pro
   const id = newId("x_");
   const row = { id, user_id: user, status: "running", history: history ? 1 : 0, r2_key: `exports/${user}/${id}.zip`, bytes: 0, files: 0, created_at: t };
   await env.DB.prepare("INSERT INTO exports (id, user_id, status, history, r2_key, created_at) VALUES (?, ?, 'running', ?, ?, ?)").bind(id, user, row.history, row.r2_key, t).run();
-  if (!(await account(env, user).startExport(user, id, history))) {
+  if (!(await account(env, user).startExport(user, id, history, tz))) {
     await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ?").bind(id).run();
     fail("rate_limited", "an export is already being made", { retry_after: 60 });
   }
@@ -240,7 +241,7 @@ export function internalApi(env: Env) {
     /** `id` null: every session of the account, the web one asking too. */
     revokeSessions: (user: string, id: string | null, current: string | null) => wrap(() => revokeSessions(env, user, id, current)),
     deleteAccount: (user: string, confirm: string) => wrap(() => deleteAccount(env, user, confirm)),
-    startExport: (user: string, history: boolean) => wrap(() => startExport(env, user, history)),
+    startExport: (user: string, history: boolean, tz: Zone = null) => wrap(() => startExport(env, user, history, tz)),
     exports: (user: string) => wrap(() => exportsOf(env, user)),
     exportStatus: (user: string, id: string) => wrap(() => exportStatus(env, user, id)),
     status: () => wrap(async () => status(env)),

@@ -241,6 +241,8 @@ async function start(requested) {
     n = await loadAll();
   } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
   w = new QuietSync(location.origin, deviceName(), TAB);
+  // A library's folder left behind by an older build (removed from the cloud, the page's late writes kept) goes.
+  w.tidy();
   // With copies here, the window opens on them at once; who is signed in comes after.
   if (n) open_window(true);
   const b = JSON.parse(w.boot());
@@ -356,14 +358,17 @@ function live(id, s) {
   const url = `${location.origin.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
   const ws = new WebSocket(url);
   s.ws = ws;
-  let ping = 0;
-  ws.onopen = () => { s.backoff = 1000; ping = setInterval(() => { try { ws.send(JSON.stringify({ type: "ping" })); } catch {} }, PING); };
+  let ping = 0, opened = false;
+  ws.onopen = () => { opened = true; s.backoff = 1000; ping = setInterval(() => { try { ws.send(JSON.stringify({ type: "ping" })); } catch {} }, PING); };
   ws.onmessage = (e) => { try { if (JSON.parse(e.data).type === "head") later(() => sync(id, false)); } catch {} };
-  ws.onclose = () => {
+  ws.onclose = (e) => {
     clearInterval(ping);
     if (s.ws !== ws) return;
     s.ws = null;
     if (!libs.has(id) || s.closing) return;
+    // Signed out on another device (the service closes the feed with 4401), or refused coming
+    // back: asked at once whether the session still holds, rather than at the next poll.
+    if (e.code === 4401 || !opened) later(refreshAccount);
     // Down: poll the head meanwhile, and come back later.
     const poll = setInterval(() => later(() => (signedOut ? clearInterval(poll) : sync(id, false))), POLL);
     setTimeout(() => { clearInterval(poll); live(id, s); }, s.backoff);

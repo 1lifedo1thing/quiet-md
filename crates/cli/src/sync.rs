@@ -203,11 +203,22 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 None => home.load().folders.iter().map(|l| l.key.clone()).collect(),
             };
             if keys.is_empty() { *out += "no folder syncs yet (`quiet sync on FOLDER`)\n"; return Ok(()) }
+            let all = a.pos.get(1).is_none();
             let mut states = serde_json::Map::new();
             let mut text = String::new();
             for k in keys {
                 let Some(link) = home.load().link(&k).cloned() else { continue };
-                let st = sync_one(&run, &link, &mut text)?;
+                let st = match sync_one(&run, &link, &mut text) {
+                    Ok(st) => st,
+                    // All of them: one that can't sync (its cloud copy removed, a file in the way)
+                    // says why on its line, and the others still go. Signed out, none can.
+                    Err(f) if all && f.code != "signed_out" => {
+                        let st = home.last_state(&k).unwrap_or_default();
+                        text += &format!("{}\t{}\n", name_of(&link.path), if matches!(st, SyncState::Attention(_)) { state_line(&st) } else { f.message.clone() });
+                        st
+                    }
+                    Err(f) => return Err(f),
+                };
                 states.insert(k, json!(st));
             }
             *out += &if json_out { format!("{}\n", Value::Object(states)) } else { text };

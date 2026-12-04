@@ -13,6 +13,7 @@ import { P, type ChangedFile } from "../../shared/api";
 import { BadObject, OBJECT_VERSION, decodeCommit, decodeTree, diff, encodeCommit, introduced, objectSha, type Item, type Kind } from "../../shared/objects";
 import type { Env } from "./env";
 import { JOBS, jobTables, type JobName, type Step } from "./jobs";
+import type { Zone } from "./zip";
 
 export interface Small { sha: string; kind: Kind; bytes: ArrayBuffer }
 
@@ -350,12 +351,12 @@ export class Account extends DurableObject<Env> {
     await this.schedule();
   }
 
-  /** An export (§5.5) into `exports/<user>/<id>.zip`; false while one is running or the account is being deleted. */
-  async startExport(user: string, id: string, history: boolean): Promise<boolean> {
+  /** An export (§5.5) into `exports/<user>/<id>.zip`, its times read in `tz`; false while one is running or the account is being deleted. */
+  async startExport(user: string, id: string, history: boolean, tz: Zone = null): Promise<boolean> {
     if (this.gone) return false;
     this.remember(user);
     if (this.job("purge") || this.job("export")) return false;
-    this.putJob("export", Date.now(), { phase: "start", id, history, key: `exports/${user}/${id}.zip` });
+    this.putJob("export", Date.now(), { phase: "start", id, history, tz, key: `exports/${user}/${id}.zip` });
     await this.schedule();
     return true;
   }

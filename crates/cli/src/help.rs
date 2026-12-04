@@ -445,7 +445,8 @@ lists where the account is signed in; `devices sign-out ID` signs one out
 (its folders stay on it).
 `on` uploads a top-level folder (resumable) and keeps it synced; --join links
 it to a library already in the cloud instead of making one. `off` stops; the
-files stay. `now` syncs one folder or all; when both the folder and the
+files stay. `now` syncs one folder, or every synced one (one that can't says
+why on its line, the rest still sync); when both the folder and the
 cloud already had files, --merge puts them together. `list-remote` lists the
 cloud's libraries, `clone` downloads one into a new or empty DEST and adds it
 to Quiet's folders. `history` lists a document's cloud versions (DOC as

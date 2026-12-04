@@ -18,7 +18,31 @@ class Out {
   done(): Uint8Array { return this.b.subarray(0, this.at); }
 }
 
-/** MS-DOS time and date (UTC; zip has no zone). */
+/**
+ * Where an export's times are read: minutes east of UTC (the client says), or a time zone
+ * (Cloudflare's guess from where the request came); null: UTC.
+ */
+export type Zone = { offset: number } | { zone: string } | null;
+
+/** The zone for `tz_offset` from the client, else Cloudflare's `request.cf.timezone`, else null. */
+export function zoneOf(offset: unknown, cf: unknown): Zone {
+  if (typeof offset === "number" && Number.isInteger(offset) && Math.abs(offset) <= 14 * 60) return { offset };
+  if (typeof cf === "string" && cf) try { new Intl.DateTimeFormat("en-US", { timeZone: cf }); return { zone: cf }; } catch { /* not a zone */ }
+  return null;
+}
+
+/** `t` moved by the zone's offset at that moment: its UTC fields read the wall clock there (a zip's times have no zone). */
+export function wallClock(t: number, z: Zone): number {
+  if (!z) return t;
+  if ("offset" in z) return t + z.offset * 60_000;
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: z.zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })
+      .formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second, ((t % 1000) + 1000) % 1000);
+  } catch { return t; }
+}
+
+/** MS-DOS time and date of `ms`, read in UTC (a wall clock already, `wallClock`). */
 function dos(ms: number): [number, number] {
   const d = new Date(Math.max(ms, Date.UTC(1980, 0, 1)));
   const time = (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | (d.getUTCSeconds() >> 1);
@@ -68,7 +92,7 @@ export function component(name: string): string {
   return s || "Untitled";
 }
 
-/** `a/b/notes.md` at 2026-12-02 10:15:03 → `a/b/notes (2026-12-02 101503).md`. */
+/** `a/b/notes.md` at 2026-12-02 10:15:03 (a wall clock, read in UTC) → `a/b/notes (2026-12-02 101503).md`. */
 export function versionName(path: string, time: number): string {
   const d = new Date(time).toISOString();
   const label = `${d.slice(0, 10)} ${d.slice(11, 13)}${d.slice(14, 16)}${d.slice(17, 19)}`;

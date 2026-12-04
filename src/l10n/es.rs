@@ -1785,6 +1785,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Tus carpetas se sincronizan solas con este dispositivo y aparecen aquí en cuanto llegan."),
     ("这个文件夹还有改动没同步完，等同步好了再删除", "Esta carpeta aún tiene cambios por sincronizar; elimínala cuando se hayan subido"),
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "La carpeta se elimina de la nube y deja de sincronizarse en todos tus dispositivos; también se quita la copia de este dispositivo, y los archivos que ya están en tus otros dispositivos se conservan. Puedes restaurarla en Ajustes › Sincronización durante 30 días."),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这个浏览器里的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "La carpeta se elimina de la nube y deja de sincronizarse en todos tus dispositivos; también se quita la copia de este navegador, y los archivos que ya están en tus otros dispositivos se conservan. Puedes restaurarla en Ajustes › Sincronización durante 30 días."),
     ("这台设备", "Este dispositivo"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "La sincronización de Quiet está en beta cerrada y esta cuenta aún no está en la lista."),
     ("新建文件夹…", "Nueva carpeta…"),
@@ -1792,4 +1793,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建文件夹失败", "No se pudo crear la carpeta"),
     ("文件夹在云端，登录这个账号的设备都会同步它。", "La carpeta está en la nube; todos los dispositivos con esta cuenta la sincronizan."),
     ("文件夹只保存在这个浏览器里。", "La carpeta solo se guarda en este navegador."),
+    ("这个浏览器已在别处退出登录", "Este navegador se ha desconectado desde otro lugar"),
+    ("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Sus copias aquí se han borrado; tus carpetas siguen en la nube. Vuelve a iniciar sesión para seguir donde lo dejaste."),
 ];

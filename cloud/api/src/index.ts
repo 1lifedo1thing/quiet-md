@@ -14,6 +14,7 @@ import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { blobKey } from "./jobs";
 import type { Moved } from "./library";
 import * as ops from "./ops";
+import { zoneOf, type Zone } from "./zip";
 
 export { Account } from "./account";
 export { Library } from "./library";
@@ -30,7 +31,7 @@ export class Internal extends WorkerEntrypoint<Env> {
   sessions(user: string, current: string | null) { return this.api.sessions(user, current); }
   revokeSessions(user: string, id: string | null, current: string | null) { return this.api.revokeSessions(user, id, current); }
   deleteAccount(user: string, confirm: string) { return this.api.deleteAccount(user, confirm); }
-  startExport(user: string, history: boolean) { return this.api.startExport(user, history); }
+  startExport(user: string, history: boolean, tz: Zone = null) { return this.api.startExport(user, history, tz); }
   exports(user: string) { return this.api.exports(user); }
   exportStatus(user: string, id: string) { return this.api.exportStatus(user, id); }
   status() { return this.api.status(); }
@@ -96,7 +97,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("DELETE", "v1", "me")) { await ops.deleteAccount(env, who.user, (await body<DeleteAccount>(req)).confirm); return json({}, 202); }
   if (is("POST", "v1", "me", "export")) {
     const b = req.headers.get("Content-Length") === "0" ? {} : await body<NewExport>(req).catch(() => ({} as NewExport));
-    return json(await ops.startExport(env, who.user, b.history === true), 202);
+    // The zip's file times in the client's local time (its offset), else where the request came from.
+    return json(await ops.startExport(env, who.user, b.history === true, zoneOf(b.tz_offset, req.cf?.timezone)), 202);
   }
   if (is("GET", "v1", "me", "export")) return json({ exports: await ops.exportsOf(env, who.user) });
   if (is("GET", "v1", "me", "export", "*")) return json(await ops.exportStatus(env, who.user, parts[3]));

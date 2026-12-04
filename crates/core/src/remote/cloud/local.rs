@@ -183,11 +183,13 @@ impl Home {
     /// Folder `key`'s sync lock, waiting (`wait`) or None when another process holds it.
     pub fn folder_lock(&self, key: &str, wait: bool) -> Result<Option<crate::vfs::File>> { self.lock_file(&format!("folders/{key}.lock"), wait) }
 
-    /// This device: its id made once (FORMAT 6's own for the real app data) and its name.
+    /// This device: its id made once (FORMAT 6's own for the app data, the real one or a scripted
+    /// run's; a home of its own, `QUIET_CLOUD_HOME`, is another device) and its name.
     pub fn device(&self) -> Result<Device> {
         let d = crate::store::device();
+        let own = self.keychain || (!cfg!(test) && self.data == crate::store::local_data_dir());
         let id = self.update(|c| {
-            if c.device_id.is_empty() { c.device_id = if self.keychain { d.id.clone() } else { uuid::Uuid::new_v4().to_string() } }
+            if c.device_id.is_empty() { c.device_id = if own { d.id.clone() } else { uuid::Uuid::new_v4().to_string() } }
             c.device_id.clone()
         })?;
         Ok(Device { id, name: d.label() })

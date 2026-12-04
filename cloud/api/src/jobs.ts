@@ -20,7 +20,7 @@ import * as zlib from "node:zlib";
 import { P } from "../../shared/api";
 import { BadObject, decodeChunks, decodeCommit, decodeTree, stored } from "../../shared/objects";
 import type { Account } from "./account";
-import { centralHeader, component, dataDescriptor, end, localHeader, versionName } from "./zip";
+import { centralHeader, component, dataDescriptor, end, localHeader, versionName, wallClock } from "./zip";
 
 export type JobName = "purge" | "drop" | "export" | "gc";
 /** The next state (and when to run it; now if absent), null when the job is done, "gone" when the account is. */
@@ -251,7 +251,7 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
           const path = `${r.prefix}/${it.name}`;
           if (it.kind === "dir") todo(o?.kind === "dir" ? o.sha : null, it.sha, path, r.hist as number, r.time as number);
           else a.sql.exec("INSERT INTO ex_files (path, sha, size, chunks, time) VALUES (?, ?, ?, ?, ?)",
-            r.hist ? versionName(path, r.time as number) : path, it.sha, it.size ?? 0, it.chunks ?? null, r.time);
+            r.hist ? versionName(path, wallClock(r.time as number, s.tz ?? null)) : path, it.sha, it.size ?? 0, it.chunks ?? null, r.time);
         }
         budget -= 1 + items.length;
       }
@@ -274,7 +274,7 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
         while (reads < 20 && bytes < PART) {
           const f = a.sql.exec("SELECT n, path, sha, size, chunks, time FROM ex_files WHERE n >= ? ORDER BY n LIMIT 1", st.n).toArray()[0] as any;
           if (!f) { st.phase = "cd"; st.cdStart = st.pos; st.cdN = 0; break; }
-          if (st.off < 0) { a.sql.exec("UPDATE ex_files SET off = ? WHERE n = ?", st.pos, f.n); push(localHeader(f.path, f.time)); st.off = 0; st.crc = 0; }
+          if (st.off < 0) { a.sql.exec("UPDATE ex_files SET off = ? WHERE n = ?", st.pos, f.n); push(localHeader(f.path, wallClock(f.time, st.tz ?? null))); st.off = 0; st.crc = 0; }
           if (st.off < f.size) {
             const data = await readRange(a, user, f, st.off, Math.min(f.size - st.off, PART - bytes));
             reads++;
@@ -292,7 +292,7 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
       }
       if (st.phase === "cd") {
         const rows = a.sql.exec("SELECT n, path, time, crc, size, off FROM ex_files WHERE n >= ? ORDER BY n LIMIT 2000", st.cdN).toArray() as any[];
-        for (const r of rows) push(centralHeader(r.path, r.time, r.crc, r.size, r.off));
+        for (const r of rows) push(centralHeader(r.path, wallClock(r.time, st.tz ?? null), r.crc, r.size, r.off));
         if (rows.length) st.cdN = rows[rows.length - 1].n + 1;
         if (rows.length < 2000) {
           const count = a.sql.exec("SELECT COUNT(*) AS n FROM ex_files").one().n as number;

@@ -142,6 +142,8 @@ mod bind {
         pub fn unsynced(&self) -> String { serde_json::to_string(&self.w.unsynced()).expect("encodes") }
         /// Those files, as a zip to download.
         pub fn unsynced_zip(&self) -> Uint8Array { Uint8Array::from(&self.w.zip_of(&self.w.unsynced())[..]) }
+        /// Folders where libraries open that are none of theirs go (`Worker::tidy`).
+        pub fn tidy(&mut self) { self.w.tidy() }
         pub fn remove(&mut self, id: &str) -> String { match self.w.remove(id) { Ok(()) => "{}".into(), Err(e) => err(&e).to_string() } }
 
         /// The page's edits: `[{path, ver, bytes, dir, from}]`; `from`: a file the page never read

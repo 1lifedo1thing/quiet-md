@@ -5,6 +5,7 @@ import { SELF, createExecutionContext, createScheduledController, waitOnExecutio
 import { describe, expect, it } from "vitest";
 import worker from "../api/src/index";
 import { thin } from "../api/src/library";
+import { wallClock, zoneOf, type Zone } from "../api/src/zip";
 import { P, type Export } from "../shared/api";
 import { decodeCommit, objectSha } from "../shared/objects";
 import { DAY, E, accountStub, call, commit, drain, enc, eventually, gcDone, inDO, libraryStub, move, newLibrary, noJob, put, readZip, signIn, userOf } from "./helpers";
@@ -258,7 +259,53 @@ describe("export", () => {
     x = await (await call(t, "GET", `/v1/me/export/${x.id}`)).json() as Export;
     expect(x).toMatchObject({ status: "expired", url: null });
   });
+
+  it("writes the files' times in the client's local time", async () => {
+    const t = await signIn("export-tz@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "Notes");
+    const c1 = await commit(t, { "a.md": "one" }, null, Date.UTC(2026, 10, 1, 9, 30));
+    await move(t, lib, null, c1);
+    await move(t, lib, c1, await commit(t, { "a.md": "two" }, c1, Date.UTC(2026, 10, 2, 20, 0, 6)));
+    // UTC+8: the second version was made at 04:00:06 on the 3rd there.
+    let x = await (await call(t, "POST", "/v1/me/export", { history: true, tz_offset: 480 })).json() as Export;
+    await drain(user, noJob("export"));
+    x = await (await call(t, "GET", `/v1/me/export/${x.id}`)).json() as Export;
+    const zip = new Uint8Array(await (await SELF.fetch(x.url!)).arrayBuffer());
+    expect([...readZip(zip).keys()].sort()).toEqual(["Notes (history)/a (2026-11-01 173000).md", "Notes (history)/a (2026-11-03 040006).md", "Notes/a.md"]);
+    expect(zipTimes(zip).get("Notes/a.md")).toBe("2026-11-03 04:00:06");
+    expect(zipTimes(zip).get("Notes (history)/a (2026-11-01 173000).md")).toBe("2026-11-01 17:30:00");
+  });
+
+  it("falls back to the request's time zone, then UTC", () => {
+    const t = Date.UTC(2026, 6, 1, 12, 0, 0), w = (z: Zone) => new Date(wallClock(t, z)).toISOString().slice(0, 19);
+    expect(zoneOf(-300, "Asia/Tokyo")).toEqual({ offset: -300 });
+    expect(zoneOf(undefined, "Asia/Tokyo")).toEqual({ zone: "Asia/Tokyo" });
+    expect(zoneOf(10_000, "Not/A_Zone")).toBeNull();
+    expect(zoneOf("480", undefined)).toBeNull();
+    expect(w(zoneOf(undefined, "Asia/Tokyo"))).toBe("2026-07-01T21:00:00");
+    // A zone follows its summer time; an offset doesn't.
+    expect(w(zoneOf(undefined, "America/New_York"))).toBe("2026-07-01T08:00:00");
+    expect(new Date(wallClock(Date.UTC(2026, 0, 1, 12), { zone: "America/New_York" })).toISOString().slice(11, 19)).toBe("07:00:00");
+    expect(w(zoneOf(-300, null))).toBe("2026-07-01T07:00:00");
+    expect(w(null)).toBe("2026-07-01T12:00:00");
+  });
 });
+
+/** Each entry's MS-DOS time in the central directory, as `YYYY-MM-DD hh:mm:ss`. */
+function zipTimes(b: Uint8Array): Map<string, string> {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), out = new Map<string, string>(), two = (n: number) => String(n).padStart(2, "0");
+  let e = b.length - 22;
+  while (v.getUint32(e, true) !== 0x06054b50) e--;
+  let p = v.getUint32(e + 16, true);
+  for (let i = v.getUint16(e + 10, true); i > 0; i--) {
+    const t = v.getUint16(p + 12, true), d = v.getUint16(p + 14, true), nl = v.getUint16(p + 28, true);
+    const name = new TextDecoder().decode(b.subarray(p + 46, p + 46 + nl));
+    out.set(name, `${(d >> 9) + 1980}-${two((d >> 5) & 15)}-${two(d & 31)} ${two(t >> 11)}:${two((t >> 5) & 63)}:${two((t & 31) * 2)}`);
+    p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return out;
+}
 
 describe("deleting the account", () => {
   it("ends every session at once, then removes everything of it and nothing of anyone else", async () => {

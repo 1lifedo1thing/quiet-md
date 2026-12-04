@@ -1794,6 +1794,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Các thư mục của bạn tự đồng bộ về thiết bị này và hiện ở đây khi tải xong."),
     ("这个文件夹还有改动没同步完，等同步好了再删除", "Thư mục này vẫn còn thay đổi chưa đồng bộ xong; hãy xoá khi đồng bộ xong"),
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Thư mục này sẽ bị xoá khỏi đám mây và không còn đồng bộ trên mọi thiết bị của bạn; bản sao trên thiết bị này cũng bị gỡ, còn tệp đã có trên các thiết bị khác vẫn được giữ. Bạn có thể khôi phục trong Cài đặt › Đồng bộ trong 30 ngày."),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这个浏览器里的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Thư mục này sẽ bị xoá khỏi đám mây và không còn đồng bộ trên mọi thiết bị của bạn; bản sao trong trình duyệt này cũng bị gỡ, còn tệp đã có trên các thiết bị khác vẫn được giữ. Bạn có thể khôi phục trong Cài đặt › Đồng bộ trong 30 ngày."),
     ("这台设备", "Thiết bị này"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Đồng bộ Quiet đang thử nghiệm kín và tài khoản này chưa có trong danh sách."),
     ("新建文件夹…", "Thư mục mới…"),
@@ -1801,4 +1802,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建文件夹失败", "Không tạo được thư mục"),
     ("文件夹在云端，登录这个账号的设备都会同步它。", "Thư mục nằm trên đám mây; mọi thiết bị đăng nhập tài khoản này đều đồng bộ nó."),
     ("文件夹只保存在这个浏览器里。", "Thư mục chỉ được lưu trong trình duyệt này."),
+    ("这个浏览器已在别处退出登录", "Trình duyệt này đã bị đăng xuất từ nơi khác"),
+    ("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Các bản sao ở đây đã được xoá; thư mục của bạn vẫn còn trên đám mây. Đăng nhập lại để tiếp tục."),
 ];

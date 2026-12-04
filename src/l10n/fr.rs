@@ -1797,6 +1797,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹会自动同步到这台设备，到了就出现在这里。", "Vos dossiers se synchronisent d’eux-mêmes sur cet appareil et apparaissent ici dès leur arrivée."),
     ("这个文件夹还有改动没同步完，等同步好了再删除", "Ce dossier a encore des modifications à synchroniser ; supprimez-le une fois qu’elles sont envoyées"),
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Le dossier est supprimé du cloud et n’est plus synchronisé sur aucun de vos appareils ; la copie de cet appareil est retirée aussi, et les fichiers déjà présents sur vos autres appareils restent. Vous pouvez le restaurer dans Réglages › Synchronisation pendant 30 jours."),
+    ("云端的这个文件夹会删除，所有设备都不再同步它，这个浏览器里的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Le dossier est supprimé du cloud et n’est plus synchronisé sur aucun de vos appareils ; la copie de ce navigateur est retirée aussi, et les fichiers déjà présents sur vos autres appareils restent. Vous pouvez le restaurer dans Réglages › Synchronisation pendant 30 jours."),
     ("这台设备", "Cet appareil"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "La synchronisation Quiet est en bêta fermée, et ce compte n’est pas encore sur la liste."),
     ("新建文件夹…", "Nouveau dossier…"),
@@ -1804,4 +1805,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建文件夹失败", "Impossible de créer le dossier"),
     ("文件夹在云端，登录这个账号的设备都会同步它。", "Le dossier est dans le cloud ; tous les appareils connectés à ce compte le synchronisent."),
     ("文件夹只保存在这个浏览器里。", "Le dossier n’est conservé que dans ce navigateur."),
+    ("这个浏览器已在别处退出登录", "Ce navigateur a été déconnecté ailleurs"),
+    ("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Ses copies ici sont effacées ; vos dossiers sont toujours dans le cloud. Reconnectez-vous pour reprendre là où vous en étiez."),
 ];

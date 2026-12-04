@@ -621,6 +621,12 @@ impl Workspace {
                 crate::settings::tr("移除", "Remove"),
                 false,
             ),
+            Confirm::RemoveFromCloud(_, name) if crate::cloud::web_client() => (
+                crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
+                crate::settings::tr("云端的这个文件夹会删除，所有设备都不再同步它，这个浏览器里的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and stops syncing on all your devices; the copy in this browser goes too, and files already on your other devices stay. You can restore it in Settings › Sync for 30 days.").to_string(),
+                crate::settings::tr("从云端删除", "Remove from Cloud"),
+                true,
+            ),
             Confirm::RemoveFromCloud(_, name) if crate::cloud::sync_first() => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
                 crate::settings::tr("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and stops syncing on all your devices; the copy on this device goes too, and files already on your other devices stay. You can restore it in Settings › Sync for 30 days.").to_string(),
