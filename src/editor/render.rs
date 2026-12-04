@@ -1118,7 +1118,7 @@ impl R<'_> {
         let below = below || code_too;
         let pic = shown.map(|d| {
             let k = (avail / d.size.0).min(1.);
-            div().w(px(d.size.0 * k)).h(px(d.size.1 * k)).max_w_full().child(img(d.image).size_full().object_fit(ObjectFit::Contain))
+            div().w(px(d.size.0 * k)).h(px(d.size.1 * k)).max_w_full().child(img(d.source()).size_full().object_fit(ObjectFit::Contain))
         });
         Some((
             div()
