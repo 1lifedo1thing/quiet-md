@@ -2498,8 +2498,8 @@ impl Core {
     /// ⌘Z takes back; the caret goes to the start.
     pub fn replace_document(&mut self, doc: Document) {
         self.checkpoint(EditKind::Other);
+        // The icon is file-level meta (see `restore`), so it stays as it is.
         self.doc.title = doc.title;
-        self.doc.icon = doc.icon;
         self.doc.cover = doc.cover;
         self.doc.blocks = doc.blocks;
         if self.doc.blocks.is_empty() { self.doc.blocks.push(Block::text("")); }
