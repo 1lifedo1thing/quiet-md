@@ -2641,7 +2641,7 @@ pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
     (p.fs_is_absolute() && !src.contains("://")).then(|| p.to_path_buf())
 }
 
-pub(super) fn is_local_image_file(p: &Path) -> bool {
+pub(crate) fn is_local_image_file(p: &Path) -> bool {
     let ext = p.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
     p.is_absolute() && FORMATS.contains(&ext.as_str()) && p.fs_is_file()
 }
