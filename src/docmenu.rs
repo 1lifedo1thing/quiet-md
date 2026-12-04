@@ -52,7 +52,8 @@ fn items(page: Page, child: bool) -> Vec<Item> {
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
         Page::Table => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Rule, History, Rule, Delete]],
     };
-    list.concat()
+    // the web has one window (gpui_web): no 在新窗口中打开
+    list.concat().into_iter().filter(|i| !(cfg!(target_family = "wasm") && *i == Window)).collect()
 }
 
 /// Records where the row `key` is painted (a submenu's row).

@@ -34,6 +34,8 @@ impl Workspace {
     pub fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
         if self.still_loading(cx) { return }
+        // The web has no folders to pick: 新建文件夹, named in a dialog (`crate::cloud::web::new_folder`).
+        if cfg!(target_family = "wasm") { return self.new_folder_dialog(window, cx) }
         let paths = pick(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(paths) = paths.await else { return };
@@ -41,6 +43,29 @@ impl Workspace {
         })
         .detach();
     }
+
+    /// The web's 新建文件夹: its name asked for in the confirmation dialog (↩ makes it, Esc cancels).
+    fn new_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| crate::input::TextField::new(tr("文件夹名称", "Folder name"), cx));
+        cx.subscribe_in(&field, window, |w, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
+            crate::input::TextFieldEvent::Submit => w.confirm_ok(window, cx),
+            crate::input::TextFieldEvent::Cancel => w.dismiss_confirm(cx),
+            _ => {}
+        }).detach();
+        self.confirm = Some(crate::app::Confirm::NewFolder(field));
+        cx.notify();
+    }
+
+    /// The dialog's 新建: a folder in the cloud, or of this browser when signed out (the web only).
+    pub(crate) fn make_top_folder(&mut self, name: &str) {
+        #[cfg(target_family = "wasm")]
+        crate::cloud::web::new_folder(name);
+        #[cfg(not(target_family = "wasm"))]
+        let _ = name;
+    }
+
+    /// The labels of 添加文件夹… where it makes a folder instead (the web: `new_folder_dialog`).
+    pub(crate) fn add_folder_label() -> &'static str { if cfg!(target_family = "wasm") { tr("新建文件夹…", "New Folder…") } else { tr("添加文件夹…", "Add folder…") } }
 
     /// Add `dirs` as top-level folders; the sidebar shows the last one. A folder
     /// added for the first time is looked at first, off the main thread: a code
@@ -269,14 +294,14 @@ impl Workspace {
                     cx.notify();
                 })))
                 // as a folder's: its page in a window of its own
-                .child(row("rr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx))))
+                .when(!cfg!(target_family = "wasm"), |m| m.child(row("rr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
                 // A top-level folder is the folder on disk, not a name for it (#561).
                 .when(self.store.can_rename_folder_top(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).description(tr("改的是磁盘上的文件夹", "Renames the folder on disk")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.start_rename(&rename.clone(), window, cx); }))))
                 // A folder the system names, or a preview's own: in sight, greyed, saying why.
                 .when(self.store.folder_top_keeps_name(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).disabled(true).description(tr("这个文件夹保持原名", "This folder keeps its name"))))
                 // 文件夹级排序: how its top level sorts, as a folder's row has it
                 .child(self.folder_sort_row("rr-sort", crate::settings::text("排序"), m.sub && !missing, sub.clone(), cx))
-                .child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); })))
+                .when(!cfg!(target_family = "wasm"), |m| m.child(row("rr-reveal", "folder", show_in_files()).on_click(cx.listener(move |w, _, _, cx| { w.row_menu = None; cx.reveal_path(&path); cx.notify(); }))))
                 // the top-level folder itself: no path from it to copy
                 .children(crate::copy_path::items(&m.id, false, cx))
                 .child(crate::design::MenuSeparator::new());
@@ -309,7 +334,7 @@ impl Workspace {
         div().flex().flex_col().gap(px(2.)).px(px(4.)).pt(px(12.))
             .child(div().px(px(8.)).pb(px(6.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 7.)).text_color(Theme::text_caption())
                 .child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
-            .child(button("empty-open", tr("添加文件夹…", "Add folder…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx))))
+            .child(button("empty-open", Self::add_folder_label()).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx))))
     }
 
     /// The main area with no top-level folder open (2.8), centred: what to do first.
@@ -318,7 +343,7 @@ impl Workspace {
             .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
             .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
             .child(div().mt(px(20.)).flex().gap(px(8.))
-                .child(crate::design::Button::primary("empty-main-open").label(tr("添加文件夹…", "Add folder…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))))
+                .child(crate::design::Button::primary("empty-main-open").label(Self::add_folder_label()).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))))
     }
 
     /// What the top of the tree is called where nothing names a top-level folder: the

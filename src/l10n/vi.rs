@@ -1176,7 +1176,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("稍后", "Để sau"),
     ("重新载入", "Tải lại"),
     ("恢复失败：{}", "Không thể khôi phục: {}"),
-    ("是否删除： {}？", "Xóa {}?"),
+    ("是否删除：{}？", "Xóa {}?"),
     ("文档库在 {p} 同步的文件夹里。", "Thư viện nằm trong một thư mục được {p} đồng bộ. "),
     ("这个文档库可能也在别的电脑上使用（同步留下了 {n}）。", "Thư viện này có thể cũng đang được dùng trên máy tính khác (đồng bộ để lại {n}). "),
     ("这 {} 项", "{} mục này"),
@@ -1664,4 +1664,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在正文旁显示标题目录。", "Hiển thị các tiêu đề bên cạnh văn bản."),
     ("显示 / 隐藏 Quiet", "Hiện / ẩn Quiet"),
     ("与全局显示 / 隐藏 Quiet 的快捷键冲突，请先修改那一项", "Hãy đổi phím tắt toàn cục Hiện / ẩn Quiet trước"),
+    ("新建文件夹…", "Thư mục mới…"),
+    ("文件夹名称", "Tên thư mục"),
+    ("新建文件夹失败", "Không tạo được thư mục"),
+    ("文件夹在云端，登录这个账号的设备都会同步它。", "Thư mục nằm trên đám mây; mọi thiết bị đăng nhập tài khoản này đều đồng bộ nó."),
+    ("文件夹只保存在这个浏览器里。", "Thư mục chỉ được lưu trong trình duyệt này."),
 ];

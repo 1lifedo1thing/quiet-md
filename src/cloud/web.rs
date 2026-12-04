@@ -86,6 +86,9 @@ async fn opfs_read(path: &str) -> Result<Vec<u8>, JsValue> {
     Ok(Uint8Array::new(&JsFuture::from(call(&file, "arrayBuffer", &[])?).await?).to_vec())
 }
 
+/// A file the page hasn't read, from the worker's copy (`lazy_url`: where it is there).
+pub(crate) async fn read_kept(url: &str) -> Result<Vec<u8>, String> { opfs_read(url).await.map_err(|e| format!("{url}: {e:?}")) }
+
 /// `vfs`'s fetcher here: a picture the worker sent as `lazy` (in OPFS, its url the path it is at
 /// there), put in unnoted when shown; never all of them (the page holds only what it showed).
 /// The worker may be writing it just then, or not have put it where it went yet (a picture
@@ -348,6 +351,9 @@ pub fn guides_partial() -> bool {
 
 /// `folders.json` from the libraries open here and the folders of this browser (the app follows it).
 fn list_folders(opened: &[Opened]) {
+    // A library just made has no files yet to bring its folder: listed without one, it would
+    // open as gone from the disk until the next visit.
+    for o in opened { if !o.path.fs_exists() { let _ = vfs::create_dir_all(&o.path); } }
     let local = local_folders();
     let list = serde_json::json!({ "v": 1, "folders": opened.iter().map(|o| serde_json::json!({ "key": o.id, "path": o.path, "added": 0 }))
         .chain(local.iter().map(|p| serde_json::json!({ "key": format!("local-{}", p.file_name().unwrap_or_default().to_string_lossy()), "path": p, "added": 0 }))).collect::<Vec<_>>() });
@@ -395,6 +401,7 @@ pub fn pump(cx: &mut App) {
     send_edits();
     account_tick();
     notice_closed(cx);
+    open_made(cx);
     // Opened to Settings › Sync (`/?settings=sync`): once there is a window to open it in.
     if !SETTINGS_ASKED.get() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
         SETTINGS_ASKED.set(true);
@@ -664,6 +671,51 @@ fn sign_out_now() {
 pub fn set_folder(key: &str, on: bool, _join: Option<String>, _: &mut App) { if !on { post("close", |o| set(o, "id", &key.into())) } }
 pub fn sync_now(key: Option<&str>, _: &mut App) { post("now", |o| set(o, "id", &key.map(JsValue::from).unwrap_or(JsValue::NULL))) }
 pub fn pause(_: &str, _: bool, _: &mut App) {}
+thread_local! {
+    /// A folder just made here (`new_folder`), to open once the sidebar lists it; why making one failed.
+    static WANT_OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static MAKE_FAILED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// 新建文件夹 (the web's 添加文件夹): signed in, a folder in the cloud, made through the service and
+/// opened here by the worker; signed out, a folder of this browser. The window opens it once listed.
+pub fn new_folder(name: &str) {
+    let name: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
+    let name = if name.is_empty() || name.starts_with('.') { crate::settings::tr("未命名文件夹", "Untitled folder").to_string() } else { name };
+    if PAGE.with(|p| p.borrow().user.is_none()) {
+        let taken = |n: &str| Path::new(LOCAL_ROOT).join(n).fs_exists();
+        let name = if taken(&name) { (2..).map(|i| format!("{name} {i}")).find(|n| !taken(n)).unwrap_or_default() } else { name };
+        if let Err(e) = vfs::create_dir_all(Path::new(LOCAL_ROOT).join(&name)) { MAKE_FAILED.with(|f| *f.borrow_mut() = Some(e.to_string())); return }
+        send_edits();
+        list_folders(&PAGE.with(|p| p.borrow().opened.clone()));
+        WANT_OPEN.with(|w| *w.borrow_mut() = Some(format!("local-{name}")));
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let made = call("POST", "/v1/libraries", Some(serde_json::json!({ "name": name, "format": api::FORMAT }))).await
+            .and_then(|v| serde_json::from_value::<Library>(v).map_err(|e| e.to_string()));
+        match made {
+            Ok(lib) => {
+                WANT_OPEN.with(|w| *w.borrow_mut() = Some(lib.id.clone()));
+                post("open", |o| { set(o, "library", &lib.id.as_str().into()); set(o, "made", &serde_json::to_string(&lib).expect("encodes").into()); });
+            }
+            Err(e) => MAKE_FAILED.with(|f| *f.borrow_mut() = Some(e)),
+        }
+    });
+}
+
+/// The folder `new_folder` made opens once the sidebar has it; a failure is said.
+fn open_made(cx: &mut App) {
+    let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { return };
+    if let Some(e) = MAKE_FAILED.with(|f| f.borrow_mut().take()) {
+        let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Error, crate::settings::tr("新建文件夹失败", "Couldn’t create the folder")).description(e), cx));
+    }
+    let Some(key) = WANT_OPEN.with(|w| w.borrow().clone()) else { return };
+    if !cx.global::<crate::shared_store::SharedStore>().shown_tops().iter().any(|t| t.0 == key) { return }
+    WANT_OPEN.with(|w| w.borrow_mut().take());
+    let _ = h.update(cx, |ws, window, cx| { ws.open_folder(&crate::shared_store::top_row(&key), window, cx); });
+}
+
 /// A library from the cloud opens in this browser (no place to pick: it lives here).
 pub fn download(library: &str, _into: PathBuf, _: &mut App) { post("open", |o| set(o, "library", &library.into())) }
 pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; }).detach(); }

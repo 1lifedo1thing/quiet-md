@@ -159,7 +159,7 @@ async function handle(m) {
     case "ack": return w.ack(m.gen);
     case "now": for (const id of ids(m.id)) await sync(id, false); return;
     case "focus": for (const id of ids()) await sync(id, false); return refreshAccount();
-    case "open": return openLibrary(m.library);
+    case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
       unqueue(m.id);
@@ -276,7 +276,9 @@ function open_window(early) {
   ready = true;
 }
 
-async function openLibrary(id) {
+/** `made`: a library the page just made (POST /v1/libraries), not in the account's list yet. */
+async function openLibrary(id, made) {
+  if (made && account && !account.libraries.some((x) => x.id === made.id)) account.libraries.push(made);
   const l = account?.libraries.find((x) => x.id === id);
   if (!l) return;
   const r = JSON.parse(w.open(JSON.stringify(l)));

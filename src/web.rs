@@ -15,8 +15,9 @@ use wasm_bindgen_futures::JsFuture;
 /// (web/index.html and web/cloud.html preload these, alongside the wasm)…
 /// (JetBrains Mono too: GPUI won't lay out code without the code font.)
 const FONTS: &[&str] = &["Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "JetBrainsMono-Regular.ttf"];
-/// …and the rest, fetched once the window is up (text in them is laid out again as they arrive).
-const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "Inter-SemiBoldItalic.ttf", "Inter-BoldItalic.ttf", "JetBrainsMono-Italic.ttf", "JetBrainsMono-Bold.ttf"];
+/// …and the rest, fetched once the window is up (text in them is laid out again as they arrive);
+/// Arabic too, which no other font here has (العربية in the language list).
+const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "Inter-SemiBoldItalic.ttf", "Inter-BoldItalic.ttf", "JetBrainsMono-Italic.ttf", "JetBrainsMono-Bold.ttf", "NotoSansArabic-Regular.ttf"];
 
 /// Where a file the build puts beside the page is: the web client's are renamed by content
 /// (web/build-cloud.sh lists them in `window.QUIET_ASSETS`, from its boot script), the
@@ -221,12 +222,129 @@ async fn fetch_font(name: &str) -> Option<Vec<u8>> {
     fetch(&asset_url(&format!("fonts/{name}"))).await.map_err(|e| log::warn!("{e}")).ok()
 }
 
+/// Files picked in the browser's picker or dropped on the window (gpui_web `set_file_sink`): put in
+/// memory under `/tmp`, a folder per batch, where what takes them (an insert, an import) copies them
+/// from as it would from the desktop's disk. Older batches go as a new one comes (the last two stay).
+fn take_files(files: Vec<(String, Vec<u8>)>) -> Vec<std::path::PathBuf> {
+    use fdl_core::vfs;
+    static BATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let base = std::path::Path::new("/tmp/quiet-web-files");
+    let n = BATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n >= 2 { let _ = vfs::remove_dir_all(base.join((n - 2).to_string())); }
+    let dir = base.join(n.to_string());
+    // each in a folder of its own: two of the same name both come
+    files.into_iter().enumerate().filter_map(|(i, (name, bytes))| {
+        let name: String = name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
+        let d = dir.join(i.to_string());
+        let p = d.join(if name.is_empty() { "file".into() } else { name });
+        vfs::create_dir_all(&d).ok()?;
+        vfs::write(&p, bytes).ok()?;
+        Some(p)
+    }).collect()
+}
+
+/// Where the app saves what it is asked to (gpui_web `set_save_sink`: 导出, a table's CSV, 下载为…):
+/// a file of the page, handed to the browser as a download once written and left alone a moment.
+fn save_to(name: Option<&str>) -> Option<std::path::PathBuf> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name: String = name.filter(|n| !n.is_empty()).unwrap_or("Untitled").chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
+    let dir = std::path::Path::new("/tmp/quiet-web-save").join(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
+    fdl_core::vfs::create_dir_all(&dir).ok()?;
+    let p = dir.join(&name);
+    SAVES.with(|s| s.borrow_mut().push(Save { path: p.clone(), seen: None, still: 0, waited: 0 }));
+    Some(p)
+}
+
+struct Save { path: std::path::PathBuf, seen: Option<(u64, Option<web_time::SystemTime>)>, still: u32, waited: u32 }
+thread_local! { static SAVES: std::cell::RefCell<Vec<Save>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+/// Every 150 ms: a file saved (`save_to`) that hasn't changed for half a second goes to the browser's
+/// downloads; one never written is forgotten after ten minutes.
+fn save_tick() {
+    let done: Vec<std::path::PathBuf> = SAVES.with(|s| {
+        let mut s = s.borrow_mut();
+        let mut done = vec![];
+        s.retain_mut(|f| {
+            f.waited += 1;
+            let now = fdl_core::vfs::metadata(&f.path).ok().filter(|m| m.is_file()).map(|m| (m.len(), m.modified().ok()));
+            if now.is_some() && now == f.seen { f.still += 1 } else { f.still = 0; f.seen = now }
+            if f.still >= 3 { done.push(f.path.clone()); return false }
+            f.waited < 4000 || f.seen.is_some()
+        });
+        done
+    });
+    for p in done {
+        show_file(&p, p.file_name().and_then(|n| n.to_str()));
+        // read at once; the folder goes once the download has the bytes
+        let dir = p.parent().map(|d| d.to_path_buf());
+        let later = wasm_bindgen::closure::Closure::once_into_js(move || { if let Some(d) = dir { let _ = fdl_core::vfs::remove_dir_all(d); } });
+        if let Some(w) = web_sys::window() { let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), 5_000); }
+    }
+}
+
+/// What the browser may show an attachment as in a tab of its own: kinds it draws without running
+/// anything (an HTML page or an SVG would run as this site; those, and any other, are saved).
+fn shown_as(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "bmp" => "image/bmp", "avif" => "image/avif",
+        "mp4" | "m4v" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm",
+        "mp3" => "audio/mpeg", "m4a" | "aac" => "audio/mp4", "wav" => "audio/wav", "ogg" | "opus" => "audio/ogg", "flac" => "audio/flac",
+        "txt" | "md" | "markdown" | "log" | "csv" | "json" | "yaml" | "yml" | "toml" | "rs" | "py" | "js" | "ts" | "c" | "h" | "cpp" | "java" | "go" | "swift" | "kt" | "rb" | "php" | "sql" | "sh" => "text/plain;charset=utf-8",
+        _ => return None,
+    })
+}
+
+/// An attachment for the browser: shown in a tab of its own (PDFs in its viewer), or saved under
+/// `save` (its downloads, or where it asks), as a `blob:` link; one it can't show is saved. A
+/// picture the page hasn't read yet is read first (its tab opened meanwhile, while the click
+/// still counts as one).
+pub fn show_file(path: &std::path::Path, save: Option<&str>) {
+    let Some(w) = web_sys::window() else { return };
+    let name = save.map(str::to_string).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mime = shown_as(path);
+    let save = save.is_some() || mime.is_none();
+    let now = fdl_core::vfs::read(path).ok();
+    let tab = if now.is_none() && !save { w.open_with_url_and_target("", "_blank").ok().flatten() } else { None };
+    let path = path.to_path_buf();
+    wasm_bindgen_futures::spawn_local(async move {
+        let bytes = match now {
+            Some(b) => Ok(b),
+            None => match fdl_core::vfs::lazy_url(&path) {
+                Some(url) if crate::cloud::web_client() => crate::cloud::web::read_kept(&url).await,
+                Some(url) => fetch(&url).await,
+                None => Err(format!("{}: not here", path.display())),
+            },
+        };
+        let bytes = match bytes { Ok(b) => b, Err(e) => { log::warn!("{e}"); if let Some(t) = tab { let _ = t.close(); } return } };
+        let opts = web_sys::BlobPropertyBag::new();
+        opts.set_type(if save { "application/octet-stream" } else { mime.unwrap_or_default() });
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
+        let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts) else { return };
+        let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else { return };
+        if save {
+            let Some(d) = w.document() else { return };
+            let Ok(a) = d.create_element("a") else { return };
+            let _ = a.set_attribute("href", &url);
+            let _ = a.set_attribute("download", &name);
+            if let Ok(click) = js_sys::Reflect::get(&a, &"click".into()) && let Ok(f) = click.dyn_into::<js_sys::Function>() { let _ = f.call0(&a); }
+        } else if let Some(t) = tab { let _ = t.location().set_href(&url); }
+        else { let _ = w.open_with_url_and_target(&url, "_blank"); }
+        // the link lives a minute: long enough for the tab or the download to take it
+        let revoke = wasm_bindgen::closure::Closure::once_into_js(move || { let _ = web_sys::Url::revoke_object_url(&url); });
+        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000);
+    });
+}
+
 fn run(fonts: Vec<Cow<'static, [u8]>>) {
     // Single-threaded: no cross-origin isolation needed on the site. CJK
     // text borrows the browser's fonts through canvas.
     let platform = gpui_web::WebPlatform::new_with_system_font(false, gpui_web::WebBackendPreference::Auto, gpui_web::CanvasFontFallback::EmojiAndCjk, theme::SYSTEM_FONT);
     // pictures from elsewhere (the account's avatar) go through the browser's fetch
     let http = std::sync::Arc::new(platform.fetch_http_client());
+    gpui_web::set_file_sink(take_files);
+    gpui_web::set_save_sink(save_to);
     let app = Application::with_platform(std::rc::Rc::new(platform)).with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("fonts: {e}") }
@@ -237,6 +355,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
             if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
+            save_tick();
             if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
         }).detach();
         // italics and the rest of the monospace family: after the first frame

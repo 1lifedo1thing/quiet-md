@@ -252,7 +252,7 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
-        let header = self.sidebar_header(crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+        let header = self.sidebar_header(crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::settings::tr("新建文件夹", "New Folder") } else { crate::settings::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))), cx);
 
         let nav = div().flex_none();
@@ -907,11 +907,12 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&sub_doc, window, cx); })),
             ))
-            .child(
+            // the web has one window and no file manager: neither of these
+            .when(!cfg!(target_family = "wasm"), |d| d.child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(new_window.clone(), window, cx))),
-            )
+            ))
             .child(
                 item("rm-copy", "copy", crate::settings::text("创建副本"))
                     .on_hover(set_sub(false))
@@ -922,7 +923,7 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))),
             )
-            .child(
+            .when(!cfg!(target_family = "wasm"), |d| d.child(
                 // the file (or folder) picked out in Finder, as a 本机文件夹's row offers
                 item("rm-reveal", "folder", crate::local_folders::show_in_files())
                     .on_hover(set_sub(false))
@@ -931,7 +932,7 @@ impl Workspace {
                         if let Some(path) = w.store.file_path(&path) { cx.reveal_path(&path); }
                         cx.notify();
                     })),
-            )
+            ))
             // 复制路径, 复制相对路径 (#549): the file an AI tool opens
             .children(crate::copy_path::items(&m.id, true, cx).into_iter().map(|i| i.on_hover(set_sub(false))))
             .child(

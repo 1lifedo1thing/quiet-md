@@ -733,7 +733,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 天", "{|one:# gün|other:# gün}"),
     ("恢复失败：{}", "Geri yüklenemedi: {}"),
     ("是否删除所选的 {} 项？", "{|one:Seçili öğe silinsin mi?|other:Seçili # öğe silinsin mi?}"),
-    ("是否删除： {}？", "“{}” silinsin mi?"),
+    ("是否删除：{}？", "“{}” silinsin mi?"),
     ("回收站中的 {} 项将被彻底删除，无法恢复", "{|one:Çöp Sepeti'ndeki öğe kalıcı olarak silinecek. Bu işlem geri alınamaz.|other:Çöp Sepeti'ndeki # öğe kalıcı olarak silinecek. Bu işlem geri alınamaz.}"),
     ("文档库在 {p} 同步的文件夹里。", "Kitaplık {p} tarafından eşitlenen bir klasörde yer alıyor. "),
     ("这个文档库可能也在别的电脑上使用（单独打开过的文件 {p} 不在这台电脑上）。", "Bu kitaplık başka bir bilgisayarda da kullanılıyor olabilir (ayrı açılan {p} dosyası bu bilgisayarda değil). "),
@@ -1758,4 +1758,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "Klasör buluttan kaldırılır ve diğer bilgisayarlarınız değişikliklerini almaz; bu bilgisayardaki dosyalar kalır. 30 gün boyunca Ayarlar › Eşitleme’den geri getirebilirsiniz."),
     ("账号", "Hesap"),
     ("正在上传…", "Yükleniyor…"),
+    ("新建文件夹…", "Yeni Klasör…"),
+    ("文件夹名称", "Klasör adı"),
+    ("新建文件夹失败", "Klasör oluşturulamadı"),
+    ("文件夹在云端，登录这个账号的设备都会同步它。", "Klasör buluttadır; bu hesapla oturum açmış tüm cihazlar onu eşitler."),
+    ("文件夹只保存在这个浏览器里。", "Klasör yalnızca bu tarayıcıda saklanır."),
 ];
