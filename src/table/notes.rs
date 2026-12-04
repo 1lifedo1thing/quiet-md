@@ -425,7 +425,7 @@ fn take(v: &mut TableView, cell: CellId, c: Choice, window: &mut Window, cx: &mu
 
 /// Enter in the picker's search box.
 pub(crate) fn pick_first(v: &mut TableView, cell: CellId, new: bool, window: &mut Window, cx: &mut Context<TableView>) {
-    let query = v.aux.read(cx).text.clone();
+    let query = v.aux.read(cx).query().into_owned();
     let rows = choices(&v.notes.index, &query, new);
     if let Some(c) = first(&rows, &query).cloned() { take(v, cell, c, window, cx); }
 }
@@ -433,7 +433,7 @@ pub(crate) fn pick_first(v: &mut TableView, cell: CellId, new: bool, window: &mu
 /// The library's documents, narrowed by what is typed; a click points the cell at one. Opened from an
 /// empty cell, 新建笔记 heads the list.
 pub(crate) fn pick_popup(v: &TableView, rec: RecId, fid: FieldId, new: bool, cx: &Context<TableView>) -> AnyElement {
-    let query = v.aux.read(cx).text.clone();
+    let query = v.aux.read(cx).query().into_owned();
     let rows = choices(&v.notes.index, &query, new);
     let hit = first(&rows, &query).cloned();
     let mut list = crate::design::scroll::make_room(div().id("tb-note-list").max_h(px(320.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-note-list")).flex().flex_col(), "tb-note-list", crate::design::menu::PAD);

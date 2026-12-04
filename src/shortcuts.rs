@@ -676,7 +676,7 @@ impl Workspace {
     }
 
     pub(crate) fn shortcut_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let q = self.settings_filter.read(cx).text.trim().to_lowercase();
+        let q = self.settings_filter.read(cx).query().trim().to_lowercase();
         let customized = cx.try_global::<Shortcuts>().map(|s| s.custom.keys().filter(|k| !is_global(k)).cloned().collect::<Vec<_>>()).unwrap_or_default();
         let mut groups: Vec<Vec<AnyElement>> = (0..GROUPS.len()).map(|_| vec![]).collect();
         for (id, title, key) in rows(cx).into_iter().filter(|(id, _, _)| !is_global(id)) {

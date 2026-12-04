@@ -1204,7 +1204,7 @@ impl Workspace {
         let b = *self.font_anchors.borrow().get(menu.target.key())?;
         let target = menu.target;
         let current = target.current();
-        let choices = std::rc::Rc::new(font_choices(&menu.field.read(cx).text, target, menu.others, cx));
+        let choices = std::rc::Rc::new(font_choices(&menu.field.read(cx).query(), target, menu.others, cx));
         let n = choices.len();
         let focused = menu.focused;
         let list = if n == 0 {
@@ -1296,7 +1296,7 @@ impl Workspace {
     /// family in use) to the next row that is a choice; the page previews it.
     fn move_font_focus(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some(menu) = &self.font_menu else { return };
-        let choices = font_choices(&menu.field.read(cx).text, menu.target, menu.others, cx);
+        let choices = font_choices(&menu.field.read(cx).query(), menu.target, menu.others, cx);
         let rows: Vec<(usize, String)> = choices.iter().enumerate().filter_map(|(i, c)| c.key().map(|k| (i, k))).collect();
         if rows.is_empty() { return }
         let current = menu.target.current();
@@ -1318,7 +1318,7 @@ impl Workspace {
     /// ↩ in the font list: the row in focus, else the first choice.
     fn pick_focused_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = self.font_menu.as_ref().and_then(|m| {
-            let choices = font_choices(&m.field.read(cx).text, m.target, m.others, cx);
+            let choices = font_choices(&m.field.read(cx).query(), m.target, m.others, cx);
             let key = match m.focused { Some(r) => choices.get(r).and_then(Choice::key), None => choices.iter().find_map(Choice::key) };
             key.map(|k| (k, m.target))
         });
