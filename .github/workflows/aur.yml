@@ -1,8 +1,10 @@
 name: AUR
 
 # Points the AUR package quiet-md-bin at each published release (packaging/aur/update.sh),
-# builds it and runs namcap in an Arch container, then pushes it to the AUR with the
-# AUR_SSH_KEY secret. Run it by hand to retry a release or to check without pushing.
+# builds it and runs namcap in an Arch container, attaches the built
+# quiet-md-bin-<version>-<pkgrel>-x86_64.pkg.tar.zst to the release (for `pacman -U`),
+# then pushes the PKGBUILD to the AUR with the AUR_SSH_KEY secret. Run it by hand to
+# retry a release or to check without attaching or pushing.
 
 on:
   release:
@@ -16,13 +18,17 @@ on:
         description: pkgrel (raise it to republish the same version)
         required: false
         default: '1'
+      attach:
+        description: Attach the built package to the release
+        type: boolean
+        default: false
       push:
         description: Push to the AUR
         type: boolean
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: aur
@@ -84,6 +90,17 @@ jobs:
             packaging/aur/quiet-md-bin/namcap.txt
           include-hidden-files: true
           if-no-files-found: warn
+
+      - name: Attach the package to the release
+        if: github.event_name == 'release' || inputs.attach
+        working-directory: packaging/aur/quiet-md-bin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          f=$(ls quiet-md-bin-*-x86_64.pkg.tar.zst)
+          sha256sum "$f" > "$f.sha256"
+          gh release upload "v$VERSION" "$f" "$f.sha256" --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Push to the AUR
         if: github.event_name == 'release' || inputs.push
