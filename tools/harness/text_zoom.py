@@ -7,7 +7,7 @@ and screenshot stays in a temporary directory; each run quits the app.
 Cases: steps (⌘= twice is 外观 › 正文字号's 大, ⌘− back, ⌘0 the theme's size,
 written to the preferences), hold (the caret's line keeps its height through
 a zoom), badge (the percentage shows in the note's corner, then goes),
-wheel (⌘-wheel and a pinch zoom, a plain wheel scrolls), shots (100% / zoomed in /
+wheel (a pinch zooms, ⌘-wheel and a plain wheel only scroll), shots (100% / zoomed in /
 zoomed out, light and dark, kept for review).
 """
 import json
@@ -74,10 +74,13 @@ def case_steps():
 
 
 def case_wheel():
-    # ⌘ with the wheel or a pinch over the note is 放大 / 缩小 (group report): 48 points of wheel or 0.08 of
-    # a pinch a step; the wheel without ⌘ only scrolls.
-    _, f = run("wheel", to_middle + "mods cmd\nwheel 700 400 -60\nwheel 700 400 -60\nmods none\n" + settle)
-    assert set(doc_size(f).values()) == {"large"}, f"⌘-wheel up twice 48 isn't 大: {doc_size(f)}; see {f}"
+    # A pinch over the note is 放大 / 缩小, 0.08 of a pinch a step; ⌘ with the wheel no longer zooms
+    # (group report, 2026-12-04), it scrolls like the plain wheel.
+    _, f = run("wheel", to_middle + "pinch 700 400 0.1\npinch 700 400 0.1\n" + settle)
+    assert set(doc_size(f).values()) == {"large"}, f"a pinch of 0.2 isn't 大: {doc_size(f)}; see {f}"
+    carets, f = run("wheel-cmd", to_middle + "caret\nmods cmd\nwheel 700 400 -120\nmods none\nwait 400\ncaret\n" + settle)
+    assert not doc_size(f) or set(doc_size(f).values()) == {""}, f"⌘-wheel zoomed: {doc_size(f)}; see {f}"
+    assert len(carets) == 2 and carets[0] != carets[1], f"⌘-wheel should scroll: {carets}; see {f}"
     carets, f = run("wheel-plain", to_middle + "caret\nwheel 700 400 -120\nwait 400\ncaret\n" + settle)
     assert not doc_size(f) or set(doc_size(f).values()) == {""}, f"a plain wheel zoomed: {doc_size(f)}; see {f}"
     assert len(carets) == 2 and carets[0] != carets[1], f"a plain wheel should still scroll: {carets}; see {f}"

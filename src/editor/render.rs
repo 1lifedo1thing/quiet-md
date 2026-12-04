@@ -1458,8 +1458,7 @@ impl Editor {
     }
 
     /// 放大 / 缩小's percentage in the note's corner.
-    /// ⌘-wheel (Ctrl off the Mac) or a pinch over the note, as `amount` steps of 放大 (up) or
-    /// 缩小: whole steps go to the window's ZoomInText / ZoomOutText, as ⌘+ and ⌘− do; a part
+    /// A pinch over the note, as `amount` steps of 放大 (up) or 缩小: whole steps go to the window's ZoomInText / ZoomOutText, as ⌘+ and ⌘− do; a part
     /// waits for the rest of the gesture, and turning back starts afresh (group report).
     pub(super) fn zoom_gesture(&mut self, amount: f32, window: &mut Window, cx: &mut App) {
         if amount == 0. { return }
@@ -1775,18 +1774,10 @@ impl Editor {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 }
                 window.set_ime_active(!(ime_off && window.is_window_active()));
-                // ⌘-wheel (Ctrl off the Mac) and a pinch over the note zoom its text, as ⌘+ / ⌘−
-                // do, and never scroll it: a notch or `WHEEL_STEP` points of a trackpad, `PINCH_STEP`
-                // of a pinch is one step (a board or a 数据库 in front keeps its own).
-                const WHEEL_STEP: f32 = 48.;
+                // A pinch over the note zooms its text, as ⌘+ / ⌘− do, and never scrolls it: `PINCH_STEP`
+                // of a pinch is one step (a board or a 数据库 in front keeps its own). ⌘-wheel only scrolls:
+                // zooming on it surprised people (group report, 2026-12-04).
                 const PINCH_STEP: f32 = 0.08;
-                let e = entity.clone();
-                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || !ev.modifiers.secondary(cx) || !bounds.contains(&ev.position) { return }
-                    cx.stop_propagation();
-                    let steps = match ev.delta { ScrollDelta::Lines(l) => l.y, ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_STEP };
-                    e.update(cx, |ed, cx| ed.zoom_gesture(steps, window, cx));
-                });
                 let e = entity.clone();
                 window.on_mouse_event(move |ev: &PinchEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) { return }

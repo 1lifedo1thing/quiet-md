@@ -245,7 +245,7 @@ pub struct Editor {
     pub(super) below_h: f32,
     /// 放大 / 缩小's percentage and when it was shown (`zoom_badge_el`).
     pub(super) zoom_badge: Option<(u32, web_time::Instant)>,
-    /// ⌘-wheel and pinch towards the next 放大 / 缩小 step (`zoom_gesture`): a part of one step.
+    /// A pinch towards the next 放大 / 缩小 step (`zoom_gesture`): a part of one step.
     pub(super) zoom_acc: f32,
     /// 段落聚焦: the rows kept clear this frame, and the ones before with when
     /// that changed while the fade runs (`sync_lit`).
