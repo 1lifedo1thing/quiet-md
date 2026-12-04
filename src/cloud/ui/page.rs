@@ -104,7 +104,6 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
     let attention = attention(f, quota);
     let line = match &attention { Some((s, _)) => crate::localized_format!("需要处理：{}", "Needs attention: {}", s), None => state_line(f) };
     let (place, menu) = local.map_or((None, None), |(p, m)| (Some(p), Some(m)));
-    let line = match place { Some(p) => format!("{p} · {line}"), None => line };
     let id = SharedString::from(format!("sync-folder-{}", f.key));
     let (k, now) = (f.key.clone(), !synced);
     let switch = crate::settings::switch(id.clone(), synced).when(signed_in, |d| d.on_click(send(on, Act::Toggle(k, now)))).when(!signed_in, |d| d.opacity(0.5).cursor_default());
@@ -120,6 +119,8 @@ pub fn folder_row(f: &FolderSync, quota: Option<u64>, signed_in: bool, on: &OnAc
         .child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(14.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).truncate().child(crate::ui::ui_text(f.name.clone())))
+                // where it is: one line, cut at the end (the name is above)
+                .children(place.map(|p| div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).truncate().child(p)))
                 .child(div().flex().items_start().gap(px(6.)).text_size(px(g.text)).line_height(px(g.text * 1.5))
                     .text_color(if attention.is_some() { color::foreground() } else { color::muted_foreground() })
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
@@ -224,6 +225,15 @@ impl Workspace {
     pub(crate) fn sync_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = self.cloud_on(cx);
         let local = (!web()).then(|| self.local_folders(cx));
+        // A made-up status (`QUIET_CLOUD_FAKE`) lends its states to this computer's folders, in
+        // order, so a harness run shows each one's place and ⋯ too.
+        if cx.global::<Cloud>().fake && let Some(l) = &local {
+            let mut s = Cloud::status(cx).clone();
+            let tops = self.store.top_folders();
+            for (f, t) in s.folders.iter_mut().zip(&tops) { (f.key, f.name) = (t.0.clone(), t.1.clone()); }
+            if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
+            return page(&s, &on, local).into_any_element();
+        }
         page(Cloud::status(cx), &on, local).into_any_element()
     }
 }
