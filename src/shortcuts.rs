@@ -325,7 +325,7 @@ static HINTS: std::sync::Mutex<BTreeMap<String, &'static str>> = std::sync::Mute
 /// written as the UI writes it) unless the user changed it in 设置.
 pub fn hint(action: &str, default: &'static str) -> &'static str {
     // the web's 新建文档 is ⌥⌘N (`NEW_DOC`)
-    let default = if !cfg!(target_family = "wasm") || action != "workspace::NewDoc" { default } else { match default { "⌘N" => "⌥⌘N", "⌘ + N" => "⌘ + ⌥ + N", d => d } };
+    let default = if !cfg!(target_family = "wasm") || action != "workspace::NewDoc" { default } else { match default { "⌘N" => "⌥⌘N", "⌘ N" => "⌥⌘ N", "⌘ + N" => "⌘ + ⌥ + N", d => d } };
     let Some(key) = CUSTOM.read().unwrap().get(action).cloned() else { return keys(default) };
     let mut cache = HINTS.lock().unwrap();
     if let Some(h) = cache.get(&key) { return h }

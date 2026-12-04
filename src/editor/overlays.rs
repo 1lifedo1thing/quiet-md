@@ -175,6 +175,10 @@ fn color_title(t: &'static str) -> Div {
     div().mt(px(7.)).mb(px(4.)).text_size(px(12.)).line_height(px(20.)).text_color(Theme::text()).child(crate::settings::text(t))
 }
 
+/// An attachment's handle menu offers 下载 on the web, where the file is the browser's to save
+/// (on the desktop it is a file already; its toolbar has 下载 everywhere).
+fn menu_downloads(kind: &BlockKind) -> bool { cfg!(target_family = "wasm") && matches!(kind, BlockKind::File(_)) }
+
 /// 在下方添加 ›: hovering opens the insert panel next to the handle menu.
 fn add_below_row(open: bool, cx: &Context<Editor>) -> MenuItem {
     row("bm-add", "square-plus", "在下方添加", true, open)
@@ -764,6 +768,7 @@ impl Editor {
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(row("bm-cut", "scissors", crate::settings::text("剪切"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Cut)))
             .child(row("bm-copy", "copy", crate::settings::text("复制"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Copy)))
+            .when(menu_downloads(&kind), |m| m.child(row("bm-download", "download", crate::settings::text("下载"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Download))))
             .child(row("bm-del", "trash-2", crate::settings::text("删除"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Delete)))
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(add_below_row(adding, cx));
@@ -835,8 +840,8 @@ impl Editor {
     /// Top of the 在下方添加 row inside the handle menu (mirrors its layout).
     fn block_menu_add_y(&self, block: BlockId) -> f32 {
         let Some(b) = self.core.block(block) else { return 0. };
-        // 剪切 / 复制 / 删除 sit between two separators.
-        let tail = SEP_H + ROW_H * 3. + SEP_H;
+        // 剪切 / 复制 / 删除 (and an attachment's 下载 on the web) sit between two separators.
+        let tail = SEP_H + ROW_H * if menu_downloads(&b.kind) { 4. } else { 3. } + SEP_H;
         if matches!(b.kind, BlockKind::Table(_)) {
             return PAD + ROW_H + tail + ROW_H * 3. + SEP_H;
         }

@@ -683,7 +683,7 @@ impl Platform for WebPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        crate::files::set_clipboard(item.clone());
+        crate::files::set_clipboard(item.clone(), false);
         if let Some(text) = item.text()
             && let Some(window) = web_sys::window()
         {

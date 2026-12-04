@@ -197,7 +197,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
 }
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
+    let mut keys = vec![
         KeyBinding::new("cmd-z", crate::editor::keymap::Undo, Some("Workspace")),
         KeyBinding::new("cmd-shift-z", crate::editor::keymap::Redo, Some("Workspace")),
         KeyBinding::new("cmd-y", crate::editor::keymap::Redo, Some("Workspace")),
@@ -217,7 +217,10 @@ pub fn bind_keys(cx: &mut App) {
         // The dialog takes focus while it is up, so ↩ never reaches the document.
         KeyBinding::new("enter", ConfirmOk, Some("Confirm")),
         KeyBinding::new("escape", ConfirmCancel, Some("Confirm")),
-    ]);
+    ];
+    // The web opens no file alone and copies no path (its paths are the browser's own): ⌘O stays the browser's.
+    if cfg!(target_family = "wasm") { keys.retain(|b| !matches!(b.action().name(), "workspace::OpenFile" | "workspace::CopyPath" | "workspace::CopyRelativePath")); }
+    cx.bind_keys(keys);
     // Windows of their own, and quitting: the browser's keys on the web (it keeps ⌘W, ⇧⌘N and ⌘Q for itself).
     #[cfg(not(target_family = "wasm"))]
     cx.bind_keys([

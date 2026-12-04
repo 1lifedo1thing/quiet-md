@@ -1307,19 +1307,15 @@ impl Editor {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
             {
-                let _ = this.update_in(cx, |e, window, cx| {
-                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("png").to_string();
-                    if let Ok(bytes) = fdl_core::vfs::read(&p) {
-                        e.insert_image_bytes(&bytes, &ext, window, cx);
-                    }
-                });
+                let _ = this.update_in(cx, |e, window, cx| e.insert_image_file(&p, window, cx));
             }
         })
         .detach();
     }
 
-    fn insert_image_bytes(&mut self, bytes: &[u8], ext: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let b = match super::image::image_block_from(bytes, ext) {
+    /// A picked picture: its copy in the assets keeps its name, as a dropped one's does.
+    fn insert_image_file(&mut self, p: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let b = match super::image::image_block_from_file(p) {
             Ok(b) => b,
             Err(msg) => return self.toast(msg, cx),
         };
@@ -2398,6 +2394,12 @@ impl Editor {
             }
         } else if let Some(b) = internal {
             self.core.paste_blocks(b);
+        } else if let Some(files) = file_refs.filter(|f| rich_target && !f.is_empty() && !f.iter().all(|p| super::image::is_local_image_file(p))) {
+            // Files besides pictures (a PDF copied in the Finder; any file pasted on the web):
+            // in as a drop puts them, the pictures first and the rest as attachments after them.
+            let (files, target) = (files.to_vec(), self.caret_drop());
+            self.slash = None;
+            return self.insert_files(&files, target, window, cx);
         } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(image.is_some() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
@@ -3212,6 +3214,10 @@ impl Editor {
                 self.core.select_block(block);
                 self.copy_selection(cx);
             }
+            BlockAct::Download => {
+                if let Some(BlockKind::File(f)) = self.core.block(block).map(|b| b.kind.clone()) { self.download_file(&f, cx); }
+                return cx.notify();
+            }
             BlockAct::Delete => {
                 self.core.select_block(block);
                 self.core.delete_selected_blocks();
@@ -3346,6 +3352,8 @@ pub enum Mark {
 pub enum BlockAct {
     Cut,
     Copy,
+    /// An attachment's 下载 (the web's handle menu).
+    Download,
     Delete,
     Indent,
     Outdent,

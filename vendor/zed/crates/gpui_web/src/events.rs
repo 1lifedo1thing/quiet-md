@@ -738,7 +738,14 @@ impl WebWindowInner {
                 if paths.is_empty() {
                     return;
                 }
+                // Quiet: as a desktop drag goes (entered, moved, let go), with a frame drawn in
+                // between, so what follows the pointer (an editor's drop line, the folder under
+                // it) is where it was let go, laid out as it is now; let go at once, it landed at
+                // the caret or on the folder hovered last.
                 this.dispatch_input(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths: ExternalPaths(paths.into()) }));
+                frame_later(&this.browser_window).await;
+                this.dispatch_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
+                frame_later(&this.browser_window).await;
                 this.dispatch_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
             });
         })
@@ -1147,6 +1154,7 @@ impl WebWindowInner {
             // clears `clipboardData`'s item list once this handler returns,
             // while the `File`s themselves stay readable afterwards.
             let mut image_files = Vec::new();
+            let mut files = Vec::new();
             let items = clipboard_data.items();
             for index in 0..items.length() {
                 let Some(item) = items.get(index) else {
@@ -1155,23 +1163,32 @@ impl WebWindowInner {
                 if item.kind() != "file" {
                     continue;
                 }
-                let Some(format) = ImageFormat::from_mime_type(&item.type_()) else {
+                let Ok(Some(file)) = item.get_as_file() else {
                     continue;
                 };
-                if let Ok(Some(file)) = item.get_as_file() {
-                    image_files.push((format, file));
+                if let Some(format) = ImageFormat::from_mime_type(&item.type_()) {
+                    image_files.push((format, file.clone()));
                 }
+                files.push(file);
             }
+            // Quiet: a file other than a picture (a PDF copied in the Finder) brings all of them
+            // as files, put where the app reads them, as a drop does (files.rs), so they go in as
+            // attachments; it used to be skipped, and the paste read what an earlier one brought.
+            let as_files = files.len() > image_files.len() && crate::files::has_sink();
 
             event.prevent_default();
-            if text.is_none() && image_files.is_empty() {
+            if text.is_none() && image_files.is_empty() && !as_files {
+                // Nothing here, or only what this can't read (an HTML page, a file with nowhere
+                // to go): no earlier paste is read again.
+                let html = clipboard_data.get_data("text/html").ok().is_some_and(|h| !h.is_empty());
+                crate::files::forget_clipboard(html || !files.is_empty());
                 if keystroke.is_some() {
                     this.deliver_paste(keystroke, None);
                 }
                 return;
             }
 
-            if image_files.is_empty() {
+            if image_files.is_empty() && !as_files {
                 this.deliver_paste(keystroke, text.map(ClipboardItem::new_string));
                 return;
             }
@@ -1182,18 +1199,28 @@ impl WebWindowInner {
                 if let Some(text) = text {
                     entries.push(ClipboardEntry::String(ClipboardString::new(text)));
                 }
-                for (format, file) in image_files {
-                    match crate::platform::read_blob_bytes(&file).await {
-                        Ok(bytes) => {
-                            entries.push(ClipboardEntry::Image(Image::from_bytes(format, bytes)));
-                        }
-                        Err(error) => {
-                            log::error!(
-                                "failed to read pasted image: {}",
-                                crate::platform::js_error_message(&error)
-                            );
+                if as_files {
+                    let paths = crate::files::take_files(files).await;
+                    if !paths.is_empty() {
+                        entries.push(ClipboardEntry::ExternalPaths(ExternalPaths(paths.into())));
+                    }
+                } else {
+                    for (format, file) in image_files {
+                        match crate::platform::read_blob_bytes(&file).await {
+                            Ok(bytes) => {
+                                entries.push(ClipboardEntry::Image(Image::from_bytes(format, bytes)));
+                            }
+                            Err(error) => {
+                                log::error!(
+                                    "failed to read pasted image: {}",
+                                    crate::platform::js_error_message(&error)
+                                );
+                            }
                         }
                     }
+                }
+                if entries.is_empty() {
+                    crate::files::forget_clipboard(true);
                 }
                 this.deliver_paste(keystroke, (!entries.is_empty()).then_some(ClipboardItem { entries }));
             });
@@ -1203,13 +1230,17 @@ impl WebWindowInner {
     /// `item` becomes the clipboard the app reads (unless it is the app's own
     /// copy coming back, kept whole: its rich form rides in the metadata the
     /// browser's clipboard doesn't keep), then the paste key goes to the app.
+    /// Nothing brought: an earlier paste isn't read again (the app's own copy is).
     fn deliver_paste(self: &Rc<Self>, keystroke: Option<Keystroke>, item: Option<ClipboardItem>) {
-        if let Some(item) = &item {
-            let picture = item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_)));
-            let ours = !picture && crate::files::clipboard().is_some_and(|c| c.text().is_some() && c.text() == item.text());
-            if !ours {
-                crate::files::set_clipboard(item.clone());
+        match &item {
+            Some(item) => {
+                let picture = item.entries().iter().any(|e| !matches!(e, ClipboardEntry::String(_)));
+                let ours = !picture && crate::files::clipboard().is_some_and(|c| c.text().is_some() && c.text() == item.text());
+                if !ours {
+                    crate::files::set_clipboard(item.clone(), true);
+                }
             }
+            None => crate::files::forget_clipboard(false),
         }
         let keystroke = keystroke.unwrap_or_else(|| Keystroke {
             modifiers: if self.is_mac { Modifiers::command() } else { Modifiers::control() },
@@ -1557,6 +1588,12 @@ fn predicted_pointer_position(
         position.x + px((predicted.client_x() - event.client_x()) as f32 * scale),
         position.y + px((predicted.client_y() - event.client_y()) as f32 * scale),
     ))
+}
+
+/// Quiet: resolves after a frame's time (a timer: animation frames stop in a hidden tab).
+async fn frame_later(window: &web_sys::Window) {
+    let wait = js_sys::Promise::new(&mut |done, _| { let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&done, 34); });
+    let _ = wasm_bindgen_futures::JsFuture::from(wait).await;
 }
 
 fn mouse_position_in_element(event: &web_sys::MouseEvent) -> Point<Pixels> {
