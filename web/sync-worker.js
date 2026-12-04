@@ -189,8 +189,22 @@ async function forget() {
   w.forget_all();
   w.take(false);
   kept.clear();
-  if (opfs) { try { const root = await navigator.storage.getDirectory(); await root.removeEntry(ROOT, { recursive: true }); } catch {} }
+  // All of it but this browser's device id: signed in again, it is the same device, not one more
+  // in every folder's metadata (as a computer stays one across signing out).
+  if (opfs) { try { await clearExcept(opfs, "", w.device_file); } catch (e) { console.warn("opfs clear", e); } }
   return post({ t: "forgotten" });
+}
+
+/** Everything under `dir` (at `prefix`) goes but the file at `keep` and the folders on its way. */
+async function clearExcept(dir, prefix, keep) {
+  const entries = [];
+  for await (const e of dir.entries()) entries.push(e);
+  for (const [name, h] of entries) {
+    const path = `${prefix}/${name}`;
+    if (path === keep) continue;
+    if (h.kind === "directory" && keep.startsWith(path + "/")) await clearExcept(h, path, keep);
+    else await dir.removeEntry(name, { recursive: true });
+  }
 }
 
 /**

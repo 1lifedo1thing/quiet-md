@@ -109,6 +109,10 @@ mod bind {
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]
         pub fn device_name(&self) -> String { self.w.device.name.clone() }
+        /// Where this browser's device id is kept (`fdl_core::store::device`): what signing out
+        /// leaves, so this browser stays one device in the folders' metadata, as a computer does.
+        #[wasm_bindgen(getter)]
+        pub fn device_file(&self) -> String { fdl_core::store::local_data_dir().join("device.json").to_string_lossy().into_owned() }
 
         /// `{user, usage, libraries, opened}` or `{error}`.
         pub fn boot(&mut self) -> String {
