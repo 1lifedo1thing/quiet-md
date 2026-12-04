@@ -125,12 +125,13 @@ pub fn made_time(path: &Path) -> Option<u64> {
 }
 
 /// Set the change time of the file at `path` to unix second `secs`, as a
-/// copy that keeps it (the web build keeps no times).
+/// copy that keeps it (the web build: as its copy elsewhere had it, so a sync
+/// knows the file unchanged without reading it again).
 pub fn set_modified(path: &Path, secs: u64) -> io::Result<()> {
     #[cfg(not(target_family = "wasm"))] {
         std::fs::File::options().write(true).open(path)?.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
     }
-    #[cfg(target_family = "wasm")] { let _ = (path, secs); Ok(()) }
+    #[cfg(target_family = "wasm")] { mem::set_time(path, web_time::UNIX_EPOCH + std::time::Duration::from_secs(secs)) }
 }
 
 /// Whether `path` is a lazy file still being fetched (web build): the UI shows
@@ -241,6 +242,10 @@ mod mem {
         drop(lazy);
         if let (Some(url), Some(fetch)) = (start, *FETCHER.lock().unwrap()) { fetch(p, url) }
         true
+    }
+    pub(super) fn set_time(p: &Path, at: SystemTime) -> io::Result<()> {
+        let p = norm(p);
+        with(|m| match m.get_mut(&p) { Some(Node::File(_, t) | Node::Dir(t)) => { *t = at; Ok(()) } None => Err(not_found(&p)) })
     }
     pub(super) fn lazy(p: &Path) -> bool { LAZY.lock().unwrap().contains_key(&norm(p)) }
     fn arrived(p: &Path) { LAZY.lock().unwrap().remove(p); }

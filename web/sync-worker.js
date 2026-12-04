@@ -66,7 +66,7 @@ async function loadAll(dir = opfs, prefix = "") {
   for await (const [name, h] of dir.entries()) {
     const path = `${prefix}/${name}`;
     if (h.kind === "directory") { seed_dir(path); n += await loadAll(h, path); }
-    else { seed(path, new Uint8Array(await (await h.getFile()).arrayBuffer())); n++; }
+    else { const f = await h.getFile(); seed(path, new Uint8Array(await f.arrayBuffer()), f.lastModified); n++; }
   }
   return n;
 }

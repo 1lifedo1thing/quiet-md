@@ -41,9 +41,12 @@ mod bind {
         o.into()
     }
 
-    /// Puts a file kept in OPFS back into memory at start, unnoted.
+    /// Puts a file kept in OPFS back into memory at start, unnoted, with its time there
+    /// (`modified`, ms): a sync after a reload knows it unchanged without reading it again.
     #[wasm_bindgen]
-    pub fn seed(path: &str, bytes: &[u8]) { vfs::unjournaled(|| vfs::seed(Path::new(path), bytes.to_vec())) }
+    pub fn seed(path: &str, bytes: &[u8], modified: Option<f64>) {
+        vfs::unjournaled(|| { vfs::seed(Path::new(path), bytes.to_vec()); if let Some(t) = modified { let _ = vfs::set_modified(Path::new(path), (t / 1000.) as u64); } })
+    }
     /// A folder kept in OPFS (an empty one would otherwise not come back).
     #[wasm_bindgen]
     pub fn seed_dir(path: &str) { vfs::unjournaled(|| { let _ = vfs::create_dir_all(path); }) }

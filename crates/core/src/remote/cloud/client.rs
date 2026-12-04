@@ -190,9 +190,33 @@ impl QuietCloud {
         Ok(items)
     }
 
+    /// Objects of `kind` not cached here yet, a batch request for each 1000 (one request
+    /// per folder level of a first walk instead of one per folder: 30 folders took 4–5 s).
+    /// Best effort: what doesn't come is fetched one by one when asked for.
+    fn prefetch(&self, shas: &[Sha], kind: Kind) {
+        let want: Vec<Sha> = shas.iter().filter(|s| !self.cache.lock().unwrap().contains_key(*s)
+            && !self.disk.as_ref().is_some_and(|d| d.join(&s[..2]).join(s).fs_is_file())).cloned().collect();
+        for part in want.chunks(api::MAX_SHAS_PER_REQUEST) {
+            if part.len() < 2 { continue }
+            let Ok(r) = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: part.to_vec() }).unwrap()), None) else { return };
+            let Ok(objs) = api::decode_batch(&r.body) else { return };
+            for (sha, k, bytes) in objs {
+                if k != kind || object::object_sha(kind, &bytes) != sha { continue }
+                self.keep_on_disk(&sha, &bytes);
+                self.cache.lock().unwrap().insert(sha, Arc::new(bytes));
+            }
+        }
+    }
+
     /// A commit's whole tree as (path, item).
     pub fn files(&self, commit: &str) -> Result<Vec<(String, Item)>> {
         let c = self.commit_obj(commit)?;
+        // The folders a level at a time, each level in one request; the walk then reads them here.
+        let mut level = vec![c.tree.clone()];
+        while !level.is_empty() {
+            self.prefetch(&level, Kind::Tree);
+            level = level.iter().filter_map(|t| self.tree_items(t).ok()).flatten().filter(|i| i.kind == object::ItemKind::Dir).map(|i| i.sha).collect();
+        }
         let mut out = vec![];
         object::walk(&c.tree, "", &|s| self.tree_items(s), &mut out)?;
         Ok(out)
