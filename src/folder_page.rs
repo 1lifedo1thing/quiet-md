@@ -77,13 +77,20 @@ fn table_srcs(blocks: &[crate::model::Block], out: &mut Vec<String>) {
     }
 }
 
+thread_local! {
+    /// The top-level folder of the card being built: its 数据库 paths are relative to it, which on a
+    /// phone holding several folders need not be the one of the document in front (`active_dir`).
+    static CARD_ROOT: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+fn card_root() -> std::path::PathBuf { CARD_ROOT.with(|r| r.borrow().clone()).unwrap_or_else(crate::store::Store::active_dir) }
+
 /// When the files in `srcs` (relative to the library) last changed, as one number; and
 /// which of their card grids have come in (`card_grid`), so a preview drawn before its
 /// grid was read is built again once it is.
 fn tables_time(srcs: &[String]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
-    let root = crate::store::Store::active_dir();
+    let root = card_root();
     for s in srcs { modified(&root.join(s)).hash(&mut h); }
     if !srcs.is_empty() { GRIDS.with(|g| g.borrow().arrived).hash(&mut h); }
     h.finish()
@@ -99,7 +106,7 @@ struct CardGrids {
     /// asked for it: past `KEPT` grids the longest unasked goes.
     done: HashMap<GridKey, (Option<std::time::SystemTime>, Option<Rc<crate::table::still::Thumb>>, web_time::Instant)>,
     /// Asked for this frame, not yet being read.
-    asked: Vec<(GridKey, fdl_core::table::TableRef, Option<std::time::SystemTime>)>,
+    asked: Vec<(GridKey, fdl_core::table::TableRef, Option<std::time::SystemTime>, std::path::PathBuf)>,
     reading: std::collections::HashSet<GridKey>,
     /// Grids come in so far, for `tables_time`.
     arrived: u64,
@@ -109,15 +116,16 @@ const KEPT: usize = 128;
 
 /// A card's grid of the 数据库 `r` (`inline`: a block in a page), or none while it is read
 /// (`fetch_card_grids`); a grid of an older file time stands in meanwhile.
-fn card_grid(root: &std::path::Path, r: &fdl_core::table::TableRef, inline: bool) -> Option<Rc<crate::table::still::Thumb>> {
+fn card_grid(r: &fdl_core::table::TableRef, inline: bool) -> Option<Rc<crate::table::still::Thumb>> {
+    let root = card_root();
     let path = root.join(&r.src);
     let time = modified(&path);
     let key = (path, r.table.clone(), r.view.clone(), inline);
     GRIDS.with(|g| {
         let mut g = g.borrow_mut();
         let have = g.done.get_mut(&key).map(|(t, grid, used)| { *used = web_time::Instant::now(); (*t == time, grid.clone()) });
-        if have.as_ref().is_none_or(|(fresh, _)| !fresh) && !g.reading.contains(&key) && !g.asked.iter().any(|(k, _, _)| *k == key) {
-            g.asked.push((key, r.clone(), time));
+        if have.as_ref().is_none_or(|(fresh, _)| !fresh) && !g.reading.contains(&key) && !g.asked.iter().any(|(k, _, _, _)| *k == key) {
+            g.asked.push((key, r.clone(), time, root));
         }
         have.and_then(|(_, grid)| grid)
     })
@@ -127,10 +135,9 @@ fn card_grid(root: &std::path::Path, r: &fdl_core::table::TableRef, inline: bool
 /// view run, cut to what a card shows), and draws the window again as each comes in; the main
 /// thread only lays the cut copy out.
 fn fetch_card_grids(cx: &mut Context<Workspace>) {
-    let asked = GRIDS.with(|g| { let mut g = g.borrow_mut(); let asked = std::mem::take(&mut g.asked); for (k, _, _) in &asked { g.reading.insert(k.clone()); } asked });
+    let asked = GRIDS.with(|g| { let mut g = g.borrow_mut(); let asked = std::mem::take(&mut g.asked); for (k, _, _, _) in &asked { g.reading.insert(k.clone()); } asked });
     let (rows, width) = crate::table::still::Thumb::room();
-    for (key, r, time) in asked {
-        let root = crate::store::Store::active_dir();
+    for (key, r, time, root) in asked {
         let read = cx.background_executor().spawn({ let r = r.clone(); async move { let _s = crate::devtools::span("card-grid-read"); fdl_core::table::block_still(&root, &r, rows, width) } });
         cx.spawn(async move |this, cx| {
             let still = read.await;
@@ -236,7 +243,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
         let mut copy = crate::model::Block::new(kind, preview);
         if let Some(n) = numbers.get(&b.id) { eqnos.insert(copy.id, *n); }
         // a 数据库 in a page: the top-left of its grid, once read (the card is built again when it comes in or its file changes)
-        if let BlockKind::DataTable(r) = &b.kind && let Some(g) = card_grid(&crate::store::Store::active_dir(), r, true) { grids.insert(copy.id, g); }
+        if let BlockKind::DataTable(r) = &b.kind && let Some(g) = card_grid(r, true) { grids.insert(copy.id, g); }
         if let BlockKind::Ordered { seq } = &mut copy.kind { sequence = seq.unwrap_or(sequence + 1); *seq = Some(sequence); } else { sequence = 0; }
         copy.bg = b.bg.clone(); copy.align = b.align;
         copy.children = thumb_blocks(&b.children, budget, depth + 1, numbers, eqnos, grids);
@@ -1005,6 +1012,14 @@ impl Workspace {
     }
 
     fn thumb(&self, e: &Entry) -> Thumb {
+        let root = self.store.top_of(&e.id).and_then(|k| self.store.top_path(&k));
+        let was = CARD_ROOT.with(|r| r.replace(root));
+        let t = self.thumb_in(e);
+        CARD_ROOT.with(|r| *r.borrow_mut() = was);
+        t
+    }
+
+    fn thumb_in(&self, e: &Entry) -> Thumb {
         use std::hash::{Hash, Hasher};
         let mut stamp = rustc_hash::FxHasher::default();
         e.meta.modified.hash(&mut stamp);
@@ -1071,7 +1086,7 @@ impl Workspace {
             // a table file: its grid, the card's whole face (its title is the card's)
             if e.meta.kind == crate::store::DocKind::Table {
                 return doc.blocks.iter().filter_map(|b| match &b.kind {
-                    BlockKind::DataTable(r) => { let g = card_grid(&crate::store::Store::active_dir(), r, false)?; let copy = b.clone(); grids.insert(copy.id, g); Some(copy) }
+                    BlockKind::DataTable(r) => { let g = card_grid(r, false)?; let copy = b.clone(); grids.insert(copy.id, g); Some(copy) }
                     _ => None,
                 }).collect();
             }
@@ -1116,6 +1131,8 @@ impl Workspace {
                     let was = w.folder_page.thumb_deferred.replace(false);
                     let _ = w.thumb(&e);
                     w.folder_page.thumb_deferred.set(was);
+                    // the 数据库 grids it asked for, read off the main thread (the grid view does this per frame)
+                    fetch_card_grids(cx);
                     if w.folder_page.thumbs.borrow().contains_key(&id) { w.folder_page.thumb_failed.borrow_mut().remove(&id); } else { w.folder_page.thumb_failed.borrow_mut().insert(id.clone(), web_time::Instant::now()); }
                     cx.notify();
                 });

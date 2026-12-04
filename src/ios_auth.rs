@@ -48,6 +48,19 @@ static CALLBACK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// The answer the sheet came back with, once (any thread).
 pub fn take_callback() -> Option<String> { CALLBACK.lock().ok()?.take() }
 
+/// The kind of device, "iPhone" or "iPad" (`UIDevice.model`): this device's name in other
+/// devices' conflict notes. The user's own name for it needs an entitlement since iOS 16.
+pub fn device_model() -> Option<String> {
+    unsafe {
+        let cls = AnyClass::get(c"UIDevice")?;
+        let d: *mut AnyObject = msg_send![cls, currentDevice];
+        if d.is_null() { return None }
+        let m: *mut AnyObject = msg_send![d, model];
+        let s = m.cast::<NSString>().as_ref()?.to_string();
+        (!s.trim().is_empty()).then(|| s.trim().to_string())
+    }
+}
+
 /// A string of the app's Info.plist (None when missing or empty).
 pub fn info(key: &str) -> Option<String> {
     unsafe {

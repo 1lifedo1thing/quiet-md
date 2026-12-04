@@ -16,9 +16,9 @@ Project-drawn icons that sit beside Nucleo ones (the shell, the block handle, th
 
 Each project-drawn file opens with a comment beginning 本项目绘制 that says what it shows.
 
-## `assets/icons/`: 85 Nucleo icons
+## `assets/icons/`: 86 Nucleo icons
 
-Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 85 files draw on 76 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
+Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 86 files draw on 77 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
 
 Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 and `nucleo-ui-essential-outline-18` 1.1.8 by comparing the drawn shapes.
 
@@ -93,6 +93,7 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `shape-circle.svg` | UI Outline 18 | ShapeCircle | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
 | `shape-line.svg` | UI Outline 18 | ShapeLine | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
 | `shape-square.svg` | UI Outline 18 | ShapeSquare | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
+| `share.svg` | UI Outline 18 | Upload | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-05, for iOS 分享…) |
 | `sidebar.svg` | UI Outline 18 | LayoutLeft | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-26); shows and hides the sidebar alike |
 | `sigma.svg` | UI Outline 18 | MathFunction | identical to the package |
 | `sort-down.svg` | UI Outline 18 | SortNumDescending | identical to the package |
@@ -143,7 +144,7 @@ The 21 project-drawn icons in this folder (MIT; `chevrons-up-down`, the web acco
 | `todo.svg` | CheckboxChecked |
 | `type.svg` | Text |
 
-24 files, each a different Nucleo icon, 14 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, Paperclip, Stopwatch, Table, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 90 distinct Nucleo icons of the 100 its licence allows.
+24 files, each a different Nucleo icon, 14 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, Paperclip, Stopwatch, Table, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 91 distinct Nucleo icons of the 100 its licence allows.
 
 | File | Lucide icon |
 |---|---|

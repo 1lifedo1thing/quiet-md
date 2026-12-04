@@ -917,7 +917,8 @@ impl Workspace {
         // A document with children (a folder with a 正文, #357): the document's menu, its
         // file for what concerns the page, the folder for 移动到, 重命名 and 删除.
         let doc = self.note_or(&m.id);
-        let child = !m.batch && self.takes_children(&m.id);
+        // iOS offers no 新建子文档: child pages are kept low-key, for Feishu's documents (#357)
+        let child = !m.batch && !cfg!(target_os = "ios") && self.takes_children(&m.id);
         let Some((pinned, kind, markdown)) = self.entries.iter().find(|e| e.id == doc).map(|e| (e.meta.pinned, e.meta.kind, e.meta.markdown)) else { return vec![] };
         // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表 or a folder's 正文.
         let convertible = !m.batch && kind.is_doc() && doc == m.id;

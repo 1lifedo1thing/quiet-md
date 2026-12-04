@@ -298,6 +298,9 @@ fn main() {
     // The store asks the system whether a library is in iCloud through this.
     #[cfg(target_os = "macos")]
     store::set_ubiquity_probe(import_sources::ubiquitous);
+    // Other devices' conflict notes name this one "iPhone" / "iPad", not "iOS 15df".
+    #[cfg(target_os = "ios")]
+    if let Some(m) = ios_auth::device_model() { store::set_device_name(&m) }
     let root = store::Store::legacy_dir();
     let fixed = std::env::var_os("QUIET_MD_HOME").is_some();
     logging::write(&format!("library {}", root.display()));
