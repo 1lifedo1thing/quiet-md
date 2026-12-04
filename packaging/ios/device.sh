@@ -3,7 +3,7 @@
 # development, install it and launch it (docs/design/mobile.md). Not a
 # release path: no Xcode project, release unless PROFILE=debug.
 #
-#   [QUIET_CLOUD_API=https://staging.api.quiet.md] packaging/ios/device.sh [device]
+#   [QUIET_CLOUD_API=https://staging.api.quiet.md] packaging/ios/device.sh [device]   # default: api.quiet.md
 #
 # The device is a UDID (default: the one paired device that is not a
 # simulator). It needs Developer Mode on, and a team provisioning profile
@@ -38,11 +38,11 @@ for h in ${(f)"$(security find-identity -v -p codesigning | grep 'Apple Developm
 done
 [[ -n $ident ]] || { echo "no Apple Development identity for team $team in the keychain" >&2; exit 1 }
 
-# A development build: staging unless QUIET_CLOUD_API names another service (App Store builds are
-# archive.sh's, on api.quiet.md). Google sign-in uses the iOS client when Config/Base.xcconfig names
+# A development build on api.quiet.md, like the App Store's (hand testing runs on production);
+# QUIET_CLOUD_API=https://staging.api.quiet.md for the service's own smoke tests. Google sign-in uses the iOS client when Config/Base.xcconfig names
 # one; until then (development builds only) the desktop client's secret is built in from
 # QUIET_GOOGLE_DESKTOP_SECRET, else the maintainer's keychain.
-export QUIET_CLOUD_API=${QUIET_CLOUD_API:-https://staging.api.quiet.md}
+export QUIET_CLOUD_API=${QUIET_CLOUD_API:-https://api.quiet.md}
 xc() { sed -n "s/^$1 *= *//p" packaging/ios/Config/Base.xcconfig | head -1 }
 gid=$(xc GOOGLE_IOS_CLIENT_ID)
 if [[ -z $gid && -z $QUIET_GOOGLE_DESKTOP_SECRET ]]; then

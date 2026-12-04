@@ -3,7 +3,7 @@
 # launch it (docs/design/mobile.md). Not a release path: no Xcode project,
 # ad-hoc signed, debug unless PROFILE=release.
 #
-#   [QUIET_CLOUD_API=https://staging.api.quiet.md] packaging/ios/simulator.sh [device]
+#   [QUIET_CLOUD_API=https://staging.api.quiet.md] packaging/ios/simulator.sh [device]   # default: api.quiet.md
 #
 # The device is a simulator name or UDID (default: the booted one). Console
 # output goes to $LOG (default: target/ios/console.log).

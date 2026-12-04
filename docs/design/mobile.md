@@ -298,6 +298,6 @@ iOS 改为只用官方云同步（cloud-sync.md），不再走第 6 节的 iClou
   - 实时通道的 TLS 用 rustls + ring。
 - **App 容器换路径**：iOS 重装或更新时会给数据容器换一个新路径。folders.json、library.json 和云同步配置里记下的绝对路径，读取时由 `fdl_core::paths::rehome` 换到这次的 `HOME` 下。
 - **加入云端文件夹**：下载进来的文件夹里，Quiet 会先写好自己的 `.quiet/format.json`。首次同步时这个文件以云端为准（`engine.rs` 的 `FORMAT_FILE`），不算冲突。
-- **模拟器**：`CARGO_BUILD_JOBS=6 QUIET_CLOUD_API=https://staging.api.quiet.md packaging/ios/simulator.sh <UDID>`。
-  - 带上 `QUIET_CLOUD_TEST_SECRET` 和 `QUIET_CLOUD_TEST_EMAIL`，走 staging 的测试登录，不弹 Google。
+- **模拟器**：`CARGO_BUILD_JOBS=6 packaging/ios/simulator.sh <UDID>`，默认连正式环境 `api.quiet.md`（手测都用正式环境）。
+  - 自动化端到端才加 `QUIET_CLOUD_API=https://staging.api.quiet.md`，再带上 `QUIET_CLOUD_TEST_SECRET` 和 `QUIET_CLOUD_TEST_EMAIL`，走 staging 的测试登录，不弹 Google。
   - Google 的桌面密钥从钥匙串的 `quiet-google-desktop-secret` 读，编进 App。
