@@ -192,6 +192,8 @@ pub fn main() {
 /// The web client: the worker brings the libraries (from this browser's copy, or the
 /// cloud), then the app opens on them; the editor's writes are noted from then on.
 fn cloud_main() {
+    // 偏好设置 and the window as this browser last had them, before anything reads them.
+    crate::web_state::restore();
     wasm_bindgen_futures::spawn_local(async {
         // Under way meanwhile: a first visit opens on the guides, which are in it.
         let late = late_assets();
@@ -234,7 +236,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
             if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
-            if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); }
+            if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
         }).detach();
         // italics and the rest of the monospace family: after the first frame
         cx.spawn(async |cx| {
