@@ -580,7 +580,7 @@ impl Workspace {
             ),
             Confirm::RemoveFromCloud(_, name) => (
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
-                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 同步 里找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it in Settings › Sync for 30 days.").to_string(),
+                crate::settings::tr("云端的这个文件夹会删除，别的电脑不再收到它的改动；这台电脑上的文件都会保留。30 天内可以在 设置 › 账号 里找回。", "The folder is removed from the cloud and your other computers stop getting its changes; the files on this computer stay. You can restore it in Settings › Account for 30 days.").to_string(),
                 crate::settings::tr("从云端删除", "Remove from Cloud"),
                 true,
             ),

@@ -523,8 +523,8 @@ impl Page {
             Page::General => tr("通用", "General"),
             Page::Appearance => tr("外观", "Appearance"),
             Page::Shortcuts => tr("快捷键", "Shortcuts"),
-            Page::Library => tr("文档库", "Documents"),
-            Page::Sync => tr("同步", "Sync"),
+            Page::Library => tr("文件夹", "Folders"),
+            Page::Sync => tr("账号", "Account"),
             Page::Agents => tr("Agent", "Agent"),
             Page::About => tr("关于", "About"),
         }

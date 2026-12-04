@@ -1,6 +1,6 @@
 //! What the sync runtime tells the interface (cloud-sync.md §7): one
 //! [`CloudStatus`], replaced whole whenever something changes. The runtime
-//! (desktop `src/cloud/runtime.rs`, the CLI) writes it; Settings › Sync, the
+//! (desktop `src/cloud/runtime.rs`, the CLI) writes it; Settings › Account, the
 //! sidebar's icons and `quiet sync status --json` only read it. Plain data,
 //! so the interface can be built against made-up states.
 

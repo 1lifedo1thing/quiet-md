@@ -6,7 +6,7 @@
 - 测试环境已部署：`staging.api.quiet.md`（api Worker + Account/Library DO + R2 + D1）、`staging.app.quiet.md`（web Worker：登录、账号页、导出、删除账号、隐私和条款草稿）。免费套餐，长任务走 DO alarm + 每小时一个 Cron，没有用 Queues。
 - 已完成：对象格式和协议、服务端全部接口（含恢复、撤销删除、导出、GC 和历史稀疏化、删除账号）、客户端引擎（QuietCloud、分块、续传、冲突记录、改名检测）、桌面运行时（每个文件夹一个同步线程 + 文件监听 + WebSocket 推送、系统浏览器 PKCE 登录、钥匙串）、`quiet sync` CLI。
 - Google OAuth：客户端 id 见 4.4，web secret 已进 staging；真实 Google 账号的登录还没有人走过一遍（要在用户的 Google 账号上点同意）。
-- 进行中：桌面界面（设置 › 同步、冲突提示条、版本历史）、Windows 实测、端到端验收。
+- 进行中：桌面界面（设置 › 账号、冲突提示条、版本历史）、Windows 实测、端到端验收。
 
 用户明确排除、这次不做但要留好扩展点的：只用 Google 登录（留多身份提供方）、不做端到端加密和同步密码（留 `enc` 字段）、不做设备管理界面（留会话数据）、不收费（留 `plan` 和配额服务）、先海外（留区域字段）。
 
@@ -20,7 +20,7 @@
 
 ### 0.1 桌面端（macOS、Windows、Linux 一致）
 
-- **设置 › 同步**
+- **设置 › 账号**
   - 未登录：一句说明（「在你的所有电脑上使用这些文件夹」）和「用 Google 登录」按钮。
   - 登录中：「请在浏览器中完成登录」和「取消」。
   - 已登录：头像、邮箱、云空间用量条（已用 / 配额）。
@@ -52,7 +52,7 @@
 - **网页客户端**：在浏览器里打开和编辑云端文件夹，界面和桌面端一致（wasm 版，见第 12 节）。
 - **隐私政策**、**服务条款**、**系统状态**。
 
-**定法（用户 2026-12-02）：** 云端的管理都在桌面端的 设置 › 同步 里完成（用量、文件夹、下载、从云端删除、最近删除、导出、注销），用户不必另学一个界面。网页客户端做好后，app.quiet.md 就是网页客户端本身：账号页不再是单独的界面，而是它的一个子路径（如 `/settings/account`）。隐私政策、服务条款、系统状态也挂在它下面。在网页客户端完成之前，现在的账号页先留着，作为兜底（电脑丢了或卸载了应用的人也能导出、注销）。
+**定法（用户 2026-12-02）：** 云端的管理都在桌面端的 设置 › 账号 里完成（用量、文件夹、下载、从云端删除、最近删除、导出、注销），用户不必另学一个界面。网页客户端做好后，app.quiet.md 就是网页客户端本身：账号页不再是单独的界面，而是它的一个子路径（如 `/settings/account`）。隐私政策、服务条款、系统状态也挂在它下面。在网页客户端完成之前，现在的账号页先留着，作为兜底（电脑丢了或卸载了应用的人也能导出、注销）。
 
 ### 0.3 界面上不出现的词
 
@@ -398,7 +398,7 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
 
 - **状态模型**（运行时和界面之间的契约）：`CloudStatus { account: Option<Account>, folders: Vec<FolderSync { key, library_id, state: Synced{at} | Syncing{done, total} | Offline | Attention(Reason) | Paused }> }`。运行时改了状态就发事件，界面只读它。
 - **要做的页面和部件**：
-  - 设置 › 同步；
+  - 设置 › 账号；
   - 侧栏状态图标；
   - 文件夹菜单里的三项；
   - 冲突提示条；
@@ -498,7 +498,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
                                                      WebSocket /v1/libraries/:id/live
 ```
 
-- **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 同步、侧栏图标、冲突提示条、版本历史都是桌面的代码。没有文件夹时显示提示。
+- **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 账号、侧栏图标、冲突提示条、版本历史都是桌面的代码。没有文件夹时显示提示。
 - **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`；`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
 - **Worker**：`crates/web-sync` 单独一个 crate（cdylib），绑定 `QuietSync`。`core.rs` 的 `Worker` 是不依赖浏览器的逻辑，有原生测试（假服务端 + 桌面同库互改）。
 
@@ -527,7 +527,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 - app.quiet.md 的 Worker 把 `/v1/*` 原样转给 api（service binding `API_WORKER`），请求保留 app.quiet.md 的地址和 HttpOnly 的 `__Host-quiet_session` cookie。
 - api 只在请求地址的 origin 等于 `PUBLIC_WEB`（staging.app.quiet.md / app.quiet.md）时认这个 cookie：写操作和 WebSocket 的 `Origin` 必须是它（或 `Sec-Fetch-Site: same-origin`），带了别的 `Origin` 一律拒绝；会话必须是网页登录的（`kind = web`），桌面的 token 放进 cookie 不认。设备取 `Quiet-Device` 头或 `device` 参数；协议版本可以放在 `protocol` 参数（WebSocket 设不了头）。
 - **app.quiet.md 就是网页客户端**（第 0.2 节的定法）：已登录时 `/` 是客户端的页面，没登录是登录页（登录后回到原来要去的地方）。客户端的文件来自 Workers Static Assets（`cloud/web/public/app/`，由 `web/build-cloud.sh` 生成，不进仓库），挂在站点根下，不会盖住站点自己的地址；CSP 是 `APP_SECURITY`：`script-src 'self' 'wasm-unsafe-eval'`、`connect-src 'self'`，没有内联脚本。
-- 账号页是兜底（导出、注销、最近删除），挂在 `/settings/account`；`/privacy`、`/terms`、`/status` 网址不变。旧地址 `/account…` 和 `/app/` 跳到新地址。客户端 设置 › 同步 的「管理账号…」打开它。
+- 账号页是兜底（导出、注销、最近删除），挂在 `/settings/account`；`/privacy`、`/terms`、`/status` 网址不变。旧地址 `/account…` 和 `/app/` 跳到新地址。客户端 设置 › 账号 的「管理账号…」打开它。
 - 账号页每个库有「打开」（`/?library=<id>`，只开这个）；页头有「打开 Quiet」（第一次打开全部库，之后打开上次开着的）。
 - 会话过期时页面回到登录页。
 
@@ -578,7 +578,7 @@ crates/core/src/remote/
 src/cloud/                 桌面端
   auth.rs                  浏览器登录、钥匙串
   runtime.rs               调度、文件监听、WebSocket、状态模型
-  ui/                      设置 › 同步、侧栏图标、冲突提示条、版本历史、进度、提示
+  ui/                      设置 › 账号、侧栏图标、冲突提示条、版本历史、进度、提示
 crates/cli/src/sync.rs     CLI 命令
 crates/web-sync/            网页客户端的同步 Worker（quiet_web_sync，wasm）
 src/cloud/web.rs           网页客户端的页面一侧（代替 runtime）

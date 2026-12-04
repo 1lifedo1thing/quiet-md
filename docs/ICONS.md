@@ -38,7 +38,7 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `chevron-right.svg` | UI Outline 18 | ChevronRight | identical to the package |
 | `circle-filled.svg` | UI Outline 18 | ShapeCircle | identical to the package |
 | `circle-question.svg` | UI Outline 18 | CircleQuestion | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
-| `cloud.svg` | UI Outline 18 | Cloud | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); Settings › Sync, 同步到云端 |
+| `cloud.svg` | UI Outline 18 | Cloud | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); Settings › Account, 同步到云端 |
 | `cloud-download.svg` | UI Outline 18 | CloudDownload | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); 下载到这台电脑… |
 | `cloud-slash.svg` | UI Outline 18 | CloudSlash | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); a folder offline, 停止同步 |
 | `code.svg` | UI Outline 18 | Code | identical to the package |
