@@ -285,7 +285,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("返回当前", "Quay lại hiện tại"),
     ("恢复此版本", "Khôi phục phiên bản này"),
     ("还没有历史版本", "Chưa có phiên bản lịch sử nào"),
-    ("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 通用 里调。", "Khi chỉnh sửa, cứ 5 phút lại tự động lưu một phiên bản; số phiên bản được giữ có thể chỉnh trong Cài đặt › Chung."),
+    ("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 编辑 里调。", "Khi chỉnh sửa, cứ 5 phút lại tự động lưu một phiên bản; số phiên bản được giữ có thể chỉnh trong Cài đặt › Chỉnh sửa."),
     ("还没有命名版本", "Chưa có bản nào được đặt tên"),
     ("把鼠标移到某一版上，点铅笔给它起个名字。", "Di chuột lên một phiên bản, nhấp vào cây bút chì để đặt tên cho nó."),
     ("保存当前版本", "Lưu phiên bản hiện tại"),

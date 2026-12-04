@@ -947,7 +947,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("返回当前", "Şu anki sürüme dön"),
     ("恢复此版本", "Bu sürümü geri yükle"),
     ("还没有历史版本", "Henüz sürüm yok"),
-    ("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 通用 里调。", "Siz düzenledikçe her 5 dakikada bir sürüm saklanır. Kaç sürüm saklanacağı Ayarlar › Genel bölümünden değiştirilebilir."),
+    ("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 编辑 里调。", "Siz düzenledikçe her 5 dakikada bir sürüm saklanır. Kaç sürüm saklanacağı Ayarlar › Düzenle bölümünden değiştirilebilir."),
     ("还没有命名版本", "Henüz adlandırılmış sürüm yok"),
     ("把鼠标移到某一版上，点铅笔给它起个名字。", "Ad vermek için bir sürümün üzerine gelip kaleme tıklayın."),
     ("保存当前版本", "Sürümü kaydet"),

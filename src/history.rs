@@ -565,7 +565,7 @@ impl Workspace {
         let cloud_sel = selected.as_deref().is_some_and(|s| cloud_sha(s).is_some());
         let list = if listed.is_empty() {
             if h.versions.is_empty() {
-                empty(crate::settings::tr("还没有历史版本", "No versions yet"), crate::settings::tr("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 通用 里调。", "A version is kept every 5 minutes as you edit. How many are kept is in Settings › General."))
+                empty(crate::settings::tr("还没有历史版本", "No versions yet"), crate::settings::tr("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 编辑 里调。", "A version is kept every 5 minutes as you edit. How many are kept is in Settings › Editing."))
             } else {
                 empty(crate::settings::tr("还没有命名版本", "Nothing named yet"), crate::settings::tr("把鼠标移到某一版上，点铅笔给它起个名字。", "Hover a version and click the pencil to name it."))
             }.into_any_element()

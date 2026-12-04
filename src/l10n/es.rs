@@ -1109,7 +1109,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("返回当前", "Volver a la actual"),
     ("恢复此版本", "Restaurar esta versión"),
     ("还没有历史版本", "Aún no hay versiones"),
-    ("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 通用 里调。", "Se guarda una versión cada 5 minutos mientras editas. Cuántas se conservan se ajusta en Ajustes › General."),
+    ("编辑时每 5 分钟自动保存一份；保留的份数在 设置 › 编辑 里调。", "Se guarda una versión cada 5 minutos mientras editas. Cuántas se conservan se ajusta en Ajustes › Edición."),
     ("还没有命名版本", "Aún no hay versiones con nombre"),
     ("把鼠标移到某一版上，点铅笔给它起个名字。", "Pasa el puntero sobre una versión y haz clic en el lápiz para ponerle nombre."),
     ("保存当前版本", "Guardar una versión"),
