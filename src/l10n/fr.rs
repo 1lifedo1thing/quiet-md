@@ -747,7 +747,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 天", "{|one:# jour|other:# jours}"),
     ("恢复失败：{}", "Échec de la restauration : {}"),
     ("是否删除所选的 {} 项？", "{|one:Supprimer l’élément sélectionné ?|other:Supprimer les # éléments sélectionnés ?}"),
-    ("是否删除： {}？", "Supprimer « {} » ?"),
+    ("是否删除：{}？", "Supprimer « {} » ?"),
     ("回收站中的 {} 项将被彻底删除，无法恢复", "{|one:L’élément de la corbeille sera supprimé définitivement. Cette action est irréversible.|other:Les # éléments de la corbeille seront supprimés définitivement. Cette action est irréversible.}"),
     ("文档库在 {p} 同步的文件夹里。", "La bibliothèque se trouve dans un dossier synchronisé par {p}. "),
     ("这个文档库可能也在别的电脑上使用（单独打开过的文件 {p} 不在这台电脑上）。", "Cette bibliothèque est peut-être aussi utilisée sur un autre ordinateur (un fichier ouvert seul, {p}, n’est pas sur celui-ci). "),
@@ -1799,4 +1799,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Le dossier est supprimé du cloud et n’est plus synchronisé sur aucun de vos appareils ; la copie de cet appareil est retirée aussi, et les fichiers déjà présents sur vos autres appareils restent. Vous pouvez le restaurer dans Réglages › Synchronisation pendant 30 jours."),
     ("这台设备", "Cet appareil"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "La synchronisation Quiet est en bêta fermée, et ce compte n’est pas encore sur la liste."),
+    ("新建文件夹…", "Nouveau dossier…"),
+    ("文件夹名称", "Nom du dossier"),
+    ("新建文件夹失败", "Impossible de créer le dossier"),
+    ("文件夹在云端，登录这个账号的设备都会同步它。", "Le dossier est dans le cloud ; tous les appareils connectés à ce compte le synchronisent."),
+    ("文件夹只保存在这个浏览器里。", "Le dossier n’est conservé que dans ce navigateur."),
 ];

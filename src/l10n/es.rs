@@ -717,7 +717,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 天", "{|one:# día|other:# días}"),
     ("恢复失败：{}", "No se pudo restaurar: {}"),
     ("是否删除所选的 {} 项？", "{|one:¿Eliminar el elemento seleccionado?|other:¿Eliminar los # elementos seleccionados?}"),
-    ("是否删除： {}？", "¿Eliminar «{}»?"),
+    ("是否删除：{}？", "¿Eliminar «{}»?"),
     ("回收站中的 {} 项将被彻底删除，无法恢复", "{|one:El elemento de la papelera se eliminará definitivamente. No se puede deshacer|other:Los # elementos de la papelera se eliminarán definitivamente. No se puede deshacer}"),
     ("{}。可以重试或另存副本；重新载入将放弃未保存的修改并载入磁盘内容。", "{}. Puedes reintentar o guardar una copia; al volver a cargar se descartan los cambios no guardados y se carga el contenido del disco."),
     ("移动", "Mover"),
@@ -1787,4 +1787,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "La carpeta se elimina de la nube y deja de sincronizarse en todos tus dispositivos; también se quita la copia de este dispositivo, y los archivos que ya están en tus otros dispositivos se conservan. Puedes restaurarla en Ajustes › Sincronización durante 30 días."),
     ("这台设备", "Este dispositivo"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "La sincronización de Quiet está en beta cerrada y esta cuenta aún no está en la lista."),
+    ("新建文件夹…", "Nueva carpeta…"),
+    ("文件夹名称", "Nombre de la carpeta"),
+    ("新建文件夹失败", "No se pudo crear la carpeta"),
+    ("文件夹在云端，登录这个账号的设备都会同步它。", "La carpeta está en la nube; todos los dispositivos con esta cuenta la sincronizan."),
+    ("文件夹只保存在这个浏览器里。", "La carpeta solo se guarda en este navegador."),
 ];

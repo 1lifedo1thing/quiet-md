@@ -1651,7 +1651,7 @@ impl Editor {
                 );
                 widths.push(lw + 2. * g.button_px);
             }
-            if let Some(target) = target {
+            if let Some(target) = target.filter(|_| !cfg!(target_family = "wasm")) {
                 bar = bar.child(
                     Button::ghost("itb-reveal").sized(ButtonSize::Sm).icon("folder")
                         .tip_above(crate::local_folders::show_in_files(), None)

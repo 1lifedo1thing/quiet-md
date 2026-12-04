@@ -1176,7 +1176,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("稍后", "Để sau"),
     ("重新载入", "Tải lại"),
     ("恢复失败：{}", "Không thể khôi phục: {}"),
-    ("是否删除： {}？", "Xóa {}?"),
+    ("是否删除：{}？", "Xóa {}?"),
     ("文档库在 {p} 同步的文件夹里。", "Thư viện nằm trong một thư mục được {p} đồng bộ. "),
     ("这个文档库可能也在别的电脑上使用（同步留下了 {n}）。", "Thư viện này có thể cũng đang được dùng trên máy tính khác (đồng bộ để lại {n}). "),
     ("这 {} 项", "{} mục này"),
@@ -1796,4 +1796,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("云端的这个文件夹会删除，所有设备都不再同步它，这台设备上的副本也会移除；其他设备上已有的文件会保留。30 天内可以在 设置 › 同步 里找回。", "Thư mục này sẽ bị xoá khỏi đám mây và không còn đồng bộ trên mọi thiết bị của bạn; bản sao trên thiết bị này cũng bị gỡ, còn tệp đã có trên các thiết bị khác vẫn được giữ. Bạn có thể khôi phục trong Cài đặt › Đồng bộ trong 30 ngày."),
     ("这台设备", "Thiết bị này"),
     ("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。", "Đồng bộ Quiet đang thử nghiệm kín và tài khoản này chưa có trong danh sách."),
+    ("新建文件夹…", "Thư mục mới…"),
+    ("文件夹名称", "Tên thư mục"),
+    ("新建文件夹失败", "Không tạo được thư mục"),
+    ("文件夹在云端，登录这个账号的设备都会同步它。", "Thư mục nằm trên đám mây; mọi thiết bị đăng nhập tài khoản này đều đồng bộ nó."),
+    ("文件夹只保存在这个浏览器里。", "Thư mục chỉ được lưu trong trình duyệt này."),
 ];

@@ -201,13 +201,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", crate::editor::keymap::Undo, Some("Workspace")),
         KeyBinding::new("cmd-shift-z", crate::editor::keymap::Redo, Some("Workspace")),
         KeyBinding::new("cmd-y", crate::editor::keymap::Redo, Some("Workspace")),
-        KeyBinding::new("cmd-n", NewDoc, None),
-        KeyBinding::new("cmd-shift-n", crate::quick_note::QuickNew, None),
+        KeyBinding::new(crate::shortcuts::NEW_DOC, NewDoc, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-shift-i", ImportDoc, None),
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
         KeyBinding::new("cmd-\\", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-b", RevealInSidebar, None),
@@ -216,10 +214,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-j", FocusSearch, None),
         KeyBinding::new("cmd-f", FindInDoc, None),
         KeyBinding::new("cmd-shift-h", ReplaceInDoc, None),
-        KeyBinding::new("cmd-q", Quit, None),
         // The dialog takes focus while it is up, so ↩ never reaches the document.
         KeyBinding::new("enter", ConfirmOk, Some("Confirm")),
         KeyBinding::new("escape", ConfirmCancel, Some("Confirm")),
+    ]);
+    // Windows of their own, and quitting: the browser's keys on the web (it keeps ⌘W, ⇧⌘N and ⌘Q for itself).
+    #[cfg(not(target_family = "wasm"))]
+    cx.bind_keys([
+        KeyBinding::new("cmd-shift-n", crate::quick_note::QuickNew, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-q", Quit, None),
     ]);
     // macOS app and window keys. ⌥⌘H (隐藏其他) stays with the editor's
     // 应用上次的颜色, the Feishu shortcut; 隐藏其他 is in the menu. On Windows
@@ -357,6 +361,8 @@ pub enum Confirm {
     Import { what: DropImport, target: crate::sidebar_drop::SidebarDropAt },
     /// 添加文件夹… on a code project or a very big folder: add it? The first one is asked about.
     AddFolder(Vec<(std::path::PathBuf, fdl_core::shown::Survey)>),
+    /// The web's 新建文件夹 (its 添加文件夹…): the name typed.
+    NewFolder(Entity<crate::input::TextField>),
 }
 
 /// What a sidebar drop would import: files and folders from the Finder.
@@ -1474,6 +1480,10 @@ impl Workspace {
                 return;
             }
         }
+        // The page in front going: its folder's page comes after, as when it is left by 返回.
+        // (Or the view may have let it go already, its file gone: the folder's page all the same.)
+        let back_to = self.current.as_ref().filter(|c| going(self, c)).map(|c| self.row_of(c))
+            .and_then(|r| self.entries.iter().find(|e| e.id == r).and_then(|e| e.meta.parent.clone()).or_else(|| self.store.top_of(&r).map(|k| crate::shared_store::top_row(&k))));
         if self.current.as_ref().is_some_and(|c| going(self, c)) {
             let retry = ids.to_vec();
             if !self.save_before(cx, move |w, window, cx| w.delete_docs(&retry, window, cx)) {
@@ -1519,7 +1529,6 @@ impl Workspace {
         self.row_menu = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let _task_guard = task_guard;
             let (done, lists) = task.await;
             let _ = this.update_in(cx, |w, window, cx| {
                 let mut listed = ListedDocs { root: String::new(), entries: w.entries.to_vec(), trash: w.trash.clone(), warnings: vec![] };
@@ -1542,7 +1551,10 @@ impl Workspace {
                     if w.view == View::Folder { w.view = View::Default; }
                 }
                 w.row_menu = None;
-                if w.current.is_none() && w.view != View::Folder {
+                let folder_left = back_to.filter(|f| matches!(w.view, View::Doc | View::Default) && (w.entries.iter().any(|e| e.id == *f) || crate::shared_store::top_of_row(f).is_some_and(|k| w.store.top_path(k).is_some())));
+                // Opening waits while a file task runs (`save_before`): this one is done.
+                if w.current.is_none() && let Some(f) = folder_left { drop(task_guard); w.open_folder(&f, window, cx); }
+                else if w.current.is_none() && w.view != View::Folder {
                     let view = w.view;
                     match w.entries.first().map(|e| e.id.clone()) {
                         Some(next) => { w.open_beside(&next, keys, window, cx); w.view = view; }

@@ -36,8 +36,8 @@ const LINES: usize = 3;
 const LIFE: f32 = 4.;
 const LIFE_ACTION: f32 = 6.;
 const FADE: f32 = 0.3;
-/// Below the window's top edge.
-const TOP: f32 = 32.;
+/// Below the window's header, clear of the path in it (a toast over the breadcrumbs hid where a move went).
+const TOP: f32 = crate::app::HEADER_H + 8.;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
