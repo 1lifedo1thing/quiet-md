@@ -120,9 +120,12 @@ struct Bridge { worker: web_sys::Worker, _on: Closure<dyn FnMut(web_sys::Message
 thread_local! {
     static SETTINGS_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BRIDGE: RefCell<Option<Bridge>> = const { RefCell::new(None) };
+    static SIGNING_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGE: RefCell<Page> = RefCell::new(Page::default());
 }
 
+/// The worker's directory in the origin's private file system (web/sync-worker.js `ROOT`).
+const CLOUD_DIR: &str = "quiet";
 /// Where the worker opens libraries (crates/web-sync: `/Cloud/<name>`).
 const CLOUD_ROOT: &str = "/Cloud";
 /// Folders only in this browser (crates/web-sync `LOCAL`): kept, never synced.
@@ -508,8 +511,34 @@ pub fn cancel_sign_in(_: &mut App) {}
 /// The copies in this browser go first (a shared computer), then the session; `everywhere`: every
 /// other device's session ends before.
 pub fn sign_out(everywhere: bool, _: &mut App) {
-    if !everywhere { return post("sign_out", |_| {}) }
-    wasm_bindgen_futures::spawn_local(async { let _ = call("DELETE", "/v1/sessions", None).await; post("sign_out", |_| {}) });
+    wasm_bindgen_futures::spawn_local(async move { if everywhere { let _ = call("DELETE", "/v1/sessions", None).await; } forget_here().await });
+}
+/// Signing out, from the page: the worker stops where it is (it may be in the middle of a sync,
+/// whose requests are synchronous: a message would wait for the whole pass, and the click seemed to
+/// do nothing), its copies (OPFS `quiet/`) go, then the session.
+async fn forget_here() {
+    if SIGNING_OUT.with(|s| s.replace(true)) { return }
+    BRIDGE.with(|b| if let Some(b) = b.borrow_mut().take() { b.worker.terminate() });
+    let storage = web_sys::window().and_then(|w| Reflect::get(&w.navigator(), &"storage".into()).ok());
+    let root = match storage.and_then(|s| Reflect::get(&s, &"getDirectory".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).and_then(|f| f.call0(&s).ok())) {
+        Some(p) => wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(p)).await.ok(),
+        None => None,
+    };
+    if let Some(root) = root && let Ok(remove) = Reflect::get(&root, &"removeEntry".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+        let opts = Object::new();
+        set(&opts, "recursive", &true.into());
+        // A stopped worker's open files are let go of a moment later.
+        for wait in [0, 100, 300, 1000] {
+            sleep(wait).await;
+            let Ok(p) = remove.call2(&root, &CLOUD_DIR.into(), &opts) else { break };
+            match wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(p)).await {
+                Ok(_) => break,
+                Err(e) if Reflect::get(&e, &"name".into()).ok().and_then(|n| n.as_string()).as_deref() == Some("NotFoundError") => break,
+                Err(e) => log::warn!("cloud: clearing this browser's copies: {e:?}"),
+            }
+        }
+    }
+    sign_out_now();
 }
 /// Signs another device out (this browser's own: as signing out here).
 pub fn revoke_session(id: &str, _: &mut App) {
@@ -517,7 +546,7 @@ pub fn revoke_session(id: &str, _: &mut App) {
     let path = format!("/v1/sessions/{id}");
     wasm_bindgen_futures::spawn_local(async move {
         let r = call("DELETE", &path, None).await.ok().and_then(|v| serde_json::from_value::<api::Revoked>(v).ok());
-        if r.is_some_and(|r| r.current) { return post("sign_out", |_| {}) }
+        if r.is_some_and(|r| r.current) { return forget_here().await }
         refresh_account();
     });
 }
