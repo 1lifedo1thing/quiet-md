@@ -1,11 +1,11 @@
 //! What the web client keeps of the person's own state across a reload, which the desktop keeps
 //! on disk: the settings folder (`Store::settings_dir`: 偏好设置, shortcuts, emoji, the window's
 //! settings, themes), which in the browser lives in memory outside the folders the sync worker
-//! keeps, and the window as it was left (the folders open in the sidebar, the page or folder in
-//! front). Both go to localStorage, a moment after they change; the settings come back before the
-//! app reads them, the window once its folders are listed.
-
+//! keeps, and the window as it was left (the folders open in the sidebar, the page, folder,
+//! settings page or trash in front). Both go to localStorage, a moment after they change; the
+//! settings come back before the app reads them, the window once its folders are listed.
 use crate::app::{View, Workspace};
+use crate::settings::Page;
 use fdl_core::vfs::{self, PathExt};
 use gpui::App;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ const WINDOW: &str = "quiet.window";
 /// The settings folder's files kept (text, all of them), and its themes.
 const NAMES: [&str; 4] = ["preferences.json", "shortcuts.json", "emoji.json", "settings.json"];
 const THEMES: &str = "themes";
+const PAGES: [Page; 8] = [Page::General, Page::Appearance, Page::Editing, Page::Shortcuts, Page::Sync, Page::Privacy, Page::Agents, Page::About];
 /// localStorage holds a few MB per site: a settings folder past this isn't kept.
 const MOST: usize = 1 << 20;
 
@@ -51,8 +52,11 @@ struct Window {
     #[serde(default)] folded_tops: Vec<String>,
     #[serde(default)] folded: [bool; 3],
     #[serde(default = "yes")] sidebar_open: bool,
-    /// "doc" with `current`, "folder" with `folder`; anything else opens as a first visit does.
+    /// "doc" with `current`, "folder" with `folder`, "settings" (on `page`) or "trash" over `from`
+    /// (what 返回 goes back to, "doc" or "folder"); anything else opens as a first visit does.
     #[serde(default)] view: String,
+    #[serde(default)] page: String,
+    #[serde(default)] from: String,
     #[serde(default)] current: Option<String>,
     #[serde(default)] folder: Option<String>,
 }
@@ -63,8 +67,10 @@ impl Window {
         let mut expanded: Vec<String> = w.expanded.iter().cloned().collect();
         let mut folded_tops: Vec<String> = w.folded_tops.iter().cloned().collect();
         expanded.sort(); folded_tops.sort();
-        let view = match w.view { View::Doc => "doc", View::Folder => "folder", _ => "" }.to_string();
-        Window { expanded, folded_tops, folded: w.folded, sidebar_open: w.sidebar_open, view, current: w.current.clone(), folder: w.folder_current.clone() }
+        let name = |v: View| match v { View::Doc => "doc", View::Folder => "folder", View::Settings => "settings", View::Trash => "trash", View::Default => "" }.to_string();
+        let page = if w.view == View::Settings { format!("{:?}", w.settings_page) } else { String::new() };
+        let from = if matches!(w.view, View::Settings | View::Trash) { name(w.settings_from) } else { String::new() };
+        Window { expanded, folded_tops, folded: w.folded, sidebar_open: w.sidebar_open, view: name(w.view), page, from, current: w.current.clone(), folder: w.folder_current.clone() }
     }
 }
 
@@ -109,9 +115,16 @@ pub fn tick(cx: &mut App) {
                 w.folded = saved.folded;
                 w.sidebar_open = saved.sidebar_open;
                 let has = |id: &str| w.entries.iter().any(|e| e.id == id);
-                match (saved.view.as_str(), saved.current, saved.folder) {
+                let over = matches!(saved.view.as_str(), "settings" | "trash");
+                // Settings and the trash open over the page 返回 goes back to.
+                match (if over { saved.from.as_str() } else { saved.view.as_str() }, saved.current, saved.folder) {
                     ("doc", Some(id), _) if has(&id) && w.current.as_deref() != Some(&id) => { w.try_open(&id, window, cx); }
                     ("folder", _, Some(id)) if has(&id) && w.folder_current.as_deref() != Some(&id) => { w.open_folder(&id, window, cx); }
+                    _ => {}
+                }
+                match saved.view.as_str() {
+                    "settings" => w.open_settings(PAGES.iter().copied().find(|p| format!("{p:?}") == saved.page).unwrap_or_default(), cx),
+                    "trash" => w.show_view(View::Trash, cx),
                     _ => {}
                 }
                 cx.notify();
