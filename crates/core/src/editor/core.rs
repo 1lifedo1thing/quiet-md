@@ -440,6 +440,9 @@ pub struct Core {
     /// Backspace at the start of the body merges the first paragraph into the
     /// title and moves the caret there (设置 › 退格键回到标题).
     pub backspace_to_title: bool,
+    /// A Markdown file: shortcuts for what only DocxXML keeps (heading
+    /// auto-numbering) leave the typed text as it is.
+    pub markdown: bool,
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
     /// becomes an equation once the caret leaves it (`equation_on_leave`).
     typed_in_equation: Option<Pos>,
@@ -480,6 +483,7 @@ impl Core {
             path_misses: Cell::new((0, 1)),
             notice: None,
             backspace_to_title: false,
+            markdown: false,
             typed_in_equation: None,
             group: EditGroup(None),
         }
@@ -3093,11 +3097,23 @@ impl Core {
             && num.bytes().all(|c| c.is_ascii_digit())
         {
             let n: u32 = num.parse().ok()?;
-            // On a heading, "1. " switches on heading auto-numbering instead.
+            // On a heading, "1. " switches on heading auto-numbering instead
+            // (not in Markdown, which can't keep it).
             if let BlockKind::Heading { level, .. } = cur {
-                return Some(BlockKind::Heading { level: *level, seq_auto: true });
+                return (!self.markdown).then_some(BlockKind::Heading { level: *level, seq_auto: true });
             }
             return Some(BlockKind::Ordered { seq: (n != 1).then_some(n) });
+        }
+        // "1.1. ", "1.1.1. " … on a heading switch auto-numbering on too and
+        // keep the heading's level; the depth comes from the levels the page
+        // uses, so missing outer headings fall back to its highest level.
+        if let BlockKind::Heading { level, .. } = cur
+            && !self.markdown
+            && let Some(num) = body.strip_suffix('.').or_else(|| body.strip_suffix('。'))
+            && num.contains('.')
+            && num.split('.').all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Some(BlockKind::Heading { level: *level, seq_auto: true });
         }
         if let Some(lang) = body.strip_prefix("```") {
             return code(lang);
@@ -4882,6 +4898,73 @@ mod tests {
         assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: false })));
         typed(&mut c, "1. ");
         assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: true })));
+    }
+
+    /// "1.1. ", "1.1.1. " … at a heading's start switch auto-numbering on at
+    /// any depth, keep the level and the text; elsewhere the prefix stays.
+    #[test]
+    fn multilevel_heading_shortcuts() {
+        for (level, prefix) in [(2u8, "1.1. "), (3, "1.1.1. "), (4, "1.1.1.1. "), (2, "1.1。 "), (2, "1．1． ")] {
+            let mut c = doc(&format!("<title>T</title><h{level}>内容</h{level}>"));
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: l, seq_auto: true }) if *l == level), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, "内容");
+            assert!(c.undo());
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { seq_auto: false, .. })));
+            assert_eq!(c.text_of(b).unwrap().text, format!("{prefix}内容"), "{prefix:?}");
+            assert!(c.undo());
+            assert_eq!(c.text_of(b).unwrap().text, "内容");
+        }
+        // Only headings trigger; a body paragraph keeps the prefix as typed.
+        for prefix in ["1.1. ", "1.1.1. ", "1..1. ", "1.1 ", "1.1.2 "] {
+            let mut c = doc("<title>T</title><p></p>");
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Text)), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, prefix);
+        }
+        // The single-level "1. " still turns a heading's numbering on.
+        let mut c = doc("<title>T</title><h2></h2>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "1. ");
+        assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: true })));
+    }
+
+    /// Markdown can't keep heading auto-numbering, so there "1. " and "1.1. "
+    /// stay as typed.
+    #[test]
+    fn markdown_headings_keep_typed_numbers() {
+        for prefix in ["1. ", "1.1. "] {
+            let mut c = doc("<title>T</title><h2></h2>");
+            c.markdown = true;
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, prefix);
+            assert!(matches!(c.kind_of(b), Some(BlockKind::Heading { level: 2, seq_auto: false })), "{prefix:?}");
+            assert_eq!(c.text_of(b).unwrap().text, prefix);
+        }
+    }
+
+    /// The numbers fall back to the highest heading level the page uses: one
+    /// auto-numbered h3 is "1.", while h2 + h4 are "1." and "1.1".
+    #[test]
+    fn multilevel_numbering_falls_back_to_the_used_levels() {
+        let mut c = doc("<title>T</title><h3></h3>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "1.1. ");
+        assert_eq!(heading_orders(&c.doc.blocks).get(&b).map(String::as_str), Some("1."));
+        let mut c = doc("<title>T</title><h2 seq=\"auto\"></h2><h4></h4>");
+        let ids: Vec<BlockId> = c.block_order(false).into_iter().filter(|id| matches!(c.kind_of(*id), Some(BlockKind::Heading { .. }))).collect();
+        c.sel = Selection::caret(Pos::new(ids[1], 0));
+        typed(&mut c, "1.1.1. ");
+        let orders = heading_orders(&c.doc.blocks);
+        assert_eq!(orders.get(&ids[0]).map(String::as_str), Some("1."));
+        assert_eq!(orders.get(&ids[1]).map(String::as_str), Some("1.1"), "{orders:?}");
     }
 
     #[test]
