@@ -345,7 +345,7 @@ pub fn show_file(path: &std::path::Path, save: Option<&str>) {
 }
 
 /// Fonts for the text system and, kept for good and shared, for the SVG renderer: it finds no
-/// system fonts in a browser, and a Mermaid diagram's labels are SVG text.
+/// system fonts in a browser (a Mermaid diagram the browser draws itself: `mermaid::browser`).
 fn add_fonts(fonts: Vec<Cow<'static, [u8]>>, cx: &mut App) {
     let kept: Vec<&'static [u8]> = fonts.into_iter().map(|f| &*Box::leak(f.into_owned().into_boxed_slice())).collect();
     if let Err(e) = cx.text_system().add_fonts(kept.iter().map(|f| Cow::Borrowed(*f)).collect()) { log::warn!("fonts: {e}") }

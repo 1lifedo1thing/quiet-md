@@ -195,7 +195,8 @@ pub fn devices(list: &[Session], on: &OnAct) -> Div {
 /// A folder removed from the cloud, kept 30 days: name, size, when, how long is left, and 找回.
 pub fn deleted_row(d: &DeletedLibrary, on: &OnAct) -> Div {
     let l = &d.library;
-    let left = (d.purge_at.saturating_sub(crate::time::now() * 1000) / 86_400_000).max(1);
+    // rounded up and capped: a folder removed just now has 30 days left, as the confirmation said, even with this clock a little behind the server
+    let left = d.purge_at.saturating_sub(crate::time::now_ms()).div_ceil(86_400_000).clamp(1, 30);
     let desc = format!("{} · {} · {}", size(l.bytes), crate::localized_format!("删除于 {}", "Removed {}", ago(d.deleted)),
         crate::localized_count!(left as usize, "{} 天后彻底删除", "deleted for good in {} day", "deleted for good in {} days", left));
     div().w_full().child(Item::new(l.name.clone()).description(Some(desc))

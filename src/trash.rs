@@ -105,12 +105,15 @@ pub(crate) fn empty_state(illus: &'static str, text: &'static str) -> Div {
 }
 
 impl Workspace {
-    /// Where a trashed page goes back to: its parent if that page is live.
+    /// Where a trashed page goes back to: its parent if that page is live, else the top-level
+    /// folder whose 回收站 holds it (its row's name, as the sidebar shows it).
     fn trash_location(&self, t: &TrashEntry) -> String {
-        t.parent
-            .as_ref()
-            .and_then(|p| self.entries.iter().find(|e| &e.id == p))
-            .map_or_else(|| crate::settings::label("我的文档"), |e| display_title(&e.title))
+        if let Some(e) = t.parent.as_ref().and_then(|p| self.entries.iter().find(|e| &e.id == p)) { return display_title(&e.title) }
+        let Some(key) = self.store.trash_top(&t.id) else { return crate::settings::label("我的文档") };
+        let row = crate::shared_store::top_row(&key);
+        self.entries.iter().find(|e| e.id == row).map(|e| display_title(&e.title))
+            .or_else(|| self.store.top_path(&key).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())))
+            .unwrap_or_else(|| crate::settings::label("我的文档"))
     }
 
     pub(crate) fn render_trash(&mut self, cx: &mut Context<Self>) -> AnyElement {

@@ -1174,7 +1174,11 @@ impl WebWindowInner {
             // Quiet: a file other than a picture (a PDF copied in the Finder) brings all of them
             // as files, put where the app reads them, as a drop does (files.rs), so they go in as
             // attachments; it used to be skipped, and the paste read what an earlier one brought.
-            let as_files = files.len() > image_files.len() && crate::files::has_sink();
+            // A picture copied as a file (in the Finder, the Explorer) has its own name, which a
+            // desktop paste keeps: it comes as a file too. A copied bitmap (a screenshot) is the
+            // browser's `image.png`, and stays an `Image`, named by the app as a desktop's is.
+            let named = |f: &web_sys::File| { let n = f.name().to_ascii_lowercase(); !n.is_empty() && !n.starts_with("image.") };
+            let as_files = (files.len() > image_files.len() || image_files.iter().any(|(_, f)| named(f))) && crate::files::has_sink();
 
             event.prevent_default();
             if text.is_none() && image_files.is_empty() && !as_files {

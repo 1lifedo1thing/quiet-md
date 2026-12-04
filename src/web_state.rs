@@ -2,7 +2,7 @@
 //! on disk: the settings folder (`Store::settings_dir`: 偏好设置, shortcuts, emoji, the window's
 //! settings, themes), which in the browser lives in memory outside the folders the sync worker
 //! keeps, and the window as it was left (the folders open in the sidebar, the page, folder,
-//! settings page or trash in front). Both go to localStorage, a moment after they change; the
+//! settings page or trash in front). Both go to localStorage a moment after they change, and as the page goes; the
 //! settings come back before the app reads them, the window once its folders are listed.
 use crate::app::{View, Workspace};
 use crate::settings::Page;
@@ -99,6 +99,13 @@ pub fn restore() {
         w.page = format!("{:?}", Page::Sync);
     }
     PENDING.with(|p| *p.borrow_mut() = w);
+}
+
+/// What changed kept now, not at the next look (the page is going: a reload right after folding
+/// a folder lost the fold).
+pub fn save_now(cx: &mut App) {
+    LAST_LOOK.with(|l| l.set(0.));
+    tick(cx);
 }
 
 /// Every tick (src/web.rs), at most once a second: the window put back once its folders are

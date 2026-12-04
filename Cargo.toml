@@ -80,7 +80,7 @@ futures = "0.3"
 uuid = { version = "1.28.0", features = ["v4", "js"] }
 sys-locale = { version = "0.3.2", features = ["js"] }
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "History", "PopStateEvent", "Window", "Navigator", "Location", "Document", "Element", "Request", "RequestInit", "Response", "Url", "UrlSearchParams", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "Storage", "Performance"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "History", "PopStateEvent", "Window", "Navigator", "Location", "Document", "Element", "Request", "RequestInit", "Response", "Url", "UrlSearchParams", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "Storage", "Performance", "HtmlImageElement", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "ImageData", "TextMetrics"] }
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 
@@ -101,6 +101,8 @@ objc = "0.2"
 # editor::text::tests drives the macOS text system directly.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_apple = { path = "vendor/zed/crates/gpui_apple", features = ["font-kit"] }
+# The web's text system (cosmic-text, no system fonts) for the formula fonts test (src/editor/math.rs).
+gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 
 # A window-less text system for the bundled emoji font test (src/editor/emoji.rs)
 # and the system font test (src/theme.rs).

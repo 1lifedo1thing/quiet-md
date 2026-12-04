@@ -115,7 +115,8 @@ pub fn state_line(f: &FolderSync) -> String {
             let line = if up { crate::localized_format!("正在上传 {} / {}", "Uploading {} of {}", a, b) } else { crate::localized_format!("正在下载 {} / {}", "Downloading {} of {}", a, b) };
             match bytes { Some((a, b)) if first && *b > 0 => format!("{line} · {}%", (*a as u128 * 100 / *b as u128).min(99)), _ => line }
         }
-        SyncState::Offline => tr("离线 · 联网后自动补传", "Offline · changes upload when you’re back online").to_string(),
+        // no network, or the service's own trouble (a 5xx): either way it passes and sync goes on
+        SyncState::Offline => tr("暂时连不上云端 · 改动稍后自动补传", "Can’t reach the cloud right now · changes upload automatically").to_string(),
         SyncState::Paused { done, total } => crate::localized_format!("已暂停 · {} / {}", "Paused · {} of {}", count(*done), count(*total)),
         SyncState::Attention(_) => tr("需要处理", "Needs attention").to_string(),
     };
@@ -193,7 +194,8 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
             vec![fix(tr("停止云同步", "Stop cloud sync"), Act::Toggle(key.clone(), false), false)],
         ),
         Reason::Local { message } => (crate::localized_format!("这台电脑读写不了这个文件夹：{}", "This folder can’t be read or written on this computer: {}", message), vec![again()]),
-        Reason::Other { message } => (crate::localized_format!("同步暂停了：{}", "Syncing paused: {}", message), vec![again()]),
+        // the server's own words aren't for people (they go to the log); it tries again by itself
+        Reason::Other { message } => { log::warn!("sync: {message}"); (tr("同步遇到问题，正在自动重试。", "Sync ran into a problem and keeps retrying on its own.").to_string(), vec![again()]) }
     }
 }
 

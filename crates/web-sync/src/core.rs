@@ -178,6 +178,9 @@ impl Worker {
             if top.file_name().is_some_and(|n| guides.iter().any(|g| n == *g)) { continue }
             out.extend(files_under(&top));
         }
+        // The person's files only: a library's own records (`.quiet/`: the devices' metadata, pins
+        // and order) mean nothing in a list or a zip, and come back from the cloud with a sign-in.
+        out.retain(|p| !p.components().any(|c| c.as_os_str() == fdl_core::store::INTERNAL));
         out.sort();
         out
     }
