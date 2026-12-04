@@ -199,14 +199,15 @@ fn cloud_main() {
         let late = late_assets();
         wasm_bindgen_futures::spawn_local({ let late = late.clone(); async move { let _ = late.await; } });
         let (booted, fonts) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
-        let empty = match booted {
-            Ok(b) => b.folders == 0,
+        let (empty, signed_in) = match booted {
+            Ok(b) => (b.folders == 0, b.signed_in),
             Err(e) => { skeleton_off(); status(&e); log::error!("{e}"); return }
         };
         fdl_core::vfs::journal(true);
-        // Nothing here yet (signed out, or no folder in the cloud): the guides, as a folder of this
-        // browser, so the app opens on something to read and try.
-        if empty || crate::cloud::web::guides_partial() {
+        crate::cloud::web::editing();
+        // Nothing here yet and signed out: the guides, as a folder of this browser, so the app
+        // opens on something to read and try (signed in, the account's folders are the start).
+        if !signed_in && (empty || crate::cloud::web::guides_partial()) {
             if let Err(e) = late.await { log::warn!("{e}") }
             if let Err(e) = crate::cloud::web::seed_guides(settings::prefs().lang() == settings::Lang::Zh) { log::warn!("guides: {e}") }
         }

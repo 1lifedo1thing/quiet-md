@@ -518,7 +518,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 ```
 
 - **页面**：`web/cloud.html` + `boot.js` 设 `QUIET_CLOUD`，`src/web.rs` 走 `cloud_main`：先起 Worker、拿到全部文件再开窗口。`src/cloud/web.rs` 和 `desktop.rs` 提供同一组函数（`Cloud::*` 经 `backend::` 调用），设置 › 同步、侧栏图标、冲突提示条、版本历史都是桌面的代码。侧栏左下角的「设置」换成账号行，照 shadcn 的 NavUser（sidebar-07）：头像（Google 头像，经浏览器 fetch 取，取不到显示首字母）、名字压在邮箱上、右边上下箭头；点开的菜单挂在这一行量得的边界上（上方、左对齐、间距 4，放不下翻面），和行一样宽、至少 224，顶部重复头像 / 名字 / 邮箱，下面是 设置 / 账号 / 退出登录，再点这一行收起。没登录时整行就是「登录」一个动作（人形图标 + 登录），点了去 Google 登录；两种状态行高相同，切换时不跳。
-- **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`。只在这个浏览器里的文件夹在 `/Local/<名字>`（key `local-<名字>`），Worker 一样存进 OPFS，从不同步；第一次打开时既没登录也没有云端文件夹，就在这里放一份开始指南（`seed_guides`）。`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
+- **库的位置**：内存 vfs 的 `/Cloud/<库名>`（重名加「 (2)」），key 就是库 id，写进 `folders.json`。只在这个浏览器里的文件夹在 `/Local/<名字>`（key `local-<名字>`），Worker 一样存进 OPFS，从不同步；没登录、这里也什么都没有时，在这里放一份开始指南（`seed_guides`，只是欢迎用的填充内容）；一登录就移除（`drop_guides`，经 Worker 删掉 OPFS 里的副本），登录后只显示账号自己的文件夹（用户 2026-12-04 定）。`top_folders::set_web_listed()` 让 wasm 也读这份列表，`follow_folder_list` 照常跟随。
 - **Worker**：`crates/web-sync` 单独一个 crate（cdylib），绑定 `QuietSync`。`core.rs` 的 `Worker` 是不依赖浏览器的逻辑，有原生测试（假服务端 + 桌面同库互改）。
 - **首次下载分步**：`sync` 带时间预算（约 3 秒），引擎在批与批之间问 `Options::stop`，到点就把已下的落定、返回 `more`；脚本写进 OPFS、发给页面，再排下一步（小库优先），页面的编辑可以插队。刷新后从 OPFS 读回的文件带着原来的修改时间，库链接按 `merge: true` 处理，接着下、不重复下载。进度（文件数、字节数）在 `sync` 进行中就 post 给页面：侧栏显示「云朵向下」图标，提示和设置 › 同步写「正在下载 n / 总数 · 百分比」，进度条按字节走。首次遍历目录按层用 `/v1/objects/batch` 一次取一层；服务端 batch 同时读 R2（按大小截到 16 MB）。
 

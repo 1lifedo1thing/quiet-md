@@ -159,7 +159,7 @@ fn go(url: &str) { if let Some(w) = web_sys::window() { let _ = w.location().set
 
 /// What the page starts with, once the worker has the libraries ready: whether anything is
 /// here to open (cloud libraries or folders of this browser).
-pub struct Booted { pub folders: usize }
+pub struct Booted { pub folders: usize, pub signed_in: bool }
 
 /// Starts the worker and waits until the libraries are here (from OPFS, or downloaded):
 /// their files are in memory and listed in `folders.json`.
@@ -204,7 +204,7 @@ pub async fn boot() -> Result<Booted, String> {
             "ready" => {
                 handle(&msg);
                 let n = PAGE.with(|p| p.borrow().opened.len()) + local_folders().len();
-                return Ok(Booted { folders: n });
+                return Ok(Booted { folders: n, signed_in: PAGE.with(|p| p.borrow().user.is_some()) });
             }
             "progress" => status_text(&get(&msg, "text").as_string().unwrap_or_default()),
             "fatal" => return Err(get(&msg, "message").as_string().unwrap_or_default()),
@@ -256,6 +256,8 @@ fn handle(msg: &JsValue) {
                 }
                 p.status_changed = true;
             });
+            // The service says who is signed in (not the name kept from last time).
+            if json::<User>(&get(msg, "user")).is_some() && !get(msg, "signed_out").is_truthy() { drop_guides() }
         }
         "fetching" => {
             let ids: Array = get(msg, "ids").unchecked_into();
@@ -308,6 +310,29 @@ pub fn seed_guides(chinese: bool) -> anyhow::Result<()> {
     let opened = PAGE.with(|p| p.borrow().opened.clone());
     list_folders(&opened);
     Ok(())
+}
+
+thread_local! { static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// The app is up and what it changes goes to the worker (src/web.rs, after the journal is on):
+/// signed in, the guides go.
+pub fn editing() {
+    EDITING.with(|e| e.set(true));
+    if PAGE.with(|p| p.borrow().user.is_some()) { drop_guides() }
+}
+
+/// Signed in, the guides (only welcome filler for a first visit) leave this browser: the
+/// account's own folders are what it opens on. Removed through the worker, so a reload doesn't
+/// bring them back; seeded again only for a visit signed out with nothing here.
+fn drop_guides() {
+    if !EDITING.with(|e| e.get()) { return }
+    let mut gone = false;
+    for n in [false, true].map(fdl_core::guides::folder_name) {
+        let r = Path::new(LOCAL_ROOT).join(n);
+        if r.fs_exists() { let _ = vfs::remove_dir_all(&r); gone = true }
+        if guides_mark(n).fs_exists() { let _ = vfs::remove_file(guides_mark(n)); gone = true }
+    }
+    if gone { let opened = PAGE.with(|p| p.borrow().opened.clone()); list_folders(&opened); }
 }
 
 fn guides_mark(name: &str) -> PathBuf { Path::new(LOCAL_ROOT).join(format!(".whole-{name}")) }
