@@ -2376,6 +2376,27 @@ impl Render for Workspace {
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
         let history = self.render_history(cx);
+        // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
+        // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
+        // A window listener rather than a mouse handler on the root, whose `is_hovered` a child over
+        // the pointer (the board's canvas, a toolbar) would hide; its own hitbox, drawn over the page
+        // and under the menus and dialogs, is hidden only by a layer that takes the pointer (a
+        // dialog's scrim, a menu), so a press there leaves the page behind alone, as does any press
+        // while a layer holds the keys (`layer_open`: that one only closes a menu). A fixed input,
+        // as in a browser: the keys stay customizable in Settings.
+        let nav_mouse = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), {
+            let view = cx.entity().downgrade();
+            move |_, hitbox: Hitbox, window, _| {
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && hitbox.is_hovered(window)
+                        && let Some(dir) = crate::nav_history::dir_for(ev.button) {
+                        // taken whole: the press would otherwise go on to focus the page it
+                        // was over, which `go` just replaced, leaving the keys with nobody
+                        let _ = view.update(cx, |w, cx| if !w.layer_open(window) { w.go(dir, window, cx); window.prevent_default(); cx.stop_propagation(); });
+                    }
+                });
+            }
+        }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
         self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some(), window, cx);
         let confirm = self.render_confirm(cx);
@@ -2630,6 +2651,7 @@ impl Render for Workspace {
             }))
             .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus).when(inset_top + inset_bottom > 0., |d| d.pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom }))).child(s)))
             .child(note)
+            .child(nav_mouse)
             .children(resize)
             // 专注模式: the caption buttons come and go with the top strip
             .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
