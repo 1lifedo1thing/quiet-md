@@ -6,6 +6,12 @@
 // engine changes is written there, and everything is read back at start),
 // timers for when to sync, and a WebSocket per library for other devices.
 //
+// A first download comes in steps of about three seconds (the engine stops between its batches):
+// after each, what came goes into OPFS (a reload goes on from there, fetching nothing twice) and
+// to the page (the folder fills as it comes), and the page's edits have their turn. The smaller
+// libraries go first, so a big one doesn't keep the others empty; progress goes to the page
+// while a step runs.
+//
 // When a library syncs, as on the desktop (src/cloud/runtime.rs): 1.5 s after
 // the page's edits stop (at most 30 s after the first); when the live feed says
 // another device moved the head (polling every 60 s while it's down); when the
@@ -15,7 +21,7 @@
 
 import init, { QuietSync, seed, seed_dir } from "./quiet_sync.js";
 
-const QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
+const STEP = 3000, QUIET = 1500, MOST = 30_000, POLL = 60_000, FULL = 3_600_000, PING = 45_000, MAX_BACKOFF = 300_000;
 /** The copies' folder in OPFS. */
 const ROOT = "quiet";
 
@@ -26,6 +32,9 @@ let account = null;      // {user, usage, libraries}
 let signedOut = false;   // no session: the copies here open, nothing syncs
 let stale = false;       // the session ended with an account's copies here: they go once the person says (expired())
 const libs = new Map();  // id → { first, last, timer, retry, busy, again, ws, backoff, polled }
+const queue = [];        // libraries with a first download to go on with, the smallest first
+const fetching = new Set(); // libraries the page shows loading until their first step
+let stepping = false;    // a step is waiting its turn
 let chain = Promise.resolve();
 
 /** One thing at a time: wasm calls block, OPFS writes wait their turn. */
@@ -119,6 +128,7 @@ async function handle(m) {
     case "open": return openLibrary(m.library);
     case "close": {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
+      unqueue(m.id);
       w.close(m.id); await flush(); return status();
     }
     case "sign_out": return forget();
@@ -137,6 +147,7 @@ const ids = (id) => (id ? [id] : [...libs.keys()]);
 async function forget() {
   for (const s of libs.values()) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); }
   libs.clear();
+  queue.length = 0;
   w.forget_all();
   w.take();
   if (opfs) { try { const root = await navigator.storage.getDirectory(); await root.removeEntry(ROOT, { recursive: true }); } catch {} }
@@ -173,6 +184,7 @@ async function request(m) {
     else if (m.op === "remove") {
       const r = JSON.parse(w.remove(a)); if (r.error) throw new Error(r.error.message);
       const s = libs.get(a); if (s) { stopLive(s); libs.delete(a); }
+      unqueue(a);
       await flush(); await refreshAccount(); status(); value = true;
     } else throw new Error(`no such request ${m.op}`);
     reply(true, value);
@@ -216,12 +228,9 @@ async function start(requested) {
   if (!ready) open_window(false);
   else status(signedOut ? { signed_out: true } : {});
   if (signedOut) return expired();
-  for (const o of fresh) { await sync(o.id, false); post({ t: "fetched", id: o.id }); }
-  for (const o of JSON.parse(w.opened())) {
-    const s = lib(o.id);
-    if (!fresh.some((f) => f.id === o.id)) await sync(o.id, false);
-    live(o.id, s);
-  }
+  for (const o of fresh) fetching.add(o.id);
+  // Each library's first sync a step at a time, the smallest first (enqueue sorts them).
+  for (const o of JSON.parse(w.opened())) { live(o.id, lib(o.id)); enqueue(o.id); }
   setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
 }
 
@@ -238,8 +247,8 @@ async function openLibrary(id) {
   const r = JSON.parse(w.open(JSON.stringify(l)));
   if (!r.opened) return;
   status();
-  await sync(l.id, false);
   live(l.id, lib(l.id));
+  enqueue(l.id);
 }
 
 async function refreshAccount() {
@@ -265,18 +274,40 @@ function edited(id) {
   s.timer = setTimeout(() => later(() => sync(id, true)), Math.max(0, Math.min(s.last + QUIET, s.first + MOST) - now));
 }
 
-/** One sync of `id`; `edit`: only edits here since the last (the head is taken to be where it was). */
+/**
+ * One sync of `id`; `edit`: only edits here since the last (the head is taken to be where it was).
+ * A first download stops after a step (`more`): it is queued to go on, after the smaller libraries'.
+ */
 async function sync(id, edit, quiet = false) {
   if (signedOut) return;
   const s = lib(id);
   clearTimeout(s.timer); clearTimeout(s.retry);
   s.first = s.last = 0;
-  const r = JSON.parse(w.sync(id, edit));
+  const r = JSON.parse(w.sync(id, edit, STEP, (state) => post({ t: "state", id, state })));
   await flush();
+  if (fetching.delete(id)) post({ t: "fetched", id });
   if (r.signed_out) return expired();
+  if (r.more) enqueue(id);
   if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
   if (!quiet || ready) status();
+  return r;
 }
+
+const size = (id) => account?.libraries.find((l) => l.id === id)?.bytes ?? 0;
+
+function enqueue(id) {
+  if (!queue.includes(id)) { queue.push(id); queue.sort((a, b) => size(a) - size(b)); }
+  if (stepping) return;
+  stepping = true;
+  later(async () => {
+    stepping = false;
+    const next = queue.shift();
+    if (next && libs.has(next)) await sync(next, false);
+    if (queue.length) enqueue(queue[0]);
+  });
+}
+
+function unqueue(id) { const i = queue.indexOf(id); if (i >= 0) queue.splice(i, 1); fetching.delete(id); }
 
 // ---- Other devices: the live feed (same origin, so the cookie goes along).
 

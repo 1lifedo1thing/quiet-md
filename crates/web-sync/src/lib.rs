@@ -119,8 +119,20 @@ mod bind {
 
         pub fn ack(&mut self, ver: f64) { self.w.ack(ver as u64) }
 
-        /// `{state, retry_in, signed_out, changed}`.
-        pub fn sync(&mut self, id: &str, edit: bool) -> String { serde_json::to_string(&self.w.sync(id, edit)).expect("encodes") }
+        /// `{state, retry_in, signed_out, changed, more}`. A first download stops after about `budget` ms
+        /// (`more`: keep what came, then sync again); meanwhile `progress(state)` hears how it goes,
+        /// ten times a second at most (JSON, as `states()` has it).
+        pub fn sync(&mut self, id: &str, edit: bool, budget: Option<f64>, progress: &js_sys::Function) -> String {
+            let last = std::cell::Cell::new(0.0);
+            let on = |s: &fdl_core::remote::cloud::status::SyncState| {
+                let t = js_sys::Date::now();
+                let end = matches!(s, fdl_core::remote::cloud::status::SyncState::Syncing { done, total, .. } if done >= total);
+                if t - last.get() < 100.0 && !end { return }
+                last.set(t);
+                let _ = progress.call1(&JsValue::NULL, &serde_json::to_string(s).expect("encodes").into());
+            };
+            serde_json::to_string(&self.w.sync(id, edit, budget.map(|b| b as u64), &on)).expect("encodes")
+        }
 
         pub fn states(&self) -> String { serde_json::to_string(&self.w.states).expect("encodes") }
 

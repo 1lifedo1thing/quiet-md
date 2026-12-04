@@ -437,17 +437,20 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     remote.prime_head(head.clone());
     // A first download (or one cut short, its files here already): how much is coming, for the progress,
     // which each file taken moves on.
+    // The bar goes by bytes, the words by files.
     let first_total = match &head {
         Some(h) if state.commit.is_none() && (pending.is_empty() || link.merge) => {
-            let total = remote.tree(h)?.iter().filter(|e| engine::synced(&e.path)).count() as u64;
-            progress(Phase::FirstDownload, (pending.len() as u64).min(total), total, None);
-            Some(total)
+            let tree: Vec<_> = remote.tree(h)?.into_iter().filter(|e| engine::synced(&e.path)).collect();
+            let (total, all) = (tree.len() as u64, tree.iter().map(|e| e.size).sum::<u64>());
+            progress(Phase::FirstDownload, (pending.len() as u64).min(total), total, Some((bytes.min(all), all)));
+            Some((total, all))
         }
         _ => None,
     };
     let here = pending.len() as u64;
-    let on_file = |n: u64| if let Some(total) = first_total { progress(Phase::FirstDownload, (here + n).min(total), total, None) };
+    let on_file = |n: u64, b: u64| if let Some((total, all)) = first_total { progress(Phase::FirstDownload, (here + n).min(total), total, Some(((bytes + b).min(all), all))) };
     if first_total.is_some() { o.on_file = Some(&on_file) }
+    o.stop = Some(paused);
     // Batches only up to an empty or known remote: a first sync into files already there merges in one go.
     let batched = !small && (head.is_none() || state.commit.is_some());
     let mut all = Outcome::default();
@@ -479,6 +482,7 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
         progress(Phase::FirstUpload, 0, here, Some((0, bytes)));
     }
     let mut out = engine::sync(folder, &remote, &dir, &o)?;
+    if out.stopped { return Ok((Done::Paused { done: here + out.downloaded.len() as u64, total: first_total.map_or(0, |t| t.0) }, out)) }
     // Nothing went up, so the assumed head was never checked: ask, and sync from it
     // (that first pass changed nothing here: with the head where it was, there is nothing to take).
     if assumed && out.commit.is_none() && !out.needs_choice {

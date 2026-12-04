@@ -258,28 +258,32 @@ async function getObject(req: Request, env: Env, who: Who, account: AccountStub,
 /** Many objects in one response, up to MAX_BATCH_BYTES; what's left out is asked for again. */
 async function batch(env: Env, who: Who, account: AccountStub, shas: string[]): Promise<Response> {
   const small = new Map((await account.getSmall(shas)).map((o) => [o.sha, [o.kind, new Uint8Array(o.bytes)] as const]));
-  const out: [string, Kind, Uint8Array][] = [];
-  let size = 0;
-  // Each blob is one R2 read; stay well inside a request's subrequest budget. They are read eight
-  // at a time (one after another, a first download waited 3 s on 32 of them), in order.
+  // Each blob is one R2 read; stay well inside a request's subrequest budget. All of them are
+  // asked for at once (eight at a time, one after another, a first download of 450 MB waited
+  // 13–22 s a request); their sizes say which fit, in order, and those are read together, the
+  // rest let go unread (so at most a batch's bytes are held).
   const blobs = shas.filter((s) => !small.has(s)).slice(0, 32);
-  const read = new Map<string, Promise<Uint8Array<ArrayBuffer> | null>>();
-  const fetchWave = (from: number) => { for (const s of blobs.slice(from, from + 8)) read.set(s, env.OBJECTS.get(blobKey(who.user, s)).then((o) => o ? o.arrayBuffer().then((b) => new Uint8Array(b)) : null)); };
-  let waved = 0, reads = 0;
+  const heads = new Map(blobs.map((s) => [s, env.OBJECTS.get(blobKey(who.user, s)).catch(() => null)] as const));
+  const take: [string, Kind, Uint8Array | R2ObjectBody][] = [];
+  let size = 0;
   for (const s of shas) {
-    let got: readonly [Kind, Uint8Array] | undefined = small.get(s);
-    if (!got) {
-      if (reads >= blobs.length) break;
-      if (reads === waved) { fetchWave(waved); waved += 8; }
-      reads++;
-      const b = await read.get(s)!;
-      if (!b) continue;
-      got = ["blob", b];
+    const got = small.get(s);
+    let item: [string, Kind, Uint8Array | R2ObjectBody], n: number;
+    if (got) { item = [s, got[0], got[1]]; n = got[1].length; }
+    else {
+      const h = heads.get(s);
+      if (!h) break;
+      const o = await h;
+      if (!o) continue;
+      item = [s, "blob", o]; n = o.size;
     }
-    if (size > 0 && size + got[1].length > P.max_batch_bytes) break;
-    size += got[1].length;
-    out.push([s, got[0], got[1]]);
+    if (size > 0 && size + n > P.max_batch_bytes) break;
+    size += n;
+    take.push(item);
   }
+  const taken = new Set(take.map(([s]) => s));
+  for (const [s, h] of heads) if (!taken.has(s)) h.then((o) => o?.body.cancel()).catch(() => {});
+  const out: [string, Kind, Uint8Array][] = await Promise.all(take.map(async ([s, k, b]): Promise<[string, Kind, Uint8Array]> => [s, k, b instanceof Uint8Array ? b : new Uint8Array(await b.arrayBuffer())]));
   return new Response(encodeBatch(out), { headers: { "Content-Type": "application/octet-stream" } });
 }
 

@@ -201,6 +201,11 @@ fn handle(msg: &JsValue) {
             let ids: Array = get(msg, "ids").unchecked_into();
             PAGE.with(|p| p.borrow_mut().fetching.extend(ids.iter().filter_map(|i| i.as_string())));
         }
+        // How a first download goes, while the worker is busy with it.
+        "state" => PAGE.with(|p| {
+            let mut p = p.borrow_mut();
+            if let (Some(id), Some(s)) = (get(msg, "id").as_string(), json::<SyncState>(&get(msg, "state"))) { p.states.insert(id, s); p.status_changed = true; }
+        }),
         "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;

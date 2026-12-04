@@ -413,8 +413,12 @@ pub struct Options<'a> {
     /// Where theirs goes when set (cloud sync, cloud-sync.md §6.5): a record
     /// kept off the folder, instead of a conflict copy next to the file.
     pub record_conflict: Option<&'a dyn Fn(&Found) -> Result<()>>,
-    /// Told how many files this round has taken from the remote so far (a first download's progress).
-    pub on_file: Option<&'a dyn Fn(u64)>,
+    /// Told how many files, and bytes, this round has taken from the remote so far (a first download's progress).
+    pub on_file: Option<&'a dyn Fn(u64, u64)>,
+    /// Asked between a first download's batches: true ends the round there, what came settled
+    /// and the rest left for the next sync ([`Outcome::stopped`]; the person paused, or the web
+    /// worker taking a moment to keep what came).
+    pub stop: Option<&'a dyn Fn() -> bool>,
     /// Set: the push goes in small requests, this told after each (a first upload's progress).
     pub on_sent: Option<&'a dyn Fn(super::Sent)>,
 }
@@ -423,7 +427,7 @@ impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, on_sent: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None }
     }
 }
 
@@ -449,6 +453,8 @@ pub struct Outcome {
     pub commit: Option<Sha>,
     /// First sync, both sides have files: nothing was done, see [`First::Ask`].
     pub needs_choice: bool,
+    /// A first download ended early by [`Options::stop`]: what came is settled, nothing went up.
+    pub stopped: bool,
 }
 
 /// Pull, merge, push: one sync of `folder` with `remote`, remembering in `dir`.
@@ -579,8 +585,14 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // Files whose conflict this round settled by keeping ours (for the commit's trailers).
     let mut kept: Vec<String> = vec![];
     let overwritten = std::cell::OnceCell::new();
-    let mut written = 0u64;
+    let (mut written, mut written_bytes) = (0u64, 0u64);
     for (i, (p, act)) in acts.into_iter().enumerate() {
+        // Between batches (none in hand), with something taken: stop here if asked, the next sync goes on.
+        if written > 0 && known.is_empty() && matches!(act, Act::Take(Some(_))) && o.stop.is_some_and(|f| f()) {
+            settle(state)?;
+            out.stopped = true;
+            return Ok(())
+        }
         if let Some((shas, paths)) = batches.remove(&i) {
             settle(state)?;
             known.extend(remote.blobs(&shas)?);
@@ -590,7 +602,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         match act {
             Act::Take(Some(sha)) => {
                 written += 1;
-                if let Some(f) = o.on_file { f(written) }
+                written_bytes += sizes.get(&sha).copied().unwrap_or(0);
+                if let Some(f) = o.on_file { f(written, written_bytes) }
                 // Not kept as a base nor compared: straight to the file, as it comes.
                 if !known.contains_key(&sha) && !o.merger.mergeable(&p) && !(o.record_conflict.is_some() && state.mine.contains_key(&p)) {
                     folder.write_parts(&p, &mut |put| remote.blob_parts(&sha, put))?;

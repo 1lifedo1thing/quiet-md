@@ -15,7 +15,7 @@ use fdl_core::merge_file::{self, FileMerge, Kind};
 use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
 use fdl_core::remote::cloud::conflict;
 use fdl_core::remote::cloud::local::{self, Api, Device, Done, Home, Link, Run};
-use fdl_core::remote::cloud::status::SyncState;
+use fdl_core::remote::cloud::status::{Phase, SyncState};
 use fdl_core::remote::cloud::{QuietCloud, now};
 use fdl_core::remote::engine::{Dir, Folder, Local, Outcome};
 use fdl_core::remote::{Error, Http, Result, SyncRemote};
@@ -48,6 +48,8 @@ pub struct Synced {
     pub signed_out: bool,
     /// Files this sync wrote into the folder, for the page.
     pub changed: usize,
+    /// A first download stopped at its time (`budget`): what came is to be kept, then sync again.
+    pub more: bool,
 }
 
 pub struct Worker {
@@ -121,7 +123,7 @@ impl Worker {
         let path = (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
             .find(|p| !p.fs_exists() && !self.opened.iter().any(|o| &o.path == p)).expect("a free name");
         vfs::create_dir_all(&path).map_err(other)?;
-        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: false, paused: false };
+        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: true, paused: false };
         self.home.update(|c| { c.folders.retain(|l| l.key != lib.id); c.folders.push(link) })?;
         let o = Opened { id: lib.id.clone(), name: lib.name.clone(), path };
         self.opened.push(o.clone());
@@ -254,9 +256,28 @@ impl Worker {
     }
 
     /// One sync of library `id` (`edit`: right after edits here, one request when nothing moved).
-    pub fn sync(&mut self, id: &str, edit: bool) -> Synced {
+    /// A first download stops after about `budget` ms (`more`), so the script can keep what came
+    /// in OPFS (a reload goes on from there) and let other libraries and the page's edits have a
+    /// turn; `progress` hears how it goes meanwhile (the script posts it to the page).
+    pub fn sync(&mut self, id: &str, edit: bool, budget: Option<u64>, progress: &dyn Fn(&SyncState)) -> Synced {
         let prev = self.states.get(id).cloned().unwrap_or_default();
-        let r = self.sync_inner(id, edit);
+        let last = RefCell::new(None);
+        let started = now();
+        let stop = || budget.is_some_and(|b| now() >= started + b);
+        let on = |phase: Phase, done: u64, total: u64, bytes: Option<(u64, u64)>| {
+            if total == 0 || phase != Phase::FirstDownload { return }
+            let s = SyncState::Syncing { phase, done, total, bytes };
+            progress(&s);
+            *last.borrow_mut() = Some(s);
+        };
+        let r = self.sync_inner(id, edit, &stop, &on);
+        // Stopped at its time: still downloading, as far as it got.
+        if let Ok(((Done::Paused { .. }, _), n)) = &r {
+            let state = last.into_inner().unwrap_or(SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None });
+            self.failures.insert(id.into(), 0);
+            self.states.insert(id.into(), state.clone());
+            return Synced { state, retry_in: None, signed_out: false, changed: *n, more: true }
+        }
         let failures = self.failures.entry(id.into()).or_default();
         let retry_in = match &r { Ok(_) => { *failures = 0; None } Err(e) => { *failures += 1; local::retry_at(e, *failures).map(|t| t.saturating_sub(now())) } };
         let signed_out = matches!(r, Err(Error::Auth(_)));
@@ -265,14 +286,18 @@ impl Worker {
         let state = match (&state, prev) { (SyncState::Attention(fdl_core::remote::cloud::status::Reason::Other { .. }), p) if *failures < 3 && !matches!(p, SyncState::Off) => p, (s, _) => s.clone() };
         self.home.set_last_state(id, &state);
         self.states.insert(id.into(), state.clone());
-        Synced { state, retry_in, signed_out, changed }
+        Synced { state, retry_in, signed_out, changed, more: false }
     }
 
-    fn sync_inner(&mut self, id: &str, edit: bool) -> Result<((Done, Outcome), usize)> {
-        let link = self.home.load().link(id).cloned().ok_or_else(|| Error::NotFound(format!("{id} isn't open here")))?;
+    fn sync_inner(&mut self, id: &str, edit: bool, stop: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<((Done, Outcome), usize)> {
+        let mut link = self.home.load().link(id).cloned().ok_or_else(|| Error::NotFound(format!("{id} isn't open here")))?;
+        // The folder is Quiet's own, made empty for the library: files in it before the first sync
+        // finished are a download cut short (a reload) or edits made meanwhile, put together with
+        // the library (libraries opened before this was so are linked with `merge: false`).
+        link.merge = true;
         let dir = Dir(link.path.clone());
         let folder = Noting { dir: &dir, before: RefCell::default() };
-        let r = { let run = self.run()?; local::sync_in(&run, &link, &folder, edit, &|| false, &|_, _, _, _| {}) };
+        let r = { let run = self.run()?; local::sync_in(&run, &link, &folder, edit, stop, progress) };
         // Whatever went in, even if the sync failed after writing: each write a new generation.
         let before = folder.before.into_inner();
         let n = before.len();

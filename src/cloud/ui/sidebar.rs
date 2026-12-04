@@ -1,7 +1,7 @@
 //! The 12pt mark right of a synced top-level folder's name in the sidebar: none when it is up to
-//! date (the name's tooltip says 已同步 · time), a thin ring turning while it syncs, a cloud with a
-//! slash offline, an amber dot when it needs the person; a click on the dot explains, with the
-//! one thing to do.
+//! date (the name's tooltip says 已同步 · time), a thin ring turning while it syncs (a cloud with an
+//! arrow down on a first download), a cloud with a slash offline, an amber dot when it needs the
+//! person; a click on the dot explains, with the one thing to do.
 
 use super::*;
 use crate::design::{Notice, Popover, Spinner, StatusDot, color, icon};
@@ -21,6 +21,8 @@ pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) 
     let slot = || div().id(id.clone()).size(px(SLOT)).flex_none().flex().items_center().justify_center();
     let line = state_line(f);
     Some(match &f.state {
+        // A first download: the folder fills as it comes; the tooltip says how far.
+        SyncState::Syncing { phase: Phase::FirstDownload, .. } => slot().child(icon("cloud-download", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
         SyncState::Syncing { .. } => slot().child(Spinner::new(12.).id(SharedString::from(format!("{id}-spin")))).tip(&line, None).into_any_element(),
         SyncState::Paused { .. } => slot().child(icon("sync-ring", 12., color::muted_foreground())).tip(&line, None).into_any_element(),
         SyncState::Offline => slot().child(icon("cloud-slash", 12., color::muted_foreground())).tip(&line, None).into_any_element(),

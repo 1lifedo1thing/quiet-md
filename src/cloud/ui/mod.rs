@@ -105,9 +105,12 @@ pub fn state_line(f: &FolderSync) -> String {
         SyncState::Syncing { phase: Phase::Uploading | Phase::FirstUpload, total: 0, bytes: None, .. } => tr("正在上传…", "Uploading…").to_string(),
         SyncState::Syncing { phase, done, total, bytes } => {
             let up = matches!(phase, Phase::Uploading | Phase::FirstUpload);
-            // An upload counts files (the bar goes by bytes); a download of large files counts bytes.
-            let (a, b) = match bytes { Some((a, b)) if !up => (size(*a), size(*b)), _ => (count(*done), count(*total)) };
-            if up { crate::localized_format!("正在上传 {} / {}", "Uploading {} of {}", a, b) } else { crate::localized_format!("正在下载 {} / {}", "Downloading {} of {}", a, b) }
+            // A first upload or download counts files, and says how far by bytes (the bar's);
+            // a download of one large file counts bytes.
+            let first = matches!(phase, Phase::FirstUpload | Phase::FirstDownload);
+            let (a, b) = match bytes { Some((a, b)) if !up && !first => (size(*a), size(*b)), _ => (count(*done), count(*total)) };
+            let line = if up { crate::localized_format!("正在上传 {} / {}", "Uploading {} of {}", a, b) } else { crate::localized_format!("正在下载 {} / {}", "Downloading {} of {}", a, b) };
+            match bytes { Some((a, b)) if first && *b > 0 => format!("{line} · {}%", (*a as u128 * 100 / *b as u128).min(99)), _ => line }
         }
         SyncState::Offline => tr("离线 · 联网后自动补传", "Offline · changes upload when you’re back online").to_string(),
         SyncState::Paused { done, total } => crate::localized_format!("已暂停 · {} / {}", "Paused · {} of {}", count(*done), count(*total)),
