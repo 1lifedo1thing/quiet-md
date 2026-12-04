@@ -1406,6 +1406,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("添加…", "Ekle…"),
     ("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Bilgisayarınızdaki bir klasörü yerinde kullanır, dosyalarını doğrudan düzenler ve kenar çubuğunda gösterir; yenisi için seçim penceresinde oluşturun."),
     ("添加到侧栏", "Kenar Çubuğuna Ekle"),
+    ("改的是磁盘上的文件夹", "Diskteki klasörü yeniden adlandırır"),
     ("这个文件夹保持原名", "Bu klasör adını korur"),
     ("{} 天后自动删除", "{|one:# gün sonra sil|other:# gün sonra sil}"),
     ("{} 天后", "{|one:# gün sonra|other:# gün sonra}"),

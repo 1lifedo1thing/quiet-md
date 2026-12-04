@@ -1458,6 +1458,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("请输入文件夹名", "Nhập tên thư mục"),
     ("改名需要这个文件夹的写入权限", "Đổi tên cần quyền ghi vào thư mục này"),
     ("这个文件夹的名字是固定的", "Tên của thư mục này cố định"),
+    ("改的是磁盘上的文件夹", "Đổi tên thư mục trên ổ đĩa"),
     ("这个文件夹保持原名", "Thư mục này giữ nguyên tên"),
     ("已原位打开「{}」", "Đã mở “{}” tại chỗ"),
     ("打印和导出 PDF 需要 macOS 或 Windows", "In và xuất PDF cần macOS hoặc Windows"),

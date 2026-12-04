@@ -1395,6 +1395,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("添加…", "Añadir…"),
     ("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Usa una carpeta de tu ordenador donde está, editando sus archivos directamente, y la muestra en la barra lateral; para una nueva, créala en la ventana de selección."),
     ("添加到侧栏", "Añadir a la barra lateral"),
+    ("改的是磁盘上的文件夹", "Cambia el nombre de la carpeta en el disco"),
     ("这个文件夹保持原名", "Esta carpeta conserva su nombre"),
     ("{} 天后自动删除", "{|one:Eliminar tras # día|other:Eliminar tras # días}"),
     ("{} 天后", "{|one:Tras # día|other:Tras # días}"),
