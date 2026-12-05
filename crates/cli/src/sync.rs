@@ -196,7 +196,12 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             let keys: Vec<String> = match a.pos.get(1) {
                 Some(spec) => {
                     let t = top(spec)?;
-                    if home.load().link(&t.key).is_none() { return Err(fail("not_synced", format!("{} doesn't sync", name_of(&t.path))).hint(format!("`quiet sync on {spec}` turns it on"))) }
+                    if home.load().link(&t.key).is_none() {
+                        // Synced before (signed out since): `on` connects it to that cloud folder again, not a new one.
+                        let before = fdl_core::remote::engine::State::load(&home.state_dir(&t.key)).is_ok_and(|s| !s.repo.is_empty());
+                        let what = if before { "connects it to its cloud folder again" } else { "turns it on" };
+                        return Err(fail("not_synced", format!("{} doesn't sync", name_of(&t.path))).hint(format!("`quiet sync on {spec}` {what}")))
+                    }
                     if a.has("merge") { home.update(|c| if let Some(l) = c.link_mut(&t.key) { l.merge = true }).map_err(err)?; }
                     vec![t.key]
                 }
@@ -315,9 +320,9 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
 }
 
 
+/// A time (ms since 1970) where the person is: `civil` puts it in the local zone itself.
 fn fmt_time(ms: u64) -> String {
-    let secs = (ms / 1000) as i64 + fdl_core::time::local_offset();
-    let (y, mo, d, h, mi) = fdl_core::time::civil(secs.max(0) as u64);
+    let (y, mo, d, h, mi) = fdl_core::time::civil(ms / 1000);
     format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
 }
 
@@ -396,3 +401,12 @@ pub fn status(home: &Home) -> CloudStatus {
     CloudStatus { account, usage, folders, elsewhere, ..Default::default() }
 }
 
+#[cfg(test)]
+mod tests {
+    /// Local time, once: 07:46 here prints as 07:46, not shifted by the zone a second time.
+    #[test]
+    fn times_print_in_the_local_zone_once() {
+        let t = fdl_core::time::local_to_unix(2026, 12, 5, 7, 46) as u64;
+        assert_eq!(super::fmt_time(t * 1000 + 59_999), "2026-12-05 07:46");
+    }
+}

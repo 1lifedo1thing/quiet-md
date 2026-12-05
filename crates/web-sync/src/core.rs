@@ -185,10 +185,36 @@ impl Worker {
         out
     }
 
-    /// Those files in a zip to download, named from the top (`Cloud/Notes/a.md`, `Local/Drafts/b.md`).
+    /// Those files in a zip to download, named from their folder (`Notes/a.md`, `Drafts/b.md`: not
+    /// where this browser keeps them), each with the time it was last changed.
     pub fn zip_of(&self, paths: &[PathBuf]) -> Vec<u8> {
-        let files: Vec<(String, Vec<u8>)> = paths.iter().filter_map(|p| Some((p.to_string_lossy().trim_start_matches('/').to_string(), vfs::read(p).ok()?))).collect();
+        let files: Vec<ZipFile> = paths.iter().filter_map(|p| {
+            let rel = p.strip_prefix(&self.root).or_else(|_| p.strip_prefix(LOCAL)).unwrap_or(p);
+            let name = rel.to_string_lossy().replace('\\', "/").trim_start_matches('/').to_string();
+            let time = vfs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            Some(ZipFile { name, bytes: vfs::read(p).ok()?, time })
+        }).collect();
         zip_stored(&files)
+    }
+
+    /// The folders the page starts with besides those its files are in: the libraries' own, and
+    /// every folder with nothing in it (a folder emptied here stays a folder, after a reload too).
+    pub fn page_dirs(&self) -> Vec<PathBuf> {
+        fn empty_under(d: &Path, out: &mut Vec<PathBuf>) {
+            let mut any = false;
+            for e in vfs::read_dir(d).into_iter().flatten().flatten() {
+                any = true;
+                let p = e.path();
+                if p.fs_is_dir() { empty_under(&p, out) }
+            }
+            if !any { out.push(d.to_path_buf()) }
+        }
+        let mut out: Vec<PathBuf> = self.opened.iter().map(|o| o.path.clone()).collect();
+        let mut empty = vec![];
+        for top in [self.root.as_path(), Path::new(LOCAL)] { if top.fs_is_dir() { empty_under(top, &mut empty) } }
+        let shown = |d: &Path| self.opened.iter().any(|o| d.starts_with(&o.path)) || (d.starts_with(LOCAL) && d != Path::new(LOCAL));
+        for d in empty { if shown(&d) && !out.contains(&d) { out.push(d) } }
+        out
     }
 
     /// Whether the page has no use for `p`: it gets the folders and their conflict records,
@@ -385,8 +411,19 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A zip of `files` (name, bytes), stored as they are: they're few, and opened anywhere.
-pub fn zip_stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+/// A file for [`zip_stored`]: its name in the zip, contents, and when it was last changed (Unix seconds; 0: unknown).
+pub struct ZipFile { pub name: String, pub bytes: Vec<u8>, pub time: u64 }
+
+/// A time as a zip entry has it (MS-DOS: local, to two seconds, from 1980): (time, date); 0 for none.
+fn dos_time(secs: u64) -> (u16, u16) {
+    if secs == 0 { return (0, 0) }
+    let (y, mo, d, h, mi) = fdl_core::time::civil(secs);
+    if y < 1980 { return (0, (1 << 5) | 1) }
+    (((h << 11) | (mi << 5) | ((secs % 60) as u32 / 2)) as u16, ((((y - 1980).min(127) as u32) << 9) | (mo << 5) | d) as u16)
+}
+
+/// A zip of `files`, stored as they are: they're few, and opened anywhere.
+pub fn zip_stored(files: &[ZipFile]) -> Vec<u8> {
     fn crc32(b: &[u8]) -> u32 {
         let mut c = !0u32;
         for &x in b { c ^= x as u32; for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 } } }
@@ -395,13 +432,14 @@ pub fn zip_stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
     let le16 = |v: &mut Vec<u8>, n: u16| v.extend_from_slice(&n.to_le_bytes());
     let le32 = |v: &mut Vec<u8>, n: u32| v.extend_from_slice(&n.to_le_bytes());
-    for (name, bytes) in files {
+    for ZipFile { name, bytes, time } in files {
         let (crc, size, at) = (crc32(bytes), bytes.len() as u32, out.len() as u32);
-        // Version 2.0, bit 11: the name is UTF-8; stored; no time.
+        let (t, d) = dos_time(*time);
+        // Version 2.0, bit 11: the name is UTF-8; stored; its time.
         for (v, central_) in [(&mut out, false), (&mut central, true)] {
             le32(v, if central_ { 0x0201_4b50 } else { 0x0403_4b50 });
             if central_ { le16(v, 20) }
-            for n in [20, 0x0800, 0, 0, 0] { le16(v, n) }
+            for n in [20, 0x0800, 0, t, d] { le16(v, n) }
             for n in [crc, size, size] { le32(v, n) }
             le16(v, name.len() as u16); le16(v, 0);
             if central_ { for n in [0, 0, 0] { le16(v, n) } le32(v, 0); le32(v, at) }

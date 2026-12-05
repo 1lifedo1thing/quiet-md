@@ -451,3 +451,34 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     for i in 0..60 { assert_eq!(all[&format!(".assets/p{i:02}.png")], pic(i)) }
     assert!(!all.keys().any(|p| p.ends_with(".tmp")));
 }
+
+/// Signed out (everywhere) and in again, `on` connects a folder to the library it synced with,
+/// not a new one of the same name: by its sync state here, else by the library id in its marker.
+#[test]
+fn signed_out_and_in_again_on_joins_the_folders_library() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    a.write(".quiet/format.json", "{\"format\":6,\"id\":\"lib-notes\"}");
+    a.write("周报.md", "a1");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    sign_out(&a.home, cloud.clone(), "macos").unwrap();
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    a.write("周报.md", "a2");
+    let l = a.on(None);
+    assert_eq!((l.library.as_str(), l.merge), (lib.as_str(), true));
+    assert!(synced(&a.state()));
+    // Another copy of the folder, with files of its own and no sync state here: its marker says.
+    let b = Pc::new(&cloud, "PC");
+    b.write(".quiet/format.json", "{\"format\":6,\"id\":\"lib-notes\"}");
+    b.write("别的.md", "b");
+    assert_eq!(b.on(None).library, lib);
+    assert!(synced(&b.state()));
+    assert_eq!(b.files()["周报.md"], "a2");
+    assert_eq!(a.api().libraries().unwrap().len(), 1);
+    // Another library's marker: a folder of its own.
+    let c = Pc::new(&cloud, "Air");
+    c.write(".quiet/format.json", "{\"format\":6,\"id\":\"other\"}");
+    c.write("别的.md", "c");
+    assert_ne!(c.on(None).library, lib);
+}

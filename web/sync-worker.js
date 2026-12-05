@@ -161,6 +161,7 @@ async function handle(m) {
     case "ack": return w.ack(m.gen);
     case "now": for (const id of ids(m.id)) await sync(id, false); return;
     case "focus": for (const id of ids()) await sync(id, false); return refreshAccount();
+    case "account": return refreshAccount();
     case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }

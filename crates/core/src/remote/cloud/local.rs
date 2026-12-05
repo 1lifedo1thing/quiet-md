@@ -440,10 +440,13 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     let remote = run.remote(&link.library);
     let api = run.api();
     let theirs_device = std::cell::OnceCell::new();
-    // Conflicts become records here, not copies in the folder.
+    // Conflicts become records here, not copies in the folder. The other side is whoever made the
+    // head theirs came from; when that is this device (its own push pulled back), nothing to decide.
     let record = |f: &engine::Found| {
-        let device: &String = theirs_device.get_or_init(|| api.log(&link.library, 1).ok().and_then(|l| l.commits.into_iter().next()).map(|c| c.device_name).unwrap_or_default());
-        conflict::save(&run.home.data, &link.key, &conflict::Conflict { reverse: f.reverse, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, device, now()) }).map(|_| ())
+        let (id, name): &(String, String) = theirs_device.get_or_init(|| f.commit.and_then(|c| remote.author(c).ok())
+            .unwrap_or_else(|| (String::new(), api.log(&link.library, 1).ok().and_then(|l| l.commits.into_iter().next()).map(|c| c.device_name).unwrap_or_default())));
+        if *id == run.device.id { return Ok(()) }
+        conflict::save(&run.home.data, &link.key, &conflict::Conflict { reverse: f.reverse, theirs_device_id: id.clone(), ..conflict::from_found(f.path, f.merged, f.theirs, f.places, name, now()) }).map(|_| ())
     };
     let copy = |p: &str| format!("{p}.conflict");
     let message = |paths: &[String]| engine::titles(paths).join("、");
@@ -457,6 +460,9 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     };
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
+    // This device's own metadata, by the id its library files go by (FORMAT 6's).
+    let own = crate::store::device().id;
+    o.own = Some(&own);
     o.first = if link.merge { First::Merge } else { First::Ask };
     o.retries = 5;
     o.too_large = api::MAX_FILE_BYTES;
@@ -576,15 +582,22 @@ pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join:
     if home.other_sync(key) { return Err(Error::Local("this folder already syncs with GitHub".into())) }
     let c = home.load();
     if let Some(l) = c.link(key) { return Ok(l.clone()) }
-    let libraries = || api.libraries();
+    let libraries = api.libraries()?;
+    let free = |l: &&Library| !c.folders.iter().any(|x| x.library == l.id);
     // A folder with nothing of its own yet (Quiet's `.quiet/` aside) and a cloud folder of the same name no
     // other folder here syncs with: that is the one meant, so it is joined, not uploaded as a second.
     let empty = || crate::remote::engine::Dir(path.to_path_buf()).list().is_ok_and(|l| l.iter().all(|f| f.path.starts_with(".quiet/")));
+    // The library this folder last synced with here: its sync state outlives signing out (and the
+    // account must still have it, a folder of nobody else's here).
+    let last = State::load(&home.state_dir(key)).ok().map(|s| s.repo).filter(|r| !r.is_empty());
+    let last = last.and_then(|r| libraries.iter().find(|l| l.id == r)).filter(free);
     let (library, merge) = match (join, c.former.get(key)) {
-        (Some(id), _) => (libraries()?.into_iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id, false),
-        (None, Some(id)) if libraries()?.iter().any(|l| &l.id == id) => (id.clone(), true),
-        (None, _) => match libraries()?.into_iter().find(|l| l.name == name && !c.folders.iter().any(|x| x.library == l.id)) {
-            Some(l) if empty() => (l.id, true),
+        (Some(id), _) => (libraries.iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id.clone(), false),
+        (None, Some(id)) if libraries.iter().any(|l| &l.id == id) => (id.clone(), true),
+        (None, _) if let Some(l) = last => (l.id.clone(), true),
+        (None, _) => match libraries.iter().find(|l| l.name == name && free(l)) {
+            // …or one with files of its own that is that library's (the same marker: synced with it before).
+            Some(l) if empty() || same_library(api, path, l) => (l.id.clone(), true),
             _ => (api.create(name)?.id, false),
         },
     };
@@ -592,6 +605,17 @@ pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join:
     let l = link.clone();
     home.update(|c| { c.folders.retain(|x| x.key != key); c.former.remove(key); c.folders.push(l) })?;
     Ok(link)
+}
+
+/// Whether the folder at `path` is a copy of `library`: both have the same library id in their marker (`.quiet/format.json`).
+fn same_library(api: &Api, path: &Path, library: &Library) -> bool {
+    let id = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).ok().and_then(|v| v.get("id")?.as_str().map(str::to_string)).filter(|s| !s.is_empty());
+    let Some(here) = crate::vfs::read(path.join(engine::FORMAT_FILE)).ok().and_then(|b| id(&b)) else { return false };
+    let Some(head) = &library.head else { return false };
+    let s = Session { base: api.base.clone(), token: api.token.clone().unwrap_or_default(), device_id: String::new(), device_name: String::new(), app: api.app.clone() };
+    let remote = QuietCloud::new(api.http.clone(), s, &library.id);
+    let Ok(tree) = remote.tree(head) else { return false };
+    tree.iter().find(|e| e.path == engine::FORMAT_FILE).and_then(|e| remote.blob(&e.sha).ok()).and_then(|b| id(&b)) == Some(here)
 }
 
 /// Stops syncing folder `key`: its files stay, what this device knew of the library goes.

@@ -301,6 +301,25 @@ pub struct State {
     /// these files are not trusted (taken from the remote again), the batches before them are.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub writing: BTreeSet<String>,
+    /// Pushes whose answer never came (the connection cut, a server error), oldest first: each
+    /// may have landed all the same. The next round asks the remote's head, and one that landed
+    /// counts as pushed, so this device's own version never comes back to it as another's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sending: Vec<Sending>,
+}
+
+/// A push that went out without an answer ([`State::sending`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sending {
+    /// The commit it made, where the remote knows it before the answer ([`SyncRemote::tried`]).
+    #[serde(default)]
+    pub commit: Option<Sha>,
+    /// The commit it went on top of.
+    #[serde(default)]
+    pub parent: Option<Sha>,
+    /// What it put: path → blob, None where it removed the file.
+    #[serde(default)]
+    pub files: BTreeMap<String, Option<Sha>>,
 }
 
 /// A commit-message trailer naming a file whose conflict the committing
@@ -374,6 +393,8 @@ pub struct Found<'a> {
     /// Reversed: another device overwrote this device's blocks in a conflict
     /// it settled; the file has theirs (`merged`), `theirs` is ours that lost.
     pub reverse: bool,
+    /// The remote's head theirs came from (who made it names the other device).
+    pub commit: Option<&'a str>,
 }
 
 /// How a file both sides changed comes together: [`DocMerger`] merges
@@ -448,13 +469,16 @@ pub struct Options<'a> {
     pub stop: Option<&'a dyn Fn() -> bool>,
     /// Set: the push goes in small requests, this told after each (a first upload's progress).
     pub on_sent: Option<&'a dyn Fn(super::Sent)>,
+    /// This device's id: its own metadata (`.quiet/meta/<id>/`), which no other device writes,
+    /// always goes up as it is here, never as a conflict with itself.
+    pub own: Option<&'a str>,
 }
 
 impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None }
     }
 }
 
@@ -511,7 +535,28 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let head = remote.head(&state.branch)?;
     // The branch is gone (or the repository emptied) after syncing with it:
     // start over as on a first sync with an empty remote, uploading all.
-    if head.is_none() { state.commit = None; state.files.clear() }
+    if head.is_none() { state.commit = None; state.files.clear(); state.sending.clear() }
+    // A push whose answer was lost and which landed after all (the head is it, or came after it):
+    // as if the answer had come.
+    if let Some(h) = &head && !state.sending.is_empty() {
+        let mut landed = None;
+        for (i, s) in state.sending.iter().enumerate().rev() {
+            let Some(c) = s.commit.as_deref().filter(|c| s.parent == state.commit && s.parent.as_deref() != Some(*c)) else { continue };
+            if c == h || remote.descends(h, c, state.commit.as_deref())? { landed = Some(i); break }
+        }
+        if let Some(i) = landed {
+            let s = state.sending.remove(i);
+            for (p, sha) in s.files {
+                match sha {
+                    Some(sha) => { let before = state.files.insert(p.clone(), sha.clone()); if o.record_conflict.is_some() { state.mine.insert(p, (before, sha)); } }
+                    None => { state.files.remove(&p); state.mine.remove(&p); }
+                }
+            }
+            state.commit = s.commit;
+            state.sending.clear();
+            state.save(dir)?;
+        }
+    }
     let base = state.files.clone();
     // Contents already in hand (a batch just fetched), by blob id.
     let mut known: HashMap<Sha, Vec<u8>> = HashMap::new();
@@ -546,6 +591,15 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     theirs.retain(|p, _| synced(p));
     out.skipped = theirs.keys().filter(|p| !safe_path(p)).cloned().collect();
     theirs.retain(|p, _| safe_path(p));
+    // Never our own version as theirs: a file the remote has just as a push whose answer was lost
+    // put it (a remote that can't say whether that push landed) is where this device left it.
+    let mut base = base;
+    for s in &state.sending {
+        for (p, sha) in &s.files {
+            if theirs.get(p) != sha.as_ref() { continue }
+            match sha { Some(x) => { base.insert(p.clone(), x.clone()); } None => { base.remove(p); } }
+        }
+    }
     let (mut ours, mut base) = (ours, base);
     // A name some system can't write (`a:b.xml` on Windows) stays here and is
     // listed, everywhere alike, so every device syncs the same files; the rest go on.
@@ -557,6 +611,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let remote_moves = follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?;
 
     let paths: BTreeSet<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
+    let own = |p: &str| o.own.is_some_and(|id| !id.is_empty() && p.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/') || r == ".json"));
     let mut acts = vec![];
     for p in paths {
         let (b, l, r) = (base.get(p), ours.get(p), theirs.get(p));
@@ -564,7 +619,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
             // Joining a library (nothing synced yet), its marker is the library's, not the one
             // Quiet just wrote in the folder it was downloaded into (a conflict nobody can act on).
             else if l == b || (b.is_none() && r.is_some() && p == FORMAT_FILE) { Act::Take(r.cloned()) }
-            else if r == b { Act::Push }
+            // Unchanged there; or this device's own metadata, changed here: only it writes that, so ours is the latest.
+            else if r == b || (l.is_some() && own(p)) { Act::Push }
             else {
                 match (l, r) {
                     // Removed on one side, changed on the other: the change stays.
@@ -654,7 +710,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                         Merged::Conflict { merged, places, .. } => (merged, places),
                         Merged::Clean(_) => (vec![], vec![]),
                     };
-                    if !merged.is_empty() { record(&Found { path: &p, merged: &merged, theirs: &ours, places: &places, reverse: true })? }
+                    if !merged.is_empty() { record(&Found { path: &p, merged: &merged, theirs: &ours, places: &places, reverse: true, commit: head.as_deref() })? }
                 }
                 out.downloaded.push(p);
             }
@@ -682,7 +738,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                         if m != mine { folder.write(&p, &m)? }
                         // A record (cloud), or a copy next to the file (GitHub).
                         let copy = match o.record_conflict {
-                            Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places, reverse: false })?; kept.push(p.clone()); String::new() }
+                            Some(record) => { record(&Found { path: &p, merged: &m, theirs: &t, places: &places, reverse: false, commit: head.as_deref() })?; kept.push(p.clone()); String::new() }
                             None => {
                                 let copy = free_name(folder, &(o.conflict_copy)(&p), &taken_copies);
                                 folder.write(&copy, &t)?;
@@ -720,7 +776,13 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     }
     out.too_large.dedup();
     out.large.dedup();
-    if changes.is_empty() { return finish(dir, state) }
+    if changes.is_empty() { state.sending.clear(); return finish(dir, state) }
+    // Noted before it goes, with the bases kept: if no answer comes, the next round finds out
+    // whether it landed (attempts on an older head were settled when this round read the head).
+    state.sending.retain(|s| s.parent == head);
+    state.sending.push(Sending { commit: None, parent: head.clone(), files: changes.iter().map(|(p, b)| (p.clone(), b.as_deref().map(blob_sha))).collect() });
+    if state.sending.len() > 8 { state.sending.remove(0); }
+    for (p, b) in &changes { if let Some(b) = b { keep_base(dir, o, p, &blob_sha(b), b) } }
     state.save(dir)?;
     let paths: Vec<String> = changes.iter().map(|(p, _)| p.clone()).collect();
     let mut message = (o.message)(&paths);
@@ -729,7 +791,17 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         message += "\n";
         for k in kept { message += &format!("\n{KEPT_MINE}{k}") }
     }
-    let commit = match o.on_sent { Some(f) => remote.commit_sent(&state.branch, head.as_deref(), &changes, &message, f)?, None => remote.commit(&state.branch, head.as_deref(), &changes, &message)? };
+    let sent = match o.on_sent { Some(f) => remote.commit_sent(&state.branch, head.as_deref(), &changes, &message, f), None => remote.commit(&state.branch, head.as_deref(), &changes, &message) };
+    let commit = match sent {
+        Ok(c) => c,
+        Err(e) => {
+            // Refused: it never landed. Otherwise it may have: which commit it made, for the next round.
+            if e == Error::Rejected { state.sending.pop(); } else if let Some(s) = state.sending.last_mut() { s.commit = remote.tried(); }
+            let _ = state.save(dir);
+            return Err(e)
+        }
+    };
+    state.sending.clear();
     for (p, bytes) in changes {
         match bytes {
             Some(b) => {

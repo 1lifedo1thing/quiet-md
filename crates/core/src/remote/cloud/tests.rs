@@ -499,7 +499,7 @@ fn status_and_records_round_trip() {
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");
 
     let data = temp("appdata");
-    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), regions: vec![], time: 5, reverse: false };
+    let c = conflict::Conflict { path: "周报.xml".into(), theirs: vec![0, 1, 255], theirs_device: "PC".into(), theirs_device_id: String::new(), regions: vec![], time: 5, reverse: false };
     let f = conflict::save(&data, "k2", &c).unwrap();
     assert_eq!(conflict::count(&data, "k2"), 1);
     assert_eq!(conflict::load(&data, "k2", "周报.xml"), [(f.clone(), c)]);
@@ -665,11 +665,100 @@ fn sessions_list_and_sign_out() {
 #[test]
 fn marker_records_go_by_themselves() {
     let data = temp("marker-records");
-    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome".into(), regions: vec![], time, reverse: false };
+    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false };
     conflict::save(&data, "k", &c(".quiet/format.json", 1)).unwrap();
     conflict::save(&data, "k", &c(".quiet/format.json", 2)).unwrap();
     conflict::save(&data, "k", &c("周报.xml", 3)).unwrap();
     assert_eq!(conflict::count(&data, "k"), 1);
     assert!(conflict::load(&data, "k", ".quiet/format.json").is_empty());
     assert_eq!(conflict::all(&data, "k")[0].1.path, "周报.xml");
+}
+
+/// Records of this device against itself (a push whose answer was lost, pulled back as another's
+/// by older builds) and of this device's own metadata were never anything to decide either.
+#[test]
+fn records_against_oneself_go_by_themselves() {
+    let data = temp("own-records");
+    let home = local::Home::at(&data, "https://api.test");
+    home.update(|c| c.device_id = "me-1".into()).unwrap();
+    let c = |path: &str, id: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome on macOS".into(), theirs_device_id: id.into(), regions: vec![], time, reverse: false };
+    conflict::save(&data, "k", &c(".quiet/meta/me-1/0e.json", "", 1)).unwrap();
+    conflict::save(&data, "k", &c("段落.xml", "me-1", 2)).unwrap();
+    conflict::save(&data, "k", &c(".quiet/meta/other/0e.json", "other", 3)).unwrap();
+    conflict::save(&data, "k", &c("段落.xml", "other", 4)).unwrap();
+    conflict::save(&data, "k", &c("周报.xml", "", 5)).unwrap();
+    let left: Vec<(String, u64)> = conflict::all(&data, "k").into_iter().map(|(_, c)| (c.path, c.time)).collect();
+    assert_eq!(left, [(".quiet/meta/other/0e.json".to_string(), 3), ("段落.xml".into(), 4), ("周报.xml".into(), 5)]);
+    assert_eq!(conflict::load(&data, "k", "段落.xml").len(), 1);
+    assert_eq!(conflict::count(&data, "k"), 3);
+}
+
+/// The fake service behind a connection that loses answers to `/commit` (the commit landed, the
+/// client hears 502), or sends one twice (the second refused: the head moved, to this commit).
+struct Lossy { cloud: Arc<FakeCloud>, lose: std::sync::Mutex<usize>, twice: std::sync::Mutex<usize>, head_down: std::sync::Mutex<bool> }
+
+impl crate::remote::Http for Lossy {
+    fn send(&self, req: crate::remote::Request) -> crate::remote::Result<crate::remote::Response> {
+        let commit = req.url.ends_with("/commit");
+        if req.url.ends_with("/head") && req.method == "GET" && *self.head_down.lock().unwrap() { return Err(Error::Offline("no network".into())) }
+        if commit && std::mem::take(&mut *self.twice.lock().unwrap()) > 0 { let _ = self.cloud.send(req.clone())?; }
+        let r = self.cloud.send(req)?;
+        let mut lose = self.lose.lock().unwrap();
+        if commit && *lose > 0 && r.status == 200 {
+            *lose -= 1;
+            return Ok(crate::remote::Response { status: 502, headers: vec![], body: b"<html>502 Bad Gateway</html>".to_vec() });
+        }
+        Ok(r)
+    }
+}
+
+/// The round-four bug: the commit landed, its answer was lost, the same paragraph edited again.
+/// The client asks the head (it is the commit: done); when it can't (no network either), or the
+/// resent request is refused with the head at this very commit, the push still counts. Never a
+/// conflict with this device itself, nor with its own metadata.
+#[test]
+fn a_commit_whose_answer_was_lost_is_not_pulled_back_as_theirs() {
+    for case in 0..3 {
+        let (cloud, token, lib) = setup();
+        let lossy = Arc::new(Lossy { cloud: cloud.clone(), lose: Default::default(), twice: Default::default(), head_down: Default::default() });
+        let s = Session { base: "https://api.test".into(), token: token.clone(), device_id: "chrome".into(), device_name: "Chrome on macOS".into(), app: "0.0.0/test".into() };
+        let a = Dev { root: temp("lossy"), state: temp("lossy-state"), remote: QuietCloud::new(lossy.clone(), s, &lib) };
+        let found = std::cell::RefCell::new(vec![]);
+        let sync = |big: bool| {
+            if !a.state.join("github.json").exists() { State::new("", "main").save(&a.state).unwrap() }
+            let copy = |p: &str| format!("{p}.conflict");
+            let msg = |paths: &[String]| engine::titles(paths).join(", ");
+            let record = |f: &engine::Found| { found.borrow_mut().push(f.path.to_string()); Ok(()) };
+            let sent = |_: crate::remote::Sent| {};
+            let mut o = Options::new(&copy, &msg);
+            o.first = engine::First::Merge;
+            o.record_conflict = Some(&record);
+            o.own = Some("chrome");
+            if big { o.on_sent = Some(&sent) }
+            a.remote.prime_head(State::load(&a.state).unwrap().commit);
+            engine::sync(&Dir(a.root.clone()), &a.remote, &a.state, &o)
+        };
+        let shard = ".quiet/meta/chrome/0e.json";
+        a.write("段落.xml", &xml(&["一", "二"]));
+        a.write(shard, "1");
+        sync(false).unwrap();
+        a.write("段落.xml", &xml(&["一 a1", "二"]));
+        a.write(shard, "2");
+        match case {
+            0 => *lossy.lose.lock().unwrap() = 1,
+            1 => { *lossy.lose.lock().unwrap() = 1; *lossy.head_down.lock().unwrap() = true }
+            _ => *lossy.twice.lock().unwrap() = 1,
+        }
+        let first = sync(case == 2);
+        if case == 1 { assert!(matches!(first, Err(Error::Offline(_))), "{first:?}") } else { first.unwrap(); }
+        *lossy.head_down.lock().unwrap() = false;
+        a.write("段落.xml", &xml(&["一 a1 a2", "二"]));
+        a.write(shard, "3");
+        let o = sync(false).unwrap();
+        assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "case {case}: {o:?} {found:?}");
+        let b = Dev::new(&cloud, &token, &lib, "PC");
+        b.sync().unwrap();
+        assert_eq!(b.files(), a.files(), "case {case}");
+        assert_eq!(b.files()["段落.xml"], xml(&["一 a1 a2", "二"]));
+    }
 }

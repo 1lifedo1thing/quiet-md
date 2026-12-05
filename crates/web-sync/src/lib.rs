@@ -208,8 +208,8 @@ mod bind {
         /// Every file the page should start with: the folders and what goes with them, not the worker's own.
         pub fn all(&self, lazy: bool) -> Array {
             let out = Array::new();
-            // The folders first, so one with nothing in it yet is there too.
-            for o in &self.w.opened { out.push(&entry(&self.w, &o.path, lazy)); }
+            // The folders first, so one with nothing in it (yet, or any more) is there too.
+            for d in self.w.page_dirs() { out.push(&entry(&self.w, &d, lazy)); }
             for p in files_under(Path::new("/")) { if !self.w.private(&p) { out.push(&entry(&self.w, &p, lazy)); } }
             out
         }

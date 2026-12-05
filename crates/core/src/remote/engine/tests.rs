@@ -617,8 +617,8 @@ fn seeds() -> u64 { std::env::var("FDL_FUZZ_SEEDS").ok().and_then(|s| s.parse().
 
 const NAMES: &[&str] = &["周报.xml", "提案.md", "a/甲.xml", "a/乙.md", ".assets/i.png", "b/c/丙.xml", ".DS_Store", ".quiet/history/h.xml"];
 
-/// Two devices edit, rename, remove, sync, get pushed ahead of and go
-/// offline, at random. Every sync loses nothing: what this device changed is
+/// Two devices edit, rename, remove, sync, get pushed ahead of, go
+/// offline and lose a commit's answer, at random. Every sync loses nothing: what this device changed is
 /// still here after, and whatever of the remote's it overwrote is in a
 /// conflict copy here. Once both have synced twice more they hold the same
 /// files (but for conflict copies, which stay where they were made).
@@ -640,11 +640,12 @@ fn random_two_device_syncs_lose_nothing() {
                     if let Some(s) = d.read(from) && from != to { d.remove(from); d.write(to, &s) }
                 }
                 6 => r.race("main", vec![(NAMES[rng.below(6)].to_string(), Some(format!("race-{n}").into_bytes()))]),
-                7 => r.set_offline(rng.below(3) == 0),
+                7 => match rng.below(4) { 0 => r.lose_reply(1), _ => r.set_offline(rng.below(3) == 0) },
                 _ => checked_sync(d, &r, seed),
             }
         }
         r.set_offline(false);
+        r.lose_reply(0);
         for _ in 0..2 { for d in &devices { checked_sync(d, &r, seed) } }
         let shared = |d: &Device| {
             let held = d.state().held;
@@ -660,7 +661,10 @@ fn random_two_device_syncs_lose_nothing() {
 /// it was this device's own last version).
 fn checked_sync(d: &Device, r: &FakeRemote, seed: u64) {
     let state = d.state();
-    let known: HashSet<String> = state.files.values().cloned().collect();
+    // Synced: as of the last answer, and what a push whose answer was lost put, where it landed
+    // (another device may have changed it since, having seen it).
+    let landed = state.sending.iter().filter(|s| s.commit.as_deref().is_some_and(|c| r.knows(c)));
+    let known: HashSet<String> = state.files.values().cloned().chain(landed.flat_map(|s| s.files.values().flatten().cloned())).collect();
     // Changed here (a file only moved, unchanged, may take the other side's change at its new path).
     let mine: Vec<String> = d.files().into_iter().filter(|(p, s)| synced(p) && !known.contains(&blob_sha(s.as_bytes()))).map(|(_, s)| s).collect();
     let before = remote_text(r);
@@ -707,11 +711,12 @@ fn random_document_edits_merge_and_meet() {
                     let now = r.files("main").into_iter().find(|(q, _)| q == p).map_or(base.clone(), |(_, b)| parse(std::str::from_utf8(&b).unwrap()).unwrap());
                     r.race("main", vec![(p.to_string(), Some(serialize(&edited(&now, &mut rng)).into_bytes()))]);
                 }
-                6 => r.set_offline(rng.below(3) == 0),
+                6 => match rng.below(4) { 0 => r.lose_reply(1), _ => r.set_offline(rng.below(3) == 0) },
                 _ => merged_sync(d, &r, seed),
             }
         }
         r.set_offline(false);
+        r.lose_reply(0);
         for _ in 0..2 { for d in &devices { merged_sync(d, &r, seed) } }
         let shared = |d: &Device| {
             let held = d.state().held;
@@ -774,4 +779,190 @@ fn a_first_download_brings_the_librarys_records_first() {
     let o = b.sync_heard(&r, None, Some(&on), Some(&stop)).unwrap();
     assert!(o.stopped);
     assert!(b.read(".quiet/format.json").is_some() && b.read(".quiet/meta/aaaa/device.json").is_some(), "{:?}", b.files());
+}
+
+// ------------------------------------------------------------ a push whose answer was lost
+
+impl Device {
+    /// A sync as cloud sync makes one: documents merged by block, conflicts recorded (their paths
+    /// kept in `found`), this device's own metadata under `.quiet/meta/<its name>/`; `big`: the
+    /// push in small requests (a first upload's way).
+    fn cloud_sync(&self, r: &dyn SyncRemote, found: &RefCell<Vec<String>>, big: bool) -> Result<Outcome> {
+        if !self.state.join(STATE).fs_exists() { State::new("o/r", "main").save(&self.state).unwrap() }
+        let copy = |p: &str| copy_name(self.name, p);
+        let message = |paths: &[String]| format!("{} ({})", titles(paths).join("、"), self.name);
+        let record = |f: &Found| { found.borrow_mut().push(f.path.to_string()); Ok(()) };
+        let sent = |_: crate::remote::Sent| {};
+        let mut o = Options::new(&copy, &message);
+        o.first = First::Merge;
+        o.record_conflict = Some(&record);
+        o.own = Some(self.name);
+        if big { o.on_sent = Some(&sent) }
+        sync(&self.folder(), r, &self.state, &o)
+    }
+}
+
+/// The edit after a commit that landed while its answer was lost (502), on paragraph `para` (0:
+/// the one the lost commit changed, 2: another): no conflict, with the paragraph nor with this
+/// device's own metadata, and the remote ends up with what this device has.
+fn lost_answer_then(para: usize, big: bool) {
+    let (r, a, b) = (FakeRemote::new(), Device::new("Chrome"), Device::new("iPad"));
+    let found = RefCell::new(vec![]);
+    let shard = ".quiet/meta/Chrome/0e.json";
+    a.write("段落.xml", &xml(&["一", "二", "三"]));
+    a.write(shard, "{\"段落\":1}");
+    a.cloud_sync(&r, &found, big).unwrap();
+    b.cloud_sync(&r, &found, big).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二", "三"]));
+    a.write(shard, "{\"段落\":2}");
+    r.lose_reply(1);
+    assert!(matches!(a.cloud_sync(&r, &found, big), Err(Error::Offline(_))));
+    // It landed: the remote has it, this device doesn't know.
+    assert_eq!(remote_text(&r)["段落.xml"], xml(&["一 a1", "二", "三"]));
+    let mut paras = ["一 a1".to_string(), "二".into(), "三".into()];
+    paras[para] += " a2";
+    let want = xml(&paras.iter().map(String::as_str).collect::<Vec<_>>());
+    a.write("段落.xml", &want);
+    a.write(shard, "{\"段落\":3}");
+    let o = a.cloud_sync(&r, &found, big).unwrap();
+    assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "{o:?} {found:?}");
+    assert!(o.merged.is_empty() && o.downloaded.is_empty(), "{o:?}");
+    assert!(a.state().sending.is_empty());
+    let text = remote_text(&r);
+    assert_eq!((text["段落.xml"].as_str(), text[shard].as_str()), (want.as_str(), "{\"段落\":3}"));
+    // Nothing left over: the next sync does nothing here, and the other device gets it all.
+    assert!(a.cloud_sync(&r, &found, big).unwrap().commit.is_none());
+    b.cloud_sync(&r, &found, big).unwrap();
+    assert_eq!(a.files(), b.files());
+    assert!(found.borrow().is_empty());
+}
+
+#[test]
+fn a_lost_answer_then_the_same_paragraph_is_no_conflict() { lost_answer_then(0, false) }
+
+#[test]
+fn a_lost_answer_then_another_paragraph_is_no_conflict() { lost_answer_then(2, false) }
+
+#[test]
+fn a_big_pushs_lost_last_answer_is_no_conflict() {
+    lost_answer_then(0, true);
+    lost_answer_then(2, true);
+}
+
+/// A push that never went out (offline from the start) is no push that landed: not the last one
+/// that did (the head still), whose commit the remote last made, so the edit isn't taken back.
+#[test]
+fn a_push_that_never_went_is_not_the_last_that_landed() {
+    let (r, a) = (FakeRemote::new(), Device::new("Chrome"));
+    let found = RefCell::new(vec![]);
+    a.write("周报.xml", &xml(&["一"]));
+    a.cloud_sync(&r, &found, false).unwrap();
+    a.write("周报.xml", &xml(&["一 改"]));
+    r.set_offline(true);
+    assert!(a.cloud_sync(&r, &found, false).is_err());
+    r.set_offline(false);
+    a.cloud_sync(&r, &found, false).unwrap();
+    assert_eq!(a.read("周报.xml").unwrap(), xml(&["一 改"]));
+    assert_eq!(remote_text(&r)["周报.xml"], xml(&["一 改"]));
+}
+
+/// The answer lost, then another device's commit on top of it before this one syncs again: this
+/// device's push counts as landed (the head came after it), so only the other's change comes.
+#[test]
+fn a_lost_answer_under_another_devices_commit_still_counts() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("Chrome"), Device::new("iPad"));
+    let found = RefCell::new(vec![]);
+    a.write("段落.xml", &xml(&["一", "二", "三"]));
+    a.cloud_sync(&r, &found, false).unwrap();
+    b.cloud_sync(&r, &found, false).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二", "三"]));
+    r.lose_reply(1);
+    assert!(a.cloud_sync(&r, &found, false).is_err());
+    b.cloud_sync(&r, &found, false).unwrap();
+    b.write("段落.xml", &xml(&["一 a1 b", "二", "三"]));
+    b.cloud_sync(&r, &found, false).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二", "三 a2"]));
+    let o = a.cloud_sync(&r, &found, false).unwrap();
+    assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "{o:?}");
+    assert_eq!(a.read("段落.xml").unwrap(), xml(&["一 a1 b", "二", "三 a2"]));
+    assert_eq!(remote_text(&r)["段落.xml"], xml(&["一 a1 b", "二", "三 a2"]));
+}
+
+/// A remote that can't say which commit a push made (GitHub): the file the remote has just as
+/// the lost push put it is still not theirs.
+#[test]
+fn a_lost_answer_is_known_by_its_files_where_the_commit_is_not() {
+    struct Blind<'a>(&'a FakeRemote);
+    impl SyncRemote for Blind<'_> {
+        fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+        fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+        fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+        fn blob(&self, s: &str) -> Result<Vec<u8>> { self.0.blob(s) }
+        fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+        fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+    }
+    let (r, a) = (FakeRemote::new(), Device::new("Chrome"));
+    let found = RefCell::new(vec![]);
+    a.write("段落.xml", &xml(&["一", "二"]));
+    a.cloud_sync(&Blind(&r), &found, false).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二"]));
+    r.lose_reply(1);
+    assert!(a.cloud_sync(&Blind(&r), &found, false).is_err());
+    a.write("段落.xml", &xml(&["一 a1 a2", "二"]));
+    let o = a.cloud_sync(&Blind(&r), &found, false).unwrap();
+    assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "{o:?}");
+    assert_eq!(remote_text(&r)["段落.xml"], xml(&["一 a1 a2", "二"]));
+}
+
+/// This device's own metadata, changed here and (somehow) there too: ours goes up, no conflict.
+#[test]
+fn this_devices_own_metadata_never_conflicts() {
+    let (r, a) = (FakeRemote::new(), Device::new("Chrome"));
+    let found = RefCell::new(vec![]);
+    let (mine, other) = (".quiet/meta/Chrome/0e.json", ".quiet/meta/iPad/0e.json");
+    a.write(mine, "1");
+    a.write(other, "1");
+    a.cloud_sync(&r, &found, false).unwrap();
+    r.push("main", &[(mine.into(), Some(b"there".to_vec())), (other.into(), Some(b"there".to_vec()))], "x");
+    a.write(mine, "here");
+    a.write(other, "here");
+    let o = a.cloud_sync(&r, &found, false).unwrap();
+    // Another device's file both changed is still a conflict; this device's own is not.
+    assert_eq!(*found.borrow(), [other.to_string()]);
+    assert_eq!(o.conflicts.len(), 1);
+    assert_eq!(remote_text(&r)[mine], "here");
+}
+
+/// One device alone, its answers lost now and then at random: never a conflict, nothing lost.
+#[test]
+fn random_lost_answers_never_conflict_with_oneself() {
+    for seed in 0..seeds() {
+        let mut rng = Rng(seed * 7919 + 3);
+        let (r, a, b) = (FakeRemote::new(), Device::new("Chrome"), Device::new("iPad"));
+        let found = RefCell::new(vec![]);
+        let mut paras: Vec<String> = (0..4).map(|i| format!("p{i}")).collect();
+        let mut n = 0;
+        for _ in 0..30 {
+            n += 1;
+            match rng.below(6) {
+                0..=2 => {
+                    let i = rng.below(paras.len());
+                    paras[i] = format!("{}-{n}", paras[i]);
+                    a.write("段落.xml", &xml(&paras.iter().map(String::as_str).collect::<Vec<_>>()));
+                    a.write(".quiet/meta/Chrome/0e.json", &format!("{{\"n\":{n}}}"));
+                }
+                3 => r.lose_reply(1 + rng.below(2)),
+                _ => match a.cloud_sync(&r, &found, rng.below(2) == 0) {
+                    Ok(_) | Err(Error::Offline(_)) => {}
+                    Err(e) => panic!("seed {seed}: {e}"),
+                },
+            }
+        }
+        r.lose_reply(0);
+        a.cloud_sync(&r, &found, false).unwrap();
+        assert!(found.borrow().is_empty(), "seed {seed}: {found:?}");
+        assert_eq!(a.read("段落.xml").unwrap(), xml(&paras.iter().map(String::as_str).collect::<Vec<_>>()), "seed {seed}");
+        b.cloud_sync(&r, &found, false).unwrap();
+        assert_eq!(a.files(), b.files(), "seed {seed}");
+    }
 }

@@ -360,6 +360,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 - **改名检测**（已实现，`engine::follow_moves`）：一边的文件从原路径消失、同样的内容出现在唯一一个新路径，就当作改名（按内容认，不依赖元数据分片，GitHub 同步也受益）。另一边改了内容：结果只有一份，在新路径，带上改动，三方合并照常；两边改成不同名字：本机（后写者）的名字胜；一边把整个文件夹改名、另一边往旧文件夹里加文件：加的文件落进新文件夹。改名同时改了内容的，仍按「删一个、加一个」处理（不丢内容，只是多一份）。
 - **冲突交给回调**：GitHub 同步继续写冲突副本；云同步写冲突记录（6.5）。
 - **大文件**：分块上传和下载；部分下载写临时文件，校验完整后再换上。
+- **回答丢了的提交**（2026-12-05，第四轮 E2E）：`/commit` 已经在服务端生效，客户端却收到 5xx 或连接在回答前断了，不能当成没推上去，否则下一轮把自己刚推的版本当成对方的改动，又改过同一段就是和自己冲突。两层兜底：客户端（`QuietCloud::push`）收到 5xx、网络错误，或重发的请求被 409 `head_moved` 拒、而附的 head 正是这次算出的提交，就问一次 head，等于这次提交就算推上去了；问不到时，引擎推之前把「父提交、推的文件（路径 → blob）、算出的提交」记进 `State.sending`，下一轮先看 head 是不是它、或在它之后（`SyncRemote::descends`，沿父提交往回最多 50 个），是就照推送成功更新 `State`（`tried` 每次推送开头清空：还没算出提交就失败的，比如一开始就离线，没有提交可找，不能拿上一次已落地的提交当它）；远端说不清提交的（GitHub），远端某个文件正好是这次推的 blob，也不算对方的。本设备自己的元数据分片（`.quiet/meta/<本设备 id>/`，`Options::own`）只有它自己写，两边都改过时永远取本机的，不记冲突。
 - **断点续传**：上传前先问缺哪些对象，天然幂等；大文件的每一块（8 MB）本身就是一个对象，断了重来时已传的块不再上传，不需要单独的分段上传接口。每轮同步结束才落盘 `State`，中途崩溃重来不会出错。
 
 ### 6.3 同步调度和文件监听（`src/cloud/runtime`）
@@ -379,9 +380,10 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 ### 6.5 冲突记录
 
 - 位置：本机 `quiet-md/roots/<文件夹 key>/conflicts/<路径哈希>/<时间>.json`（按文件在文件夹里的路径，改名时 `conflict::rename` 跟着走；不按文档 id，因为文件里没有 id，非文档文件也要能记）。
-- 内容：`{path, theirs(base64 整个文件), theirs_device, regions: [{parent, start, len, ours, theirs, head}], time}`：`parent/start/len` 是合并结果里那几块的位置，`ours/theirs` 是两边那几块的 DocxXML 片段（文档被改动后靠 `ours` 重新找到位置）；`regions` 为空表示整个文件冲突。
+- 内容：`{path, theirs(base64 整个文件), theirs_device, theirs_device_id, regions: [{parent, start, len, ours, theirs, head}], time}`：`parent/start/len` 是合并结果里那几块的位置，`ours/theirs` 是两边那几块的 DocxXML 片段（文档被改动后靠 `ours` 重新找到位置）；`regions` 为空表示整个文件冲突。
 - 引擎通过 `Options::record_conflict` 回调交出冲突（`engine::Found`），`conflict::from_found` 生成记录；提示条的三个按钮走 `conflict::apply(当前文件, 记录, Mine/Theirs/Both)`。
 - 编辑器读取后在对应块上方显示提示条；处理完删除这条记录。
+- 读到就删、不给人处理的记录：`.quiet/format.json`（合并自己会好）；`theirs_device_id` 是本设备的（自己和自己，2026-12-05 之前的版本在提交回答丢了时会生成）；本设备自己的元数据分片。本设备的 id 取 `<app data>/cloud/*/config.json` 里的 `device_id`。新的记录里对方设备取 head 那个提交的作者（id 和名字），是本设备就不记。
 - 两台设备各有一条，方向相反：发现冲突的那台（先拉后推的一方）主文件留本机版本，记录里是对方的；它的提交说明带 `Quiet-Kept-Mine: <路径>` 尾注（`engine::KEPT_MINE`）。另一台拉到这条提交时，若那个文件它刚推过（`State.mine` 记着推之前的底和推上去的 sha）且被盖掉，就用「推之前的底 / 收到的 / 自己推的」三方合并，把自己被换掉的那几块记成 `reverse: true` 的记录：提示条写「这里换成了 <设备> 的修改」，按钮「知道了 / 恢复我的 / 都保留」，折叠里是自己的版本。`apply` 不变（Mine 不动文件，Theirs 换回自己的，Both 两份都留）。先后改、没有冲突时不记。
 
 ### 6.6 冲突情形全表
@@ -434,7 +436,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 quiet sync login [--device]    登录（浏览器或设备码）
 quiet sync logout
 quiet sync status [--json]     账号、用量、每个文件夹的状态
-quiet sync on <文件夹>         开始同步（首次上传，可续传）
+quiet sync on <文件夹>         开始同步（首次上传，可续传）；以前同步过的（退出登录后本机同步状态还在，或标记里的库 id 和云端同名文件夹的一样）连回原来的库，不另建
 quiet sync off <文件夹>        停止同步，本机文件保留
 quiet sync now [<文件夹>]      立即同步一次
 quiet sync list-remote         云端的库
@@ -539,7 +541,7 @@ CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会�
 
 - Worker 把日志里的每个改动写进 OPFS 的 `quiet/`，同样的路径（`createSyncAccessHandle`，Safari 也支持）；启动时整份读回内存，再同步。刷新不重新下载，离线也能打开上次的副本，联网后补传。
 - 内存（2026-12-04）：文件夹里 32 KB 以上的文件（图片、附件、大文档）Worker 不常驻：启动时只记下 OPFS 里的 `File`（`vfs::seed_backed`，大小和修改时间照旧，同步列目录不读内容），引擎要读时 `quietRead` 用 `FileReaderSync` 当场读；写进 OPFS 后 `vfs::evict` 放掉内存里那份。页面收到的 `.assets/` 里的图片是 `lazy`（不带字节；附件、数据表等照旧带字节，页面要同步读它们的大小和内容），显示时自己从 OPFS 读（`vfs::add_lazy`，读失败先重试几次），不再后台预读全部；没显示过的图片被复制或移动时，页面只发 `{path, from}`，Worker 从自己那份拷过去。
-- 同步状态、设备 id（每个浏览器一个设备）、打开了哪些库（`web/opened.json`）也在里面。请求 `navigator.storage.persist()`。设备 id 在 Worker 第一次起来时生成、立刻写进 OPFS，刷新和重新登录都沿用，退出登录清掉 OPFS 后才换；页面在打开任何文件夹之前从 `ready` 拿到它和名字（`Chrome on macOS`，平台 `web`），写成自己的 `device.json`，所以文件夹元数据里一个浏览器只有一个设备（2026-12-05 之前页面每次刷新都是一台没名字的新设备：库同步好以后，名字和平台都空的设备按「移除已停用的设备」并进这个浏览器，元数据不丢，目录随下一次同步从云端消失）。
+- 同步状态、设备 id（每个浏览器一个设备）、打开了哪些库（`web/opened.json`）也在里面。请求 `navigator.storage.persist()`。设备 id 在 Worker 第一次起来时生成、立刻写进 OPFS，刷新、退出再登录都沿用（各种退出登录，包括页面自己的退出和「登录已失效」对话框的「清除」，清 OPFS 时都留着 `tmp/quiet-md/device.json`，2026-12-05）；页面在打开任何文件夹之前从 `ready` 拿到它和名字（`Chrome on macOS`，平台 `web`），写成自己的 `device.json`，所以文件夹元数据里一个浏览器只有一个设备（2026-12-05 之前页面每次刷新都是一台没名字的新设备：库同步好以后，名字和平台都空的设备按「移除已停用的设备」并进这个浏览器，元数据不丢，目录随下一次同步从云端消失）。
 - **库下完标记才列出来**（2026-12-05）：Worker 只把 `.quiet/format.json` 已经到了的库（或同步过一遍的空库）列给页面（`listed`），首次下载先下 `.quiet/` 下的文件。之前页面一开始就把空文件夹当新库打开，写了一个新 id 的 `format.json`，同步时和云端的撞成一条假冲突，还把新 id 传了上去。引擎这边 `format.json` 从此自己合并、不记冲突（第一次同步取云端的；之后取云端的 id、两边较新的 format），旧版本留下的这类冲突记录读到就删。桌面的「同步到这台电脑」也是先把空文件夹加进侧栏，同一个修法覆盖。
 - 没有 OPFS（个别浏览器的无痕窗口）时只在内存里，刷新要重新下载。
 - 退出登录：清掉 OPFS 里的全部副本和 localStorage，云端不受影响。页面自己清（停掉 Worker、删 OPFS `quiet/`、清 localStorage），同时 POST `/auth/sign-out` 带 `Quiet-Cleared: 1`，这时站点不再回 `Clear-Site-Data`（Chrome 处理它要 13–16 秒），点下去 1–2 秒回到未登录页。没带这个头的退出（网页上的表单）照旧回 `Clear-Site-Data`。登录时浏览器若还带着旧会话的 cookie，旧会话作废，不会每登录一次多一条设备。

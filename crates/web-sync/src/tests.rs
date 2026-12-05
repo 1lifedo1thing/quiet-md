@@ -189,6 +189,13 @@ fn what_would_be_lost_is_known_offline_and_zipped() {
     assert_eq!(left, want);
     let z = s.web.zip_of(&left);
     assert_eq!(&z[..4], b"PK\x03\x04");
+    // Named from their folders, not where this browser keeps them; dated.
+    let names: Vec<String> = left.iter().filter_map(|p| p.strip_prefix(&s.web.root).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2);
+    for n in &names { assert!(n.starts_with("Notes/") && z.windows(n.len()).any(|w| w == n.as_bytes()), "{n}"); }
+    let root = s.web.root.to_string_lossy().trim_start_matches('/').to_string();
+    assert!(!z.windows(root.len()).any(|w| w == root.as_bytes()));
+    assert_ne!(u16::from_le_bytes([z[12], z[13]]), 0, "a date");
     assert_eq!(u16::from_le_bytes([z[z.len() - 12], z[z.len() - 11]]), 3, "three entries");
     // Synced again (signed in again), nothing is left.
     let token = s.cloud.sign_in("a@example.com");
@@ -199,10 +206,16 @@ fn what_would_be_lost_is_known_offline_and_zipped() {
 
 #[test]
 fn a_stored_zip_has_the_names_and_checksums() {
-    let z = zip_stored(&[("Cloud/笔记/a.md".into(), b"123456789".to_vec()), ("Local/b.md".into(), vec![])]);
+    // 2026-12-05 07:46:30 here.
+    let t = fdl_core::time::local_to_unix(2026, 12, 5, 7, 46) as u64 + 30;
+    let z = zip_stored(&[ZipFile { name: "笔记/a.md".into(), bytes: b"123456789".to_vec(), time: t }, ZipFile { name: "b.md".into(), bytes: vec![], time: 0 }]);
     // The first entry's CRC-32 of "123456789" is the standard check value.
     assert_eq!(u32::from_le_bytes(z[14..18].try_into().unwrap()), 0xCBF4_3926);
-    assert_eq!(&z[30..30 + "Cloud/笔记/a.md".len()], "Cloud/笔记/a.md".as_bytes());
+    assert_eq!(&z[30..30 + "笔记/a.md".len()], "笔记/a.md".as_bytes());
+    // Its time, local, as MS-DOS has it: 07:46:30 on 2026-12-05.
+    let (time, date) = (u16::from_le_bytes([z[10], z[11]]), u16::from_le_bytes([z[12], z[13]]));
+    assert_eq!((time >> 11, (time >> 5) & 63, (time & 31) * 2), (7, 46, 30));
+    assert_eq!(((date >> 9) + 1980, (date >> 5) & 15, date & 31), (2026, 12, 5));
     if let Ok(dir) = std::env::var("QUIET_ZIP_OUT") { std::fs::write(format!("{dir}/t.zip"), &z).unwrap() }
 }
 
@@ -298,4 +311,22 @@ fn a_library_removed_from_the_cloud_leaves_nothing_here() {
     assert!(!path.fs_exists());
     let o = s.web.open(&s.lib).unwrap();
     assert_eq!(o.path, path, "under its own name");
+}
+
+/// A folder emptied on the page (its last document to the trash) stays a folder: the page starts
+/// with it after a reload, so the trash still knows where its documents were, and puts them back there.
+#[test]
+fn an_emptied_folder_is_still_there_after_a_reload() {
+    let mut s = setup();
+    let lib = s.web.opened[0].path.clone();
+    let sub = lib.join("子文件夹");
+    s.web.apply(vec![Edit { path: sub.join("子文档.xml"), ver: 0, bytes: Some(doc(&["x"]).into_bytes()), dir: false }]).unwrap();
+    s.web.sync(&s.lib.id, true, None, &|_| {});
+    s.web.apply(vec![Edit { path: sub.join("子文档.xml"), ver: 0, bytes: None, dir: false }]).unwrap();
+    s.web.sync(&s.lib.id, true, None, &|_| {});
+    assert!(sub.fs_is_dir() && files_under(&sub).is_empty());
+    let dirs = s.web.page_dirs();
+    assert!(dirs.contains(&lib) && dirs.contains(&sub), "{dirs:?}");
+    // Not a folder with something in it (its files bring it), nor the worker's own.
+    assert!(!dirs.iter().any(|d| d.starts_with(&s.web.home.data)) && dirs.len() == 2, "{dirs:?}");
 }

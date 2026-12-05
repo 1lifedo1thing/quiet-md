@@ -23,6 +23,9 @@ pub struct Conflict {
     #[serde(with = "b64")]
     pub theirs: Vec<u8>,
     pub theirs_device: String,
+    /// That device's id, where known (records from before it was kept have none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub theirs_device_id: String,
     /// Where ours was kept over theirs; empty: the whole file (not a document, or no common base).
     pub regions: Vec<Region>,
     /// Milliseconds since 1970.
@@ -71,7 +74,7 @@ pub fn from_found(path: &str, merged: &[u8], theirs: &[u8], places: &[Place], de
         }
         _ => Some(Region { parent: vec![], start: 0, len: 0, ours: String::new(), theirs: String::new(), head: true }),
     }).collect();
-    Conflict { path: path.into(), theirs: theirs.to_vec(), theirs_device: device.into(), regions, time, reverse: false }
+    Conflict { path: path.into(), theirs: theirs.to_vec(), theirs_device: device.into(), theirs_device_id: String::new(), regions, time, reverse: false }
 }
 
 fn siblings<'a>(doc: &'a Document, parent: &[usize]) -> Option<&'a Vec<Block>> {
@@ -142,19 +145,35 @@ pub fn save(app_data: &Path, root_key: &str, c: &Conflict) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// A folder's records. One for a file that now comes together on its own (`engine::merges_itself`:
-/// the library's marker, which a web or desktop copy opened mid-download gave an id of its own)
-/// was never anything to decide: it goes as it is found.
-fn read_dir_records(d: &Path) -> Vec<(PathBuf, Conflict)> {
+/// The ids this device goes by in `app_data` (one per service it signed in to, `local::Config`).
+fn own_ids(app_data: &Path) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Config { #[serde(default)] device_id: String }
+    crate::vfs::read_dir(app_data.join("cloud")).into_iter().flatten().flatten()
+        .filter_map(|e| serde_json::from_slice::<Config>(&crate::vfs::read(e.path().join("config.json")).ok()?).ok())
+        .map(|c| c.device_id).filter(|id| !id.is_empty()).collect()
+}
+
+/// Whether a record was never anything to decide, and goes as it is found:
+/// - a file that now comes together on its own (`engine::merges_itself`: the library's marker,
+///   which a web or desktop copy opened mid-download gave an id of its own);
+/// - this device against itself (a push whose answer was lost, pulled back as another's by
+///   builds before `engine::State::sending`), or this device's own metadata, which only it writes.
+fn moot(c: &Conflict, own: &[String]) -> bool {
+    let own_meta = |id: &String| c.path.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/') || r == ".json");
+    crate::remote::engine::merges_itself(&c.path) || own.contains(&c.theirs_device_id) || own.iter().any(own_meta)
+}
+
+fn read_dir_records(d: &Path, own: &[String]) -> Vec<(PathBuf, Conflict)> {
     crate::vfs::read_dir(d).into_iter().flatten().flatten()
         .filter_map(|e| { let p = e.path(); let c: Conflict = serde_json::from_slice(&crate::vfs::read(&p).ok()?).ok()?; Some((p, c)) })
-        .filter(|(p, c)| !crate::remote::engine::merges_itself(&c.path) || resolve(p).is_err())
+        .filter(|(p, c)| !moot(c, own) || resolve(p).is_err())
         .collect()
 }
 
 /// A file's records, oldest first.
 pub fn load(app_data: &Path, root_key: &str, path: &str) -> Vec<(PathBuf, Conflict)> {
-    let mut out = read_dir_records(&dir(app_data, root_key).join(path_id(path)));
+    let mut out = read_dir_records(&dir(app_data, root_key).join(path_id(path)), &own_ids(app_data));
     out.retain(|(_, c)| c.path == path);
     out.sort_by_key(|(_, c)| c.time);
     out
@@ -162,7 +181,8 @@ pub fn load(app_data: &Path, root_key: &str, path: &str) -> Vec<(PathBuf, Confli
 
 /// Every record of a top-level folder, oldest first.
 pub fn all(app_data: &Path, root_key: &str) -> Vec<(PathBuf, Conflict)> {
-    let mut out: Vec<_> = crate::vfs::read_dir(dir(app_data, root_key)).into_iter().flatten().flatten().flat_map(|e| read_dir_records(&e.path())).collect();
+    let own = own_ids(app_data);
+    let mut out: Vec<_> = crate::vfs::read_dir(dir(app_data, root_key)).into_iter().flatten().flatten().flat_map(|e| read_dir_records(&e.path(), &own)).collect();
     out.sort_by_key(|(_, c)| c.time);
     out
 }

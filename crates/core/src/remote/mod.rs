@@ -168,6 +168,12 @@ pub trait SyncRemote {
     /// The messages of the commits after `from` up to `to`, newest first
     /// (for their trailers, [`engine::KEPT_MINE`]); empty where not known.
     fn messages(&self, _from: &str, _to: &str) -> Result<Vec<String>> { Ok(vec![]) }
+    /// The id of the commit the last [`commit`](Self::commit) made (or tried to: its answer may
+    /// have been lost after the remote took it), where the remote knows it before the answer.
+    fn tried(&self) -> Option<Sha> { None }
+    /// Whether `commit` is `head` or one of its ancestors, looking back no further than `since`
+    /// (an ancestor of both); false where the remote can't tell.
+    fn descends(&self, head: &str, commit: &str, _since: Option<&str>) -> Result<bool> { Ok(head == commit) }
 }
 
 /// Git's id for a file's contents (`git hash-object`), so a file on disk can

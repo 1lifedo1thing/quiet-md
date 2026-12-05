@@ -81,7 +81,7 @@ impl Page {
 }
 
 /// This browser as a device in the folders' metadata (`fdl_core::store::device`): the worker's
-/// id (made once, kept in OPFS until signing out) and name, before any folder opens; the page
+/// id (made once, kept in OPFS, signing out too) and name, before any folder opens; the page
 /// keeps nothing of its own across a reload, and would be a new, nameless device every time.
 fn use_device(d: &serde_json::Value) {
     let (Some(id), Some(name)) = (d.get("id").and_then(|v| v.as_str()), d.get("name").and_then(|v| v.as_str())) else { return };
@@ -539,12 +539,15 @@ fn send_edits() {
     post_transfer("edits", |o| set(o, "files", &edits), &transfer);
 }
 
-/// A top-level folder removed in the app (移除文件夹) is a library closed in this browser.
+/// A top-level folder removed in the app (移除文件夹) is a library closed in this browser. The
+/// sidebar's folders changing (one removed from the cloud goes a moment after the worker says so)
+/// redo Settings › Sync's list of the folders here.
 fn notice_closed(cx: &mut App) {
     let shown: HashSet<String> = cx.global::<crate::shared_store::SharedStore>().top_keys_dirs().into_iter().map(|(k, _)| k).collect();
     let closed: Vec<String> = PAGE.with(|p| {
         let mut p = p.borrow_mut();
         let gone = p.shown.iter().filter(|k| !shown.contains(*k) && p.opened.iter().any(|o| &o.id == *k)).cloned().collect();
+        if p.shown != shown { p.status_changed = true }
         p.shown = shown;
         gone
     });
@@ -594,26 +597,64 @@ async fn forget_here() {
     go("/");
 }
 
-/// This browser's copies (OPFS `quiet/`) go. A stopped worker's open files are let go of a moment later.
+/// This browser's copies (OPFS `quiet/`) go, all but its device id (`fdl_core::store::device`): signed
+/// in again it is the same device, not one more in every folder's metadata, as a computer stays one
+/// across signing out (the worker's own `forget` keeps it too). A stopped worker's open files are let
+/// go of a moment later.
 async fn clear_copies() {
+    use wasm_bindgen_futures::JsFuture;
     let storage = web_sys::window().and_then(|w| Reflect::get(&w.navigator(), &"storage".into()).ok());
-    let root = match storage.and_then(|s| Reflect::get(&s, &"getDirectory".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).and_then(|f| f.call0(&s).ok())) {
-        Some(p) => wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(p)).await.ok(),
+    let root = match storage.and_then(|s| js_call(&s, "getDirectory", &[]).ok()) {
+        Some(p) => JsFuture::from(js_sys::Promise::from(p)).await.ok(),
         None => None,
     };
     let Some(root) = root else { return };
-    let Ok(remove) = Reflect::get(&root, &"removeEntry".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else { return };
-    let opts = Object::new();
-    set(&opts, "recursive", &true.into());
+    let Ok(p) = js_call(&root, "getDirectoryHandle", &[CLOUD_DIR.into()]) else { return };
+    // Never made here (no folder synced): nothing to clear.
+    let Ok(dir) = JsFuture::from(js_sys::Promise::from(p)).await else { return };
+    let keep = fdl_core::store::local_data_dir().join("device.json").to_string_lossy().trim_start_matches('/').to_string();
     for wait in [0, 50, 150, 300, 600] {
         sleep(wait).await;
-        let Ok(p) = remove.call2(&root, &CLOUD_DIR.into(), &opts) else { break };
-        match wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(p)).await {
-            Ok(_) => break,
-            Err(e) if Reflect::get(&e, &"name".into()).ok().and_then(|n| n.as_string()).as_deref() == Some("NotFoundError") => break,
+        match clear_except(dir.clone(), String::new(), &keep).await {
+            Ok(()) => break,
             Err(e) => log::warn!("cloud: clearing this browser's copies: {e:?}"),
         }
     }
+}
+
+/// `o.m(args…)`.
+fn js_call(o: &JsValue, m: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
+    let f: js_sys::Function = Reflect::get(o, &m.into())?.dyn_into()?;
+    f.apply(o, &args.iter().collect::<Array>())
+}
+
+/// Everything in the OPFS folder `dir` (at `prefix` under `quiet/`) goes but the file at `keep` and the folders on its way.
+fn clear_except<'a>(dir: JsValue, prefix: String, keep: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), JsValue>> + 'a>> {
+    Box::pin(async move {
+        use wasm_bindgen_futures::JsFuture;
+        let names = js_call(&dir, "keys", &[])?;
+        let mut all = vec![];
+        loop {
+            let r = JsFuture::from(js_sys::Promise::from(js_call(&names, "next", &[])?)).await?;
+            if Reflect::get(&r, &"done".into())?.is_truthy() { break }
+            if let Some(n) = Reflect::get(&r, &"value".into())?.as_string() { all.push(n) }
+        }
+        for name in all {
+            let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            if path == keep { continue }
+            if keep.starts_with(&format!("{path}/")) && let Ok(sub) = JsFuture::from(js_sys::Promise::from(js_call(&dir, "getDirectoryHandle", &[name.as_str().into()])?)).await {
+                clear_except(sub, path, keep).await?;
+                continue
+            }
+            let opts = Object::new();
+            set(&opts, "recursive", &true.into());
+            match JsFuture::from(js_sys::Promise::from(js_call(&dir, "removeEntry", &[name.as_str().into(), opts.into()])?)).await {
+                Err(e) if Reflect::get(&e, &"name".into()).ok().and_then(|n| n.as_string()).as_deref() != Some("NotFoundError") => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    })
 }
 
 /// What the page keeps in localStorage goes (the account row, the pictures of the sidebar and the
@@ -663,9 +704,11 @@ async fn call(method: &str, path: &str, body: Option<serde_json::Value>) -> Resu
     if r.ok() { Ok(v) } else { Err(v.pointer("/error/message").and_then(|m| m.as_str()).map_or_else(|| format!("HTTP {}", r.status()), str::to_string)) }
 }
 
-/// Settings › Sync's account pieces, asked again (signed in only).
+/// Settings › Sync's account pieces, asked again (signed in only); the worker asks for the
+/// account's folders too (云端的其他文件夹: one made or removed on another device shows up).
 pub fn refresh_account() {
     if PAGE.with(|p| { let mut p = p.borrow_mut(); if p.user.is_none() { return true } p.account_at = js_sys::Date::now(); false }) { return }
+    post("account", |_| {});
     wasm_bindgen_futures::spawn_local(async {
         let (s, d, x) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None));
         PAGE.with(|p| {
@@ -811,7 +854,8 @@ fn open_made(cx: &mut App) {
 
 /// A library from the cloud opens in this browser (no place to pick: it lives here).
 pub fn download(library: &str, _into: PathBuf, _: &mut App) { post("open", |o| set(o, "library", &library.into())) }
-pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; }).detach(); }
+/// The worker removes it and lists the account's folders again; 最近从云端删除 is asked again here.
+pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; refresh_account(); }).detach(); }
 pub fn merge_first(_: &str, _: &mut App) {}
 pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
 

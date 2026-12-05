@@ -46,6 +46,8 @@ pub struct QuietCloud {
     pulled: Mutex<Option<(Option<Sha>, Option<Sha>, Vec<ChangedFile>)>>,
     /// Contents that came with it, by blob id.
     inline: Mutex<HashMap<Sha, Vec<u8>>>,
+    /// The commit the last push made ([`SyncRemote::tried`]).
+    tried: Mutex<Option<Sha>>,
 }
 
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
@@ -56,7 +58,7 @@ enum Pushed { Moved, Unsupported, Missing }
 
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default() }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default() }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
@@ -183,6 +185,9 @@ impl QuietCloud {
 
     fn commit_obj(&self, sha: &str) -> Result<Commit> { Commit::decode(&self.meta(sha, Kind::Commit)?) }
 
+    /// Who made `commit`: the device's id and name.
+    pub fn author(&self, commit: &str) -> Result<(String, String)> { let c = self.commit_obj(commit)?; Ok((c.device, c.device_name)) }
+
     fn tree_items(&self, sha: &str) -> Result<Vec<Item>> {
         let items = object::decode_tree(&self.meta(sha, Kind::Tree)?)?;
         let mut ch = self.chunked.lock().unwrap();
@@ -237,16 +242,28 @@ impl QuietCloud {
         if (200..300).contains(&r.status) { Ok(()) } else { Err(self.failed(&r)) }
     }
 
-    /// `objs` stored and the head moved to `commit`, in one request.
+    /// `objs` stored and the head moved to `commit`, in one request. When the answer doesn't
+    /// say so (lost: the connection cut, a server error; or a resent request refused because the
+    /// head moved, to this very commit) the head is asked: it may have landed all the same.
     fn push(&self, expect: Option<&str>, commit: &str, objs: &[(&str, Kind, &[u8])], sent: Option<&dyn Fn(u64)>) -> Result<Pushed> {
         if self.legacy() { return Ok(Pushed::Unsupported) }
         let body = api::encode_framed(&Push { expect: expect.map(Into::into), commit: commit.into() }, objs);
-        let r = self.raw_counted("POST", &self.lib("/commit"), Some(body), Some(Kind::Blob), sent)?;
+        let r = match self.raw_counted("POST", &self.lib("/commit"), Some(body), Some(Kind::Blob), sent) {
+            Ok(r) => r,
+            Err(e) => return if self.landed(commit) { Ok(Pushed::Moved) } else { Err(e) },
+        };
         if (200..300).contains(&r.status) { return Ok(Pushed::Moved) }
         if self.no_route(&r) { return Ok(Pushed::Unsupported) }
-        if r.status == 409 && serde_json::from_slice::<ErrorBody>(&r.body).is_ok_and(|b| b.error.code == "missing_objects") { return Ok(Pushed::Missing) }
+        let body = serde_json::from_slice::<ErrorBody>(&r.body).ok();
+        if r.status == 409 && body.as_ref().is_some_and(|b| b.error.code == "missing_objects") { return Ok(Pushed::Missing) }
+        if r.status == 409 && body.as_ref().and_then(|b| b.error.head.as_ref()).is_some_and(|h| h.commit.as_deref() == Some(commit)) { return Ok(Pushed::Moved) }
+        if r.status >= 500 && self.landed(commit) { return Ok(Pushed::Moved) }
         Err(self.failed(&r))
     }
+
+    /// Whether the head is `commit` now (a push whose answer was lost landed); false when that
+    /// can't be told either (the next sync finds out, `engine::State::sending`).
+    fn landed(&self, commit: &str) -> bool { self.head_seq().ok().and_then(|h| h.commit).as_deref() == Some(commit) }
 
     /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`api::MAX_REQUEST_BYTES`], in order.
     fn parts<'a>(objs: &[(&'a str, Kind, &'a [u8])]) -> Vec<Vec<(&'a str, Kind, &'a [u8])>> {
@@ -383,6 +400,21 @@ impl SyncRemote for QuietCloud {
         self.put(parent, changes, message, None)
     }
 
+    fn tried(&self) -> Option<Sha> { self.tried.lock().unwrap().clone() }
+
+    /// Up the parents from `head`, no further than `since` and 50 commits (a push whose answer was
+    /// lost is found again by the next sync, a commit or two later).
+    fn descends(&self, head: &str, commit: &str, since: Option<&str>) -> Result<bool> {
+        let mut at = Some(head.to_string());
+        for _ in 0..50 {
+            let Some(c) = at else { break };
+            if c == commit { return Ok(true) }
+            if Some(c.as_str()) == since { break }
+            at = self.commit_obj(&c)?.parent;
+        }
+        Ok(false)
+    }
+
     fn commit_sent(&self, _branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str, sent: &dyn Fn(Sent)) -> Result<Sha> {
         self.put(parent, changes, message, Some(sent))
     }
@@ -391,6 +423,8 @@ impl SyncRemote for QuietCloud {
 impl QuietCloud {
     /// `changes` on `parent` up and the head moved to them; `sent` (a first upload): in small requests, told after each.
     fn put(&self, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str, sent: Option<&dyn Fn(Sent)>) -> Result<Sha> {
+        // None until this push's commit is made: an error before that leaves no commit to look for.
+        *self.tried.lock().unwrap() = None;
         let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
         let fetch = |s: &str| self.tree_items(s);
         let mut root = Node::open(base_tree.as_deref(), &fetch)?;
@@ -421,6 +455,7 @@ impl QuietCloud {
         };
         let cb = c.encode();
         let commit = object::object_sha(Kind::Commit, &cb);
+        *self.tried.lock().unwrap() = Some(commit.clone());
         objs.push((commit.clone(), Kind::Commit, cb.into()));
 
         let mut seen = std::collections::HashSet::new();
