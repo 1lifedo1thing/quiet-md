@@ -20,7 +20,7 @@ use super::super::{Entry, Error, Http, Request, Result, SyncRemote, safe_path};
 use super::super::UreqHttp;
 use crate::vfs::PathExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -433,6 +433,9 @@ pub fn sync_edit(run: &Run, link: &Link, paused: &dyn Fn() -> bool, progress: &d
 pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused: &dyn Fn() -> bool, progress: &dyn Fn(Phase, u64, u64, Option<(u64, u64)>)) -> Result<(Done, Outcome)> {
     let _lock = run.home.folder_lock(&link.key, true)?;
     if !link.path.fs_is_dir() { return Err(Error::Local(format!("{} is not there", link.path.display()))) }
+    // A folder inside another library: what its pages take from that one's pictures goes along.
+    let lent = Borrowing { inner: folder, extra: borrowed(&link.path, folder)? };
+    let folder: &dyn Folder = if lent.extra.is_empty() { folder } else { &lent };
     let dir = run.home.state_dir(&link.key);
     let mut state = State::load(&dir)?;
     // A new link (or the folder linked to another library): start over.
@@ -534,6 +537,79 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     if out.needs_choice { return Ok((Done::NeedsChoice, out)) }
     absorb(&mut all, out);
     Ok((Done::Synced, all))
+}
+
+/// A folder inside another library goes to the cloud whole (`Store::borrowed_assets_at`): the
+/// pictures and attachments its pages take from that library's asset folder are, to sync, its own
+/// `.assets/<name>`, read from where they are. Nothing is added here:
+/// - one coming down as it is there (the same bytes) is taken as here, not written;
+/// - with other bytes (changed elsewhere) it is written, and from then on is this folder's own;
+/// - one removed elsewhere stays where it is, and goes up again while a page names it;
+/// - changed or removed in the outer library, or no page naming it any more, the cloud follows
+///   at the next sync (its size and time are the outer file's; gone, it is gone from the list).
+///
+/// A file of the folder's own by that name always wins. The outer library is never touched.
+struct Borrowing<'a> { inner: &'a dyn Folder, extra: BTreeMap<String, PathBuf> }
+
+impl Folder for Borrowing<'_> {
+    fn list(&self) -> Result<Vec<Local>> {
+        let mut out = self.inner.list()?;
+        let own: HashSet<String> = out.iter().map(|f| f.path.clone()).collect();
+        for (path, from) in &self.extra {
+            if own.contains(path) { continue }
+            let Ok(m) = crate::vfs::metadata(from) else { continue };
+            let modified = m.modified().ok().and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            out.push(Local { path: path.clone(), size: m.len(), modified });
+        }
+        Ok(out)
+    }
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        match self.borrowed(path) {
+            Some(from) => crate::vfs::read(from).map_err(|e| Error::Local(format!("{}: {e}", from.display()))),
+            None => self.inner.read(path),
+        }
+    }
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        if let Some(from) = self.borrowed(path) && crate::vfs::read(from).is_ok_and(|b| b == bytes) { return Ok(()) }
+        self.inner.write(path, bytes)
+    }
+    fn remove(&self, path: &str) -> Result<()> {
+        if self.borrowed(path).is_some() { return Ok(()) }
+        self.inner.remove(path)
+    }
+    fn exists(&self, path: &str) -> bool { self.borrowed(path).is_some() || self.inner.exists(path) }
+}
+
+impl Borrowing<'_> {
+    /// Where `path` is read from when it is borrowed: not the folder's own, and still there.
+    fn borrowed(&self, path: &str) -> Option<&PathBuf> {
+        self.extra.get(path).filter(|from| !self.inner.exists(path) && from.fs_is_file())
+    }
+}
+
+/// What `root`'s pages borrow from an outer library (`Borrowing`), as `.assets/<name>`: looked up
+/// again only when the folder's files or the outer asset folders have changed (names, sizes, times).
+fn borrowed(root: &Path, folder: &dyn Folder) -> Result<BTreeMap<String, PathBuf>> {
+    static LAST: std::sync::Mutex<Vec<(PathBuf, u64, BTreeMap<String, PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+    let library = |d: &Path| d.join(".quiet").join("format.json").fs_is_file();
+    let outer: Vec<&Path> = root.ancestors().skip(1).filter(|d| library(d)).collect();
+    if outer.is_empty() { return Ok(BTreeMap::new()) }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in folder.list()? { std::hash::Hash::hash(&(&f.path, f.size, f.modified), &mut h) }
+    for d in &outer {
+        let dir = crate::store::Store::assets_in(d);
+        for f in Dir(dir).list().unwrap_or_default() { std::hash::Hash::hash(&(&f.path, f.size, f.modified), &mut h) }
+    }
+    let print = std::hash::Hasher::finish(&h);
+    if let Some((_, _, b)) = LAST.lock().unwrap().iter().find(|(p, v, _)| p == root && *v == print) { return Ok(b.clone()) }
+    let assets = crate::store::Store::assets_in(root);
+    let base = crate::paths::portable_in(&assets, root).unwrap_or_else(|| ".assets".into());
+    let found: BTreeMap<String, PathBuf> = crate::store::Store::borrowed_assets_at(root).map_err(|e| Error::Local(format!("{e:#}")))?
+        .into_iter().map(|(n, from)| (format!("{base}/{n}"), from)).collect();
+    let mut last = LAST.lock().unwrap();
+    last.retain(|(p, _, _)| p != root);
+    last.push((root.to_path_buf(), print, found.clone()));
+    Ok(found)
 }
 
 /// What a folder shows after a sync (`prev` while it only waits to try again).

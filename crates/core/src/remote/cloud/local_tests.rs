@@ -482,3 +482,64 @@ fn signed_out_and_in_again_on_joins_the_folders_library() {
     c.write("别的.md", "c");
     assert_ne!(c.on(None).library, lib);
 }
+
+/// A folder kept inside another library and synced on its own: the pictures and attachments its
+/// pages take from that library's asset folder (by an old absolute path, or relative to it) are in
+/// its cloud copy as its own `.assets/<name>`, so another computer (or the web) has them; nothing
+/// is added to it here, coming back down writes nothing, and the outer library is left as it was.
+/// The cloud follows the outer file: changed, it goes up again; gone, it goes from the cloud.
+#[test]
+fn a_folder_inside_a_library_takes_its_borrowed_pictures_along() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (mut a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    let outer = a.root.clone();
+    Dir(outer.clone()).write(".quiet/format.json", b"{\"format\":6}").unwrap();
+    for f in [".assets/a b.png", ".assets/unused.png", ".assets/files/u1/说明.pdf"] { Dir(outer.clone()).write(f, f.as_bytes()).unwrap() }
+    a.root = outer.join("Han Meimei");
+    a.write(".quiet/format.json", "{\"format\":6}");
+    a.write("Signals & Clocks/Clock.md", "![](/Users/x/Documents/Quiet.md/.assets/a%20b.png)\n\n[说明](../../.assets/files/u1/说明.pdf)\n");
+    let here = a.files();
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    let got = b.files();
+    assert_eq!(got.get(".assets/a b.png").map(String::as_str), Some(".assets/a b.png"));
+    assert_eq!(got.get(".assets/files/u1/说明.pdf").map(String::as_str), Some(".assets/files/u1/说明.pdf"));
+    assert!(!got.contains_key(".assets/unused.png"));
+    assert_eq!(got["Signals & Clocks/Clock.md"], here["Signals & Clocks/Clock.md"]);
+    // Nothing was added here, and syncing again neither sends nor takes anything.
+    let (_, out) = a.sync().unwrap();
+    assert!(out.uploaded.is_empty() && out.downloaded.is_empty(), "{out:?}");
+    assert_eq!(a.files(), here);
+    // Changed in the outer library: the cloud follows, and still nothing lands here.
+    Dir(outer.clone()).write(".assets/a b.png", b"redrawn").unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert_eq!(b.files()[".assets/a b.png"], "redrawn");
+    assert_eq!(a.files(), here);
+    // Another computer edits a page: it comes down, the borrowed files stay where they are.
+    b.write("Signals & Clocks/Clock.md", "![](/Users/x/Documents/Quiet.md/.assets/a%20b.png)\n\n[说明](../../.assets/files/u1/说明.pdf)\n\nmore\n");
+    assert!(synced(&b.state()) && synced(&a.state()));
+    assert!(a.files()["Signals & Clocks/Clock.md"].ends_with("more\n"));
+    assert!(!a.root.join(".assets/a b.png").exists() && !a.root.join(".assets/files").exists());
+    // Removed elsewhere while a page still names it: the outer file stays, and it goes up again
+    // at this computer's next sync (the one after taking the removal; the next poll at most).
+    vfs::remove_file(b.root.join(".assets/files/u1/说明.pdf")).unwrap();
+    assert!(synced(&b.state()) && synced(&a.state()) && synced(&a.state()) && synced(&b.state()));
+    assert!(outer.join(".assets/files/u1/说明.pdf").exists());
+    assert!(b.files().contains_key(".assets/files/u1/说明.pdf"));
+    // Gone from the outer library: gone from the cloud.
+    vfs::remove_file(outer.join(".assets/a b.png")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(!b.files().contains_key(".assets/a b.png"));
+    assert!(outer.join(".assets/unused.png").exists());
+}
+
+/// A folder no library holds borrows nothing.
+#[test]
+fn a_folder_of_its_own_borrows_nothing() {
+    let root = temp("own");
+    Dir(root.clone()).write("n.md", b"![](/Users/x/Quiet.md/.assets/p.png)").unwrap();
+    assert!(crate::store::Store::borrowed_assets_at(&root).unwrap().is_empty());
+    assert!(!root.join(".assets").exists());
+}

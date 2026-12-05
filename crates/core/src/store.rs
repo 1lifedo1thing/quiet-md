@@ -985,7 +985,8 @@ fn in_assets(root: &Path, written: &str) -> Option<PathBuf> {
     (0..parts.len()).rev().filter(|&i| matches!(parts[i], "assets" | ".assets")).find_map(|i| {
         let rest = &parts[i + 1..];
         if rest.is_empty() || rest.contains(&"..") { return None; }
-        Some(rest.iter().fold(dir.clone(), |p, s| p.join(s))).filter(|q| q.fs_exists())
+        // On the web a picture not shown yet is still in OPFS (`vfs::lazy`): there all the same.
+        Some(rest.iter().fold(dir.clone(), |p, s| p.join(s))).filter(|q| q.fs_exists() || crate::vfs::lazy(q))
     })
 }
 
@@ -1399,6 +1400,64 @@ impl Store {
         sizes.retain(|(name, _)| !used.contains(&key(name)));
         sizes.sort();
         Ok(sizes)
+    }
+
+    /// A top-level folder inside another library (workspaces.md 2.6) shows pictures and
+    /// attachments its pages name from that library's asset folder (`library_tops`), but a copy
+    /// of it alone (in the cloud, on the web or a phone) has only its own. These are the ones it
+    /// borrows: named by its pages, in an outer library's asset folder (the innermost that has
+    /// it), not in its own. Each as its name in the asset folder (`x.png`, `files/<id>/<name>`)
+    /// and where it is. Found by name as `unused_assets_at` does; nothing is written.
+    /// None for a folder no library holds, or one in the old layout.
+    pub fn borrowed_assets_at(root: &Path) -> Result<Vec<(String, PathBuf)>> {
+        let library = |d: &Path| d.join(INTERNAL).join("format.json").fs_is_file();
+        if Self::flat_at(root) { return Ok(vec![]) }
+        let outer: Vec<PathBuf> = root.ancestors().skip(1).filter(|d| library(d) && !Self::flat_at(d)).map(Path::to_path_buf).collect();
+        if outer.is_empty() { return Ok(vec![]) }
+        let mine = Self::assets_in(root);
+        // What the outer libraries hold that this one doesn't, innermost first: a name (or an
+        // attachment's `files/<id>/<name>`) and where it is.
+        let mut offered: Vec<(String, PathBuf)> = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for lib in &outer {
+            let dir = Self::assets_in(lib);
+            let Ok(rd) = crate::vfs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
+                if name.starts_with('.') { continue }
+                let Ok(t) = e.file_type() else { continue };
+                if name == "files" && t.fs_is_dir() {
+                    for d in crate::vfs::read_dir(e.path()).into_iter().flatten().flatten() {
+                        let Some(id) = d.file_name().to_str().map(str::to_string) else { continue };
+                        if id.starts_with('.') { continue }
+                        for f in crate::vfs::read_dir(d.path()).into_iter().flatten().flatten() {
+                            let Some(n) = f.file_name().to_str().map(str::to_string) else { continue };
+                            if !n.starts_with('.') && f.file_type().is_ok_and(|t| t.fs_is_file()) { offered.push((format!("files/{id}/{n}"), f.path())) }
+                        }
+                    }
+                } else if t.fs_is_file() && !["-journal", "-wal", "-shm"].iter().any(|s| name.ends_with(s)) {
+                    offered.push((name, e.path()))
+                }
+            }
+        }
+        offered.retain(|(n, _)| seen.insert(n.clone()) && !crate::paths::resolve(n, &mine).fs_exists());
+        if offered.is_empty() { return Ok(vec![]) }
+        // What a page must hold: the name, or an attachment's `<id>` (as `unused_assets_at`).
+        let key = |name: &str| -> String { name.strip_prefix("files/").and_then(|r| r.split('/').next()).unwrap_or(name).to_string() };
+        let found = layout::scan(root, &mut |_, _, _, _| true);
+        let mut used = std::collections::HashSet::new();
+        for rel in &found.docs {
+            if offered.iter().all(|(n, _)| used.contains(&key(n))) { break }
+            let Ok(bytes) = crate::vfs::read(root.join(rel)) else { continue };
+            let text = String::from_utf8_lossy(&bytes);
+            let mut loose: Option<String> = None;
+            for (n, _) in &offered {
+                let k = key(n);
+                if used.contains(&k) { continue }
+                if text.contains(k.as_str()) || loose.get_or_insert_with(|| decoded(&text)).contains(k.as_str()) { used.insert(k); }
+            }
+        }
+        Ok(offered.into_iter().filter(|(n, _)| used.contains(&key(n))).collect())
     }
 
     /// Take the sweep's files out of the asset folder into
@@ -2335,7 +2394,7 @@ impl Store {
                 // As `image_path_in` has read them: a folder in it, no scheme.
                 if !(src.contains(['/', '\\']) && !src.contains(':')) { return None }
                 let at: Vec<PathBuf> = tops().iter().map(|t| crate::paths::resolve(src, t)).collect();
-                return at.iter().find(|p| p.fs_exists()).or(at.first()).cloned();
+                return at.iter().find(|p| p.fs_exists() || crate::vfs::lazy(p)).or(at.first()).cloned();
             }
             if Path::new(src).fs_is_absolute() && Path::new(src).fs_exists() { return None }
             tops().iter().find_map(|t| in_assets(t, src))
