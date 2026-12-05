@@ -71,6 +71,23 @@ pub(super) enum Reveal {
     /// The caret's line back at this many px below the page's top (a zoom
     /// keeps the line being read where it was).
     At(f32),
+    /// This share of a block's height back at this many px below the page's top (a zoom
+    /// with no caret on the page keeps the line in its middle where it was).
+    Keep(BlockId, f32, f32),
+}
+
+/// How long 放大 / 缩小 takes to reach its size.
+const ZOOM_SECS: f32 = 0.16;
+
+/// 放大 / 缩小 on its way: the body size glides `from` → `to` (pt), easing out, `now` being
+/// what the last frame drew, and the line being read held where it was each frame.
+#[derive(Clone, Copy)]
+pub(crate) struct ZoomAnim {
+    from: f32, to: f32, now: f32, start: web_time::Instant, hold: Option<Reveal>,
+    /// The held line as a row of the list, the share of its height and px below the page's top:
+    /// the list puts it back while it lays the rows out (`ListState::keep_at`), so each frame draws
+    /// it in place, `hold` mending what is left once they are drawn.
+    pin: Option<(usize, f32, f32)>,
 }
 
 /// `box-shadow: 0 0 0 1px` around a radius-8 bordered box. (A GPUI shadow
@@ -1451,25 +1468,77 @@ impl Editor {
             && self.core.block_sel.is_none() && self.core.sel.is_collapsed()
     }
 
-    /// 放大 / 缩小 is about to change the text size: the line being read stays
-    /// where it is. A caret on the page keeps its height (in 打字机模式 the
-    /// middle); otherwise the row at the top keeps its share scrolled past.
-    pub fn hold_position(&mut self, ratio: f32) {
+    /// 放大 / 缩小 from `pt` to `next`: the text glides there (`tick_zoom`) and the line being
+    /// read stays where it is. A caret on the page keeps its height (in 打字机模式 the middle);
+    /// otherwise the line in the page's middle does. A step taken while one glides goes on from
+    /// where that one is, holding the same line.
+    pub fn start_zoom(&mut self, pt: f32, next: f32) {
+        let (hold, pin) = match self.zoom_anim { Some(a) => (a.hold, a.pin), None => (self.zoom_hold(), None) };
+        let pin = pin.or_else(|| self.zoom_pin(hold?));
+        let now = self.zoom_anim.map_or(pt, |a| a.now);
+        self.zoom_anim = Some(ZoomAnim { from: now, to: next, now, start: web_time::Instant::now(), hold, pin });
+    }
+
+    fn zoom_hold(&self) -> Option<Reveal> {
         let view = self.list.viewport_bounds();
         let h = self.core.sel.head;
         let at = self.cache.borrow().get(&h.block).map(|l| l.position_for(h.offset).y);
-        match at.filter(|y| *y >= view.top() && *y < view.bottom()) {
-            Some(y) if self.core.block_sel.is_none() => {
-                let tw = self.typewriter_on();
-                self.reveal = Some((if tw { Reveal::Caret } else { Reveal::At(f32::from(y - view.top())) }, 0));
-                // 打字机模式: back on the middle in one go, not a glide.
-                self.tw_snap = tw;
-            }
-            _ => {
-                let top = self.list.logical_scroll_top();
-                self.list.scroll_to(ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item * ratio });
+        if let Some(y) = at.filter(|y| *y >= view.top() && *y < view.bottom()) && self.core.block_sel.is_none() {
+            return Some(if self.typewriter_on() { Reveal::Caret } else { Reveal::At(f32::from(y - view.top())) });
+        }
+        // The innermost block across the middle, else the one nearest it.
+        let mid = view.center().y;
+        let bounds = self.block_bounds.borrow();
+        let (id, b) = bounds.iter().filter(|(_, b)| b.top() <= mid && b.bottom() > mid).min_by(|a, b| f32::from(a.1.size.height).total_cmp(&f32::from(b.1.size.height)))
+            .or_else(|| bounds.iter().min_by(|a, b| f32::from((a.1.center().y - mid).abs()).total_cmp(&f32::from((b.1.center().y - mid).abs()))))?;
+        let share = if b.size.height > px(0.) { f32::from(mid - b.top()) / f32::from(b.size.height) } else { 0. };
+        Some(Reveal::Keep(*id, share, f32::from(mid - view.top())))
+    }
+
+    /// `hold` as the list's row it falls in: the row, the share of its height (its gap above
+    /// included) and px below the page's top.
+    fn zoom_pin(&self, hold: Reveal) -> Option<(usize, f32, f32)> {
+        let view = self.list.viewport_bounds();
+        let (block, y) = match hold {
+            Reveal::At(y) => (self.core.sel.head.block, y),
+            Reveal::Keep(id, _, y) => (id, y),
+            _ => return None,
+        };
+        let ix = self.item_of(block)?;
+        let Some(Item::Block { path, gap }) = self.items.get(ix) else { return None };
+        let mut list = self.core.doc.blocks.as_slice();
+        let mut row = None;
+        for &i in path { row = list.get(i); list = row.map_or(&[][..], |b| b.children.as_slice()); }
+        let b = self.block_bounds.borrow().get(&row?.id).copied()?;
+        let (top, h) = (f32::from(b.top() - view.top()) - gap, f32::from(b.size.height) + gap);
+        (h > 0.).then(|| (ix, (y - top) / h, y))
+    }
+
+    /// A frame of 放大 / 缩小: the size this frame draws at, the top row scaled with it before the
+    /// rows are laid out and the held line put back exactly once they are (`apply_reveal`).
+    fn tick_zoom(&mut self, window: &mut Window) {
+        let Some(mut a) = self.zoom_anim else { return };
+        let t = (a.start.elapsed().as_secs_f32() / ZOOM_SECS).min(1.);
+        let pt = if t >= 1. { a.to } else { a.from + (a.to - a.from) * (1. - (1. - t).powi(3)) };
+        crate::themes::set_doc_live(if t >= 1. { 0. } else { pt });
+        if pt != a.now {
+            match a.pin {
+                Some((ix, share, y)) => self.list.keep_at(ix, share, px(y)),
+                // Nothing to hold on the page: the top row keeps its share scrolled past.
+                None => {
+                    let top = self.list.logical_scroll_top();
+                    self.list.scroll_to(ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item * (pt / a.now) });
+                }
             }
         }
+        a.now = pt;
+        if let Some(r) = a.hold {
+            self.reveal = Some((r, 0));
+            // 打字机模式: on the middle at once, not a glide.
+            self.tw_snap = matches!(r, Reveal::Caret);
+        }
+        self.zoom_anim = (t < 1.).then_some(a);
+        window.request_animation_frame();
     }
 
     /// 放大 / 缩小's percentage in the note's corner.
@@ -1591,7 +1660,7 @@ impl Editor {
                 }
             },
             Reveal::Find(p) => (p.block, caret_rect(p)),
-            Reveal::Block(id) => (id, self.block_bounds.borrow().get(&id).copied()),
+            Reveal::Block(id) | Reveal::Keep(id, ..) => (id, self.block_bounds.borrow().get(&id).copied()),
         };
         let Some(t) = target else {
             if tries < 3
@@ -1621,6 +1690,7 @@ impl Editor {
             }
             Reveal::Caret => px(0.),
             Reveal::At(y) => t.top() - (view.top() + px(y)),
+            Reveal::Keep(_, share, y) => t.top() + t.size.height * share - (view.top() + px(y)),
             // The find box covers the top right of the page.
             // 打字机模式 brings a find hit to the middle too, where the caret will write.
             Reveal::Find(_) if crate::settings::typewriter() && !self.read_only => t.center().y - (view.top() + view.size.height * TYPEWRITER_LINE),
@@ -1689,6 +1759,7 @@ impl Editor {
             div().absolute().left(o.x).top(o.y).w(b.size.width).h(b.size.height).rounded(px(2.)).bg(Theme::block_selected().opacity(0.5)).border_1().border_color(Theme::block_selected())
         });
         let find_box = self.find_box(window, cx);
+        self.tick_zoom(window);
         if std::mem::take(&mut self.autoscroll) && self.reveal.is_none() {
             self.reveal = Some((Reveal::Caret, 0));
         }
