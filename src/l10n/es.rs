@@ -370,6 +370,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有匹配结果，换个关键词试试吧", "No hay resultados. Prueba con otra búsqueda"),
     ("本文被以下文档所引用", "Documentos que hacen referencia a este"),
     ("隐藏引用列表", "Ocultar referencias"),
+    ("子文档", "Subdocumentos"),
     ("反向引用", "Retroenlaces"),
     ("本文引用", "Enlaces de este documento"),
     ("此文档已被删除", "Este documento se ha eliminado"),

@@ -209,8 +209,8 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 /// alone (#523).
 pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
     let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
+    // A script plays in the window that shows (`devtools::opened`, or this one once it does): this one may close unseen.
     cx.open_window(options, |window, cx| {
-        devtools::start(window, cx);
         cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
     })
     .expect("open window");

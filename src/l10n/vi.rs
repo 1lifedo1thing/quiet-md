@@ -608,6 +608,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有匹配结果，换个关键词试试吧", "Không có kết quả phù hợp, hãy thử từ khóa khác"),
     ("本文被以下文档所引用", "Tài liệu này được các tài liệu sau tham chiếu"),
     ("隐藏引用列表", "Ẩn danh sách tham chiếu"),
+    ("子文档", "Tài liệu con"),
     ("反向引用", "Tham chiếu ngược"),
     ("本文引用", "Tham chiếu từ tài liệu này"),
     ("此文档已被删除", "Tài liệu này đã bị xóa"),

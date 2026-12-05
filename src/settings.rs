@@ -2491,6 +2491,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "没有匹配结果，换个关键词试试吧" => "No results. Try another search term.",
         "本文被以下文档所引用" => "Referenced by these documents",
         "隐藏引用列表" => "Hide references",
+        "子文档" => "Subdocuments",
         "反向引用" => "Backlinks",
         "本文引用" => "Links from this document",
         "此文档已被删除" => "This document was deleted",
