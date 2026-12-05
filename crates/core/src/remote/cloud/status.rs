@@ -4,7 +4,7 @@
 //! sidebar's icons and `quiet sync status --json` only read it. Plain data,
 //! so the interface can be built against made-up states.
 
-use super::api::{Library, Session, Usage};
+use super::api::{Library, Session, SignInMethod, Usage};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,12 @@ pub struct CloudStatus {
     /// The account's latest export, if any.
     #[serde(default)]
     pub export: Option<super::api::Export>,
+    /// The ways to sign in to the account (signed in), Google first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignInMethod>,
+    /// A way to sign in being added (`google`, `apple`): its page or sheet is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adding: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

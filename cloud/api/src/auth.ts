@@ -5,8 +5,8 @@
 // (Internal.signIn), with the nonce it sent Google.
 
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { P, type AppleSignIn, type GoogleSignIn, type SignedIn, type User } from "../../shared/api";
-import { RELAY, keep, verify, type AppleIdentity } from "./apple";
+import { LINK_HAS_ONE, LINK_IN_USE, P, type AppleSignIn, type GoogleSignIn, type LinkSignIn, type SignInMethod, type SignedIn, type User } from "../../shared/api";
+import { RELAY, keep, revoke, verify, type AppleIdentity } from "./apple";
 import type { Env } from "./env";
 import { ApiError, body, fail, newId, now, sha256hex } from "./http";
 import { clientIp, ipHash, limitSignIn } from "./limiter";
@@ -79,16 +79,25 @@ export async function signInApple(env: Env, req: Request): Promise<SignedIn> {
   const ip = clientIp(req);
   await limitSignIn(env, ip);
   const b = await body<AppleSignIn>(req);
+  return signInAppleWith(env, b, req.headers.get(P.headers.app) ?? "", ip);
+}
+
+/** Apple's identity behind `b` (apple.ts), or the staging tests' `test:<secret>:<email>` (a verified email), as for Google. */
+async function apple(env: Env, b: Pick<AppleSignIn, "identity_token" | "nonce">): Promise<AppleIdentity> {
   const secret = env.TEST_AUTH_SECRET;
-  let id: AppleIdentity;
-  // The staging tests' sign-in, as for Google: `test:<secret>:<email>`, a verified email.
   if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && typeof b.identity_token === "string" && b.identity_token.startsWith("test:")) {
     const [, given, email] = b.identity_token.split(":");
     if (!email || !/^[^@\s]+@[^@\s]+$/.test(email) || (await sha256hex(given ?? "")) !== (await sha256hex(secret))) fail("unauthorized", "bad test sign-in");
-    id = { subject: `test-${email}`, email, verified: true, client: "test" };
-  } else id = await verify(env, b);
+    return { subject: `test-${email}`, email, verified: true, client: "test" };
+  }
+  return verify(env, b as AppleSignIn);
+}
+
+/** Signing in with Apple, from the app (`POST /v1/auth/apple`) or the web Worker (Internal, after Apple's form post). */
+export async function signInAppleWith(env: Env, b: AppleSignIn, appVersion: string, ip: string | null): Promise<SignedIn> {
+  const id = await apple(env, b);
   const name = typeof b.name === "string" ? b.name.trim().slice(0, 200) : "";
-  const signed = await open(env, "apple", { subject: id.subject, email: id.email, name: name || id.email.split("@")[0], picture: null, join: id.verified && !!id.email && !RELAY.test(id.email) }, b, req.headers.get(P.headers.app) ?? "", ip);
+  const signed = await open(env, "apple", { subject: id.subject, email: id.email, name: name || id.email.split("@")[0], picture: null, join: id.verified && !!id.email && !RELAY.test(id.email) }, b, appVersion, ip);
   await keep(env, signed.user.id, id, b.authorization_code);
   return signed;
 }
@@ -134,6 +143,73 @@ async function open(env: Env, provider: "google" | "apple", id: Identity & { joi
   ]);
   const user: User = { id: row.id, email: row.email, name: row.name, picture: row.picture, plan: row.plan ?? "beta" };
   return { token, user };
+}
+
+/** The ways to sign in to `user` (`Me.sign_ins`), Google first. */
+export async function signInsOf(env: Env, user: string): Promise<SignInMethod[]> {
+  const rows = (await env.DB.prepare("SELECT provider, email FROM identities WHERE user_id = ? ORDER BY provider = 'google' DESC, created_at").bind(user).all<{ provider: string; email: string | null }>()).results;
+  return rows.filter((r) => r.provider === "google" || r.provider === "apple").map((r) => ({ provider: r.provider as SignInMethod["provider"], email: r.email ?? "" }));
+}
+
+
+/**
+ * `POST /v1/me/sign-ins` (`LinkSignIn`): another way to sign in to `user`, proved as a sign-in is. One of each provider:
+ * an account with a Google sign-in takes no second. An identity already on another account moves here only when that
+ * account has nothing in it (no folder, kept or deleted, no bytes): it is then deleted, its sign-ins ended; with
+ * folders it is refused, nothing is merged. `nonce`: the one the web Worker sent Google.
+ */
+export async function link(env: Env, user: string, b: LinkSignIn, nonce?: string): Promise<SignInMethod[]> {
+  if (b?.provider !== "google" && b?.provider !== "apple") fail("bad_request", "provider");
+  const provider = b.provider;
+  let subject: string, email: string, appleId: AppleIdentity | null = null;
+  if (b.provider === "google") {
+    if (typeof b.id_token !== "string") fail("bad_request", "id_token");
+    ({ subject, email } = await google(env, b.id_token, nonce ?? (typeof b.nonce === "string" ? b.nonce : undefined)));
+  } else {
+    appleId = await apple(env, b);
+    ({ subject, email } = appleId);
+  }
+  const t = now();
+  const owner = await env.DB.prepare("SELECT user_id FROM identities WHERE provider = ? AND subject = ?").bind(provider, subject).first<{ user_id: string }>();
+  if (owner?.user_id !== user) {
+    const mine = await env.DB.prepare("SELECT 1 FROM identities WHERE user_id = ? AND provider = ?").bind(user, provider).first();
+    if (mine) fail("forbidden", LINK_HAS_ONE);
+    if (owner) {
+      const other = owner.user_id;
+      const used = await env.DB.prepare("SELECT 1 FROM libraries WHERE user_id = ? LIMIT 1").bind(other).first();
+      const usage = await env.ACCOUNT.get(env.ACCOUNT.idFromName(other)).usage();
+      if (used || usage.current > 0 || usage.history > 0)
+        fail("forbidden", LINK_IN_USE);
+      // The empty account it made goes; what it signed in with comes here, except a provider this one has already.
+      const have = "SELECT provider FROM identities WHERE user_id = ?";
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE apple_tokens SET user_id = ? WHERE user_id = ? AND subject IN (SELECT subject FROM identities WHERE user_id = ? AND provider = 'apple') AND 'apple' NOT IN (${have})`).bind(user, other, other, user),
+        env.DB.prepare(`UPDATE identities SET user_id = ? WHERE user_id = ? AND provider NOT IN (${have})`).bind(user, other, user),
+        env.DB.prepare("DELETE FROM identities WHERE user_id = ?").bind(other),
+        env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, other),
+        env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, other),
+      ]);
+    } else {
+      await env.DB.prepare("INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)").bind(provider, subject, user, email, t).run();
+    }
+    await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'link', ?, NULL, ?)").bind(user, owner ? `${provider} (from an empty account)` : provider, t).run();
+  }
+  if (appleId && b.provider === "apple") await keep(env, user, appleId, b.authorization_code);
+  return signInsOf(env, user);
+}
+
+/** `DELETE /v1/me/sign-ins/:provider`: that way to sign in taken away (Apple's authorization revoked there too); never the last one. */
+export async function unlink(env: Env, user: string, provider: string): Promise<SignInMethod[]> {
+  if (provider !== "google" && provider !== "apple") fail("bad_request", "provider");
+  const all = await signInsOf(env, user);
+  if (!all.some((s) => s.provider === provider)) return all;
+  if (all.length < 2) fail("forbidden", "this is the only way to sign in to this account; add another first");
+  if (provider === "apple") await revoke(env, user);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM identities WHERE user_id = ? AND provider = ?").bind(user, provider),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, ip_hash, time) VALUES (?, 'unlink', ?, NULL, ?)").bind(user, provider, now()),
+  ]);
+  return signInsOf(env, user);
 }
 
 /** app.quiet.md's session cookie (cloud/web), which the web client's requests carry. */

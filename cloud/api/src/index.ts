@@ -6,9 +6,9 @@
 // accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
+import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
-import { authenticate, signIn, signInApple, type Who } from "./auth";
+import { authenticate, link, signIn, signInApple, unlink, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { blobKey } from "./jobs";
@@ -24,6 +24,9 @@ export { Limiter } from "./limiter";
 export class Internal extends WorkerEntrypoint<Env> {
   private api = ops.internalApi(this.env);
   signIn(idToken: string, nonce: string | null, deviceName: string, ip: string | null = null) { return this.api.signIn(idToken, nonce, deviceName, ip); }
+  signInApple(identityToken: string, code: string | null, nonce: string, name: string, deviceName: string, ip: string | null = null) { return this.api.signInApple(identityToken, code, nonce, name, deviceName, ip); }
+  link(user: string, b: LinkSignIn, nonce: string | null) { return this.api.link(user, b, nonce); }
+  unlink(user: string, provider: string) { return this.api.unlink(user, provider); }
   me(user: string) { return this.api.me(user); }
   libraries(user: string) { return this.api.libraries(user); }
   deleteLibrary(user: string, id: string) { return this.api.deleteLibrary(user, id); }
@@ -92,6 +95,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("DELETE", "v1", "sessions")) return json(await ops.revokeSessions(env, who.user, null, who.session));
   if (is("DELETE", "v1", "sessions", "*")) return json(await ops.revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));
+  if (is("POST", "v1", "me", "sign-ins")) return json({ sign_ins: await link(env, who.user, await body<LinkSignIn>(req)) });
+  if (is("DELETE", "v1", "me", "sign-ins", "*")) return json({ sign_ins: await unlink(env, who.user, parts[3]) });
   // The web deletes the account on its account page, which wants a recent sign-in (§10); not with the cookie alone.
   if (is("DELETE", "v1", "me") && who.web) fail("forbidden", "delete the account on the account page");
   if (is("DELETE", "v1", "me")) { await ops.deleteAccount(env, who.user, (await body<DeleteAccount>(req)).confirm); return json({}, 202); }

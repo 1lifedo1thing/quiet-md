@@ -5,6 +5,9 @@ import api from "../api/src/index";
 import { standIn, unseal } from "../api/src/apple";
 import { sha256hex } from "../api/src/http";
 import { E, call } from "./helpers";
+import { SELF } from "cloudflare:test";
+import { internalApi } from "../api/src/ops";
+import web, { type Env as WebEnv } from "../web/src/index";
 
 const CLIENT = "com.s1dashu.quietmd";
 let signer: CryptoKey, p8: string;
@@ -124,5 +127,149 @@ describe("Sign in with Apple", () => {
     const r = await apple(env, { identity_token: await token({ sub: "apple-9", email: "x@privaterelay.appleid.com", email_verified: true }, "n"), nonce: "n" });
     expect(r.status).toBe(403);
     expect(JSON.stringify(await r.json())).toContain("closed_beta");
+  });
+});
+
+describe("Ways to sign in (POST/DELETE /v1/me/sign-ins)", () => {
+  const req = (env: any, token: string, method: string, path: string, b?: unknown) => api.fetch(new Request(`https://api.test${path}`, { method, headers: { "Quiet-Protocol": "1", Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: b === undefined ? undefined : JSON.stringify(b) }), env, ctx());
+  const google = async (env: any, email: string) => ((await (await api.fetch(new Request("https://api.test/v1/auth/google", { method: "POST", headers: { "Quiet-Protocol": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id_token: `dev:${email}`, device_id: `d-${email}`, device_name: "Mac", platform: "macos" }) }), env, ctx())).json()) as any).token as string;
+  const viaApple = async (sub: string, email: string, code?: string) => ({ provider: "apple", identity_token: await token({ sub, email, email_verified: true }, "n"), nonce: "n", ...(code ? { authorization_code: code } : {}) });
+  const ways = async (env: any, t: string) => ((await (await req(env, t, "GET", "/v1/me")).json()) as any).sign_ins.map((s: any) => s.provider);
+
+  it("adds Apple to a Google account, signs in with either to the same account, and takes one away but never the last", async () => {
+    const env = withKey();
+    const t = await google(env, "link-1@example.com");
+    expect(await ways(env, t)).toEqual(["google"]);
+    const r = await req(env, t, "POST", "/v1/me/sign-ins", await viaApple("apple-link-1", "relay-1@privaterelay.appleid.com", "code-l1"));
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).sign_ins).toEqual([{ provider: "google", email: "link-1@example.com" }, { provider: "apple", email: "relay-1@privaterelay.appleid.com" }]);
+    expect(sent.some((s) => s.body.get("code") === "code-l1")).toBe(true);
+    // Signing in with Apple now lands in the Google account.
+    const a = (await (await apple(env, { identity_token: await token({ sub: "apple-link-1", email: "relay-1@privaterelay.appleid.com" }, "n"), nonce: "n" })).json()) as any;
+    const me = async (tok: string) => ((await (await req(env, tok, "GET", "/v1/me")).json()) as any).user.id;
+    expect(await me(a.token)).toBe(await me(t));
+    // Adding it again changes nothing.
+    expect((await req(env, t, "POST", "/v1/me/sign-ins", await viaApple("apple-link-1", "relay-1@privaterelay.appleid.com"))).status).toBe(200);
+    expect(await ways(env, t)).toEqual(["google", "apple"]);
+    // Another Apple ID while one is there: remove that first.
+    expect((await req(env, t, "POST", "/v1/me/sign-ins", await viaApple("apple-link-other", "o@example.com"))).status).toBe(403);
+    // Taking Apple away revokes it at Apple; Google, the last, stays.
+    sent.length = 0;
+    const d = await req(env, t, "DELETE", "/v1/me/sign-ins/apple");
+    expect(d.status).toBe(200);
+    expect(sent.some((s) => s.url.endsWith("/auth/revoke"))).toBe(true);
+    expect(await ways(env, t)).toEqual(["google"]);
+    expect((await req(env, t, "DELETE", "/v1/me/sign-ins/google")).status).toBe(403);
+    expect(await ways(env, t)).toEqual(["google"]);
+    expect((await req(env, t, "DELETE", "/v1/me/sign-ins/github")).status).toBe(400);
+  });
+
+  it("takes over an empty account the other way made, and refuses one that has folders", async () => {
+    const env = withKey();
+    // Signed in with Apple first by mistake: an empty account.
+    const empty = (await (await apple(env, { identity_token: await token({ sub: "apple-link-2", email: "two@privaterelay.appleid.com", email_verified: true }, "n"), nonce: "n" })).json()) as any;
+    const t = await google(env, "link-2@example.com");
+    const r = await req(env, t, "POST", "/v1/me/sign-ins", await viaApple("apple-link-2", "two@privaterelay.appleid.com"));
+    expect(r.status).toBe(200);
+    expect(await ways(env, t)).toEqual(["google", "apple"]);
+    expect((await req(env, empty.token, "GET", "/v1/me")).status).toBe(401);
+    const audit = await E.DB.prepare("SELECT detail FROM audit WHERE kind = 'link' ORDER BY time DESC LIMIT 1").first();
+    expect(audit.detail).toContain("empty account");
+
+    // An Apple account with a folder in it stays where it is.
+    const full = (await (await apple(env, { identity_token: await token({ sub: "apple-link-3", email: "three@privaterelay.appleid.com", email_verified: true }, "n"), nonce: "n" })).json()) as any;
+    expect((await req(env, full.token, "POST", "/v1/libraries", { name: "Notes", format: 1 })).status).toBeLessThan(300);
+    const g = await google(env, "link-3@example.com");
+    const refused = await req(env, g, "POST", "/v1/me/sign-ins", await viaApple("apple-link-3", "three@privaterelay.appleid.com"));
+    expect(refused.status).toBe(403);
+    expect(await ways(env, g)).toEqual(["google"]);
+    expect((await req(env, full.token, "GET", "/v1/me")).status).toBe(200);
+  });
+
+  it("keeps this account's own sign-in when the empty one had both", async () => {
+    const env = withKey();
+    // The empty account signs in with Apple and a second Google account; this one has its own Google.
+    const empty = (await (await apple(env, { identity_token: await token({ sub: "apple-link-4", email: "four@privaterelay.appleid.com", email_verified: true }, "n"), nonce: "n" })).json()) as any;
+    expect((await req(env, empty.token, "POST", "/v1/me/sign-ins", { provider: "google", id_token: "dev:spare-4@example.com" })).status).toBe(200);
+    const t = await google(env, "link-4@example.com");
+    expect((await req(env, t, "POST", "/v1/me/sign-ins", await viaApple("apple-link-4", "four@privaterelay.appleid.com"))).status).toBe(200);
+    const all = ((await (await req(env, t, "GET", "/v1/me")).json()) as any).sign_ins;
+    expect(all).toEqual([{ provider: "google", email: "link-4@example.com" }, { provider: "apple", email: "four@privaterelay.appleid.com" }]);
+  });
+});
+
+describe("Sign in with Apple on the web (app.quiet.md /auth/apple)", () => {
+  const SITE = "https://app.test", WEB = "com.s1dashu.quietmd.web";
+  const webEnv = (over: Partial<WebEnv> = {}) => ({ ENVIRONMENT: "dev", API: "", DB: E.DB, INTERNAL: internalApi(withKey()), GOOGLE_WEB_CLIENT_ID: "", APPLE_SERVICES_ID: WEB, API_WORKER: { fetch: (r: Request) => SELF.fetch(r) }, ASSETS: { fetch: async () => new Response("", { status: 404 }) }, ...over }) as unknown as WebEnv;
+  const get = (path: string, cookie = "", env = webEnv()) => web.fetch(new Request(`${SITE}${path}`, { headers: cookie ? { Cookie: cookie } : {}, redirect: "manual" }), env);
+  /** Apple's form_post: from its own site, with none of this site's cookies. */
+  const fromApple = (form: Record<string, string>, env = webEnv()) => web.fetch(new Request(`${SITE}/auth/apple/callback`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://appleid.apple.com" }, body: new URLSearchParams(form), redirect: "manual" }), env);
+  const cookies = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => !c.endsWith("="));
+  /** Starts at /auth/apple?…, answers as Apple would with a token for `sub`, and follows to /auth/apple/finish with `extra` cookies. */
+  async function through(query: string, sub: string, email: string, extra = "", over: { user?: string; error?: string; tamper?: boolean } = {}) {
+    const start = await get(`/auth/apple?${query}`, extra);
+    expect(start.status).toBe(302);
+    const to = new URL(start.headers.get("Location")!);
+    expect(to.origin + to.pathname).toBe("https://appleid.apple.com/auth/authorize");
+    expect(to.searchParams.get("client_id")).toBe(WEB);
+    expect(to.searchParams.get("response_mode")).toBe("form_post");
+    expect(to.searchParams.get("redirect_uri")).toBe(`${SITE}/auth/apple/callback`);
+    const stateCookie = cookies(start)[0];
+    expect(start.headers.get("Set-Cookie")).toContain("SameSite=Lax");
+    const [, clear] = stateCookie.split("=")[1].split(".");
+    // The token carries the nonce Apple was given (the hash of the clear one, or the desktop's hash).
+    const t = await new SignJWT({ nonce: to.searchParams.get("nonce"), sub, email, email_verified: true }).setProtectedHeader({ alg: "ES256", kid: "apple-test" })
+      .setIssuer("https://appleid.apple.com").setAudience(WEB).setIssuedAt().setExpirationTime("5m").sign(signer);
+    const cb = await fromApple(over.error ? { state: to.searchParams.get("state")!, error: over.error } : { state: over.tamper ? "forged" : to.searchParams.get("state")!, code: "web-code", id_token: t, ...(over.user ? { user: over.user } : {}) });
+    expect(cb.status).toBe(303);
+    expect(cb.headers.get("Location")).toBe("/auth/apple/finish");
+    const answer = cookies(cb)[0] ?? "";
+    const done = await get("/auth/apple/finish", [stateCookie, answer, extra].filter(Boolean).join("; "));
+    expect(done.status).toBe(303);
+    return { done, clear, nonceHash: to.searchParams.get("nonce")! };
+  }
+
+  it("signs in here, with the name Apple sends the first time, and refuses a forged or cancelled answer", async () => {
+    const { done, clear, nonceHash } = await through("next=%2F%3Fsettings%3Dsync", "apple-web-1", "web1@privaterelay.appleid.com", "", { user: JSON.stringify({ name: { firstName: "Web", lastName: "One" } }) });
+    expect(nonceHash).toBe(await sha256hex(clear));
+    expect(done.headers.get("Location")).toBe("/?settings=sync");
+    const session = cookies(done).find((c) => c.startsWith("__Host-quiet_session="))!;
+    expect(session).toMatch(/=qs_/);
+    const me = (await (await call(session.split("=")[1], "GET", "/v1/me")).json()) as any;
+    expect(me.user).toMatchObject({ email: "web1@privaterelay.appleid.com", name: "Web One" });
+    expect(sent.find((s) => s.url.endsWith("/auth/token"))?.body.get("client_id")).toBe(WEB);
+    expect((await through("", "apple-web-1", "web1@privaterelay.appleid.com", "", { tamper: true })).done.headers.get("Location")).toBe("/?error=state");
+    expect((await through("", "apple-web-1", "web1@privaterelay.appleid.com", "", { error: "user_cancelled_authorize" })).done.headers.get("Location")).toBe("/?error=cancelled");
+    // An answer with no sign-in started in this browser.
+    const lone = await get("/auth/apple/finish");
+    expect(lone.headers.get("Location")).toBe("/?error=state");
+  });
+
+  it("adds Apple to the account signed in here and goes back to Settings › Sync", async () => {
+    const env = webEnv();
+    const g = await web.fetch(new Request(`${SITE}/auth/test`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: SITE }, body: new URLSearchParams({ id_token: "dev:web-link@example.com" }), redirect: "manual" }), env);
+    const session = g.headers.get("Set-Cookie")!.split(";")[0];
+    const { done } = await through("link=1", "apple-web-2", "w2@privaterelay.appleid.com", session);
+    expect(done.headers.get("Location")).toBe("/?settings=sync&linked=apple");
+    const me = (await (await call(session.split("=")[1], "GET", "/v1/me")).json()) as any;
+    expect(me.sign_ins.map((s: any) => s.provider)).toEqual(["google", "apple"]);
+    // Signed out meanwhile: nothing added.
+    expect((await through("link=1", "apple-web-3", "w3@privaterelay.appleid.com")).done.headers.get("Location")).toBe("/?settings=sync&link_error=signed_out");
+  });
+
+  it("hands the desktop's sign-in to its port with the desktop's own state and nonce", async () => {
+    const hash = await sha256hex("the-desktop-nonce");
+    const { done } = await through(`desktop=51234&state=desktop-state-0123456789&nonce_hash=${hash}`, "apple-web-4", "w4@privaterelay.appleid.com");
+    const to = new URL(done.headers.get("Location")!);
+    expect(to.origin + to.pathname).toBe("http://127.0.0.1:51234/apple");
+    expect(to.searchParams.get("state")).toBe("desktop-state-0123456789");
+    expect(to.searchParams.get("code")).toBe("web-code");
+    expect(to.searchParams.get("id_token")!.split(".")).toHaveLength(3);
+    // The app hands it to the service with its clear nonce.
+    const r = await apple(withKey(), { identity_token: to.searchParams.get("id_token"), nonce: "the-desktop-nonce", authorization_code: "web-code", platform: "macos" });
+    expect(r.status).toBe(200);
+    // A port or state that isn't one, and Apple not set up here.
+    expect((await get(`/auth/apple?desktop=x&state=s&nonce_hash=${hash}`)).status).toBe(200);
+    expect((await get("/auth/apple", "", webEnv({ APPLE_SERVICES_ID: undefined }))).headers.get("Location")).toBe("/?error=not_configured");
   });
 });

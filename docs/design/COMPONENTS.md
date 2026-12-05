@@ -30,7 +30,7 @@
 |---|---|---|
 | `mod.rs` | token：`color`、`chip`、`geo()`（`G`）、`shadow`、`R`、`text`、`radius` | 主题变量、Vega 尺寸 |
 | `base.rs` | `under()`（组件样式垫在调用方样式下面）、`element!` 宏、`icon()` | — |
-| `button.rs` | `Button` + `ButtonVariant`（Primary / Outline / Secondary / Ghost / Destructive / Link）+ `ButtonSize`（Lg 40 / Default 36 / Sm 32 / Tool 28 / Xs 24）；`icon`、`icon_end`、`label`、`selected`、`disabled`、`variant` | Button |
+| `button.rs` | `Button` + `ButtonVariant`（Primary / Outline / Secondary / Ghost / Destructive / Link）+ `ButtonSize`（Lg 40 / Default 36 / Sm 32 / Tool 28 / Xs 24）；`icon`、`icon_end`、`mark`（资源里的标志，如 Sign in with Apple 的苹果）、`label`、`selected`、`disabled`、`variant` | Button |
 | `card.rs` | `Card`、`Item`、`Separator` | Card、Item、Separator |
 | `toast.rs` | `Toast` + `ToastTone`，`toast::{show, toaster, dismiss_front, dismiss_where}` | Sonner（Radix Toast 的结构） |
 | `menu.rs` | `Popover`（`.menu()`、`.padded()`）、`MenuItem`、`MenuLabel`、`MenuSeparator`；常量 `menu::PAD`、`ROW_H`、`SEP_H`、`LABEL_H` 给算子菜单位置用 ；`MenuItem::switch(on)`（带开关的行：点了只切换，菜单留着，Esc 和点外面才关）；`hang`（按钮菜单挂在量到的按钮下 4、`Align::Start / End`、放不下翻上去）、`room` + `Popover::fit`（放不下时限高、滚动）；`Popover::keyboard(close)` + `MenuItem::opens(f)`（键盘菜单，见 [FOCUS.md](FOCUS.md)） | DropdownMenu、Popover |

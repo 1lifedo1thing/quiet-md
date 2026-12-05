@@ -178,7 +178,7 @@ describe("closed beta", () => {
     expect(r.headers.get("Location")).toBe("/?error=closed_beta");
     const html = await (await web.fetch(new Request(`${WEB}/?error=closed_beta`), env)).text();
     expect(html).toContain("Quiet sync is in a closed beta");
-    expect(html).toContain("this Google account isn&#39;t on the list yet.");
+    expect(html).toContain("this account isn&#39;t on the list yet.");
     expect(html).toContain('href="/auth/google"');
   });
 });

@@ -68,6 +68,8 @@ struct Page {
     /// where the account is signed in, folders removed in the last 30 days, the latest export.
     devices: Vec<Session>,
     deleted: Vec<DeletedLibrary>,
+    /// The ways to sign in to the account (`GET /v1/me`).
+    sign_ins: Vec<api::SignInMethod>,
     export: Option<Export>,
     /// When they were last asked for (ms); an export being packed is asked after every 4 s.
     account_at: f64,
@@ -436,7 +438,11 @@ pub fn pump(cx: &mut App) {
     // Opened to Settings › Sync (`/?settings=sync`): once there is a window to open it in.
     if !SETTINGS_ASKED.get() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
         SETTINGS_ASKED.set(true);
+        // Back from adding a way to sign in (the worker's `/auth/{google,apple}?link=1`): what came of it.
+        let linked = query("linked").map(|p| (crate::design::ToastTone::Success, super::ui::page::added_text(&p)))
+            .or_else(|| query("link_error").filter(|e| e != "cancelled").map(|e| (crate::design::ToastTone::Error, super::ui::page::link_error_text(&e))));
         if take_settings_wanted() { let _ = h.update(cx, |ws, _, cx| ws.open_settings(crate::settings::Page::Sync, cx)); }
+        if let Some((kind, text)) = linked { let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(kind, text), cx)); }
         if take_query(SIGNED_OUT_ELSEWHERE) {
             let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::settings::tr("这个浏览器已在别处退出登录", "This browser was signed out elsewhere"))
                 .description(crate::settings::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off.")), cx));
@@ -571,7 +577,7 @@ fn rebuild(cx: &mut App) {
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
         let signed_in = p.user.is_some();
-        CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] },
+        CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in { p.sign_ins.clone() } else { vec![] },
             deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, ..Default::default() }
     });
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
@@ -580,7 +586,20 @@ fn rebuild(cx: &mut App) {
 // ------------------------------------------------------------ Cloud's actions
 
 /// Signing in happens on app.quiet.md's own page.
-pub fn sign_in(_: &mut App) { go("/auth/google?next=%2F") }
+pub fn sign_in(provider: super::Provider, _: &mut App) { go(&format!("/auth/{}?next=%2F", provider.id())) }
+/// Adding a way to sign in too: the worker's page, then back to Settings › Sync (`linked=` or `link_error=`).
+pub fn add_sign_in(provider: super::Provider, _: &mut App) { go(&format!("/auth/{}?link=1", provider.id())) }
+pub fn cancel_add(_: &mut App) {}
+/// Takes a way to sign in away; the account's list comes back from the service.
+pub fn remove_sign_in(provider: &str, _: &mut App) {
+    let path = format!("/v1/me/sign-ins/{provider}");
+    wasm_bindgen_futures::spawn_local(async move {
+        match call("DELETE", &path, None).await.and_then(|v| serde_json::from_value::<api::SignIns>(v).map_err(|e| e.to_string())) {
+            Ok(s) => PAGE.with(|p| { let mut p = p.borrow_mut(); p.sign_ins = s.sign_ins; p.status_changed = true; }),
+            Err(e) => crate::logging::write(&format!("cloud: removing a way to sign in: {e}")),
+        }
+    });
+}
 pub fn sign_in_error(_: &App) -> Option<String> { None }
 pub fn cancel_sign_in(_: &mut App) {}
 
@@ -714,9 +733,10 @@ pub fn refresh_account() {
     if PAGE.with(|p| { let mut p = p.borrow_mut(); if p.user.is_none() { return true } p.account_at = js_sys::Date::now(); false }) { return }
     post("account", |_| {});
     wasm_bindgen_futures::spawn_local(async {
-        let (s, d, x) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None));
+        let (s, d, x, me) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None), call("GET", "/v1/me", None));
         PAGE.with(|p| {
             let mut p = p.borrow_mut();
+            if let Some(me) = me.ok().and_then(|v| serde_json::from_value::<api::Me>(v).ok()) { p.sign_ins = me.sign_ins }
             if let Some(s) = s.ok().and_then(|v| serde_json::from_value::<api::Sessions>(v).ok()) { p.devices = s.sessions }
             if let Some(d) = d.ok().and_then(|v| serde_json::from_value::<api::DeletedLibraries>(v).ok()) { p.deleted = d.libraries }
             if let Some(x) = x.ok().and_then(|v| serde_json::from_value::<api::Exports>(v).ok()) { p.export = x.exports.into_iter().next() }
@@ -780,6 +800,11 @@ pub fn take_settings_wanted() -> bool { take_query(("settings", "sync")) }
 
 /// Where the page goes when the service ended its session (`sign_out_now`): it says so once there.
 const SIGNED_OUT_ELSEWHERE: (&str, &str) = ("signed-out", "elsewhere");
+
+/// The value of `key` in the page's address, if any (left there).
+fn query(key: &str) -> Option<String> {
+    web_sys::window()?.location().search().ok().and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok()).and_then(|p| p.get(key))
+}
 
 /// The page was opened with `key=value`: once, then the address is just `/` again.
 fn take_query((key, value): (&str, &str)) -> bool {

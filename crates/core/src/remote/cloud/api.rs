@@ -146,7 +146,27 @@ pub struct User {
 
 /// `GET /v1/me`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Me { pub user: User, pub usage: Usage, pub limits: Limits }
+pub struct Me { pub user: User, pub usage: Usage, pub limits: Limits, #[serde(default)] pub sign_ins: Vec<SignInMethod> }
+
+/// One of the ways to sign in to the account (`google` or `apple`, with that account's email), Google first.
+/// `POST /v1/me/sign-ins` adds one ([`LinkSignIn`]), `DELETE /v1/me/sign-ins/:provider` takes one away (never the last).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInMethod { pub provider: String, pub email: String }
+
+/// `POST /v1/me/sign-ins`: Google's id token, or Sign in with Apple's answer (as [`AppleSignIn`], without the device).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "lowercase")]
+pub enum LinkSignIn {
+    Google { id_token: String },
+    Apple { identity_token: String, #[serde(skip_serializing_if = "String::is_empty")] authorization_code: String, nonce: String, #[serde(skip_serializing_if = "Option::is_none")] name: Option<String> },
+}
+
+/// Why adding a way to sign in was refused (`forbidden`'s message; cloud/shared/api.ts).
+pub const LINK_IN_USE: &str = "it signs in to another Quiet account that has folders";
+pub const LINK_HAS_ONE: &str = "this account already signs in with another account of that kind";
+
+#[derive(Deserialize)]
+pub struct SignIns { pub sign_ins: Vec<SignInMethod> }
 
 /// `GET /v1/sessions`: one of the account's sign-ins that still work. `id` is the start of the
 /// token's hash; `current`, the session asking. `DELETE /v1/sessions/:id` ends one, `DELETE /v1/sessions` all.

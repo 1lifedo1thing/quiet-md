@@ -301,6 +301,12 @@ impl Api {
     }
     pub fn logout(&self) -> Result<()> { self.call::<serde_json::Value>("POST", "/v1/auth/logout", None).map(|_| ()) }
     pub fn me(&self) -> Result<Me> { self.call("GET", "/v1/me", None) }
+    /// Adds a way to sign in to this account; the ways it has now.
+    pub fn link(&self, b: &api::LinkSignIn) -> Result<Vec<api::SignInMethod>> {
+        self.call::<api::SignIns>("POST", "/v1/me/sign-ins", Some(serde_json::to_value(b).expect("encodes"))).map(|s| s.sign_ins)
+    }
+    /// Takes a way to sign in away (`google`, `apple`); never the last one.
+    pub fn unlink(&self, provider: &str) -> Result<Vec<api::SignInMethod>> { self.call::<api::SignIns>("DELETE", &format!("/v1/me/sign-ins/{provider}"), None).map(|s| s.sign_ins) }
     /// Where the account is signed in, most recently used first.
     pub fn sessions(&self) -> Result<Vec<api::Session>> { self.call::<api::Sessions>("GET", "/v1/sessions", None).map(|s| s.sessions) }
     /// Signs one device out (`id` from [`Self::sessions`]), or every one, this one too (None).

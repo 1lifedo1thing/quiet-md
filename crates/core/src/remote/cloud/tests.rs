@@ -492,8 +492,17 @@ fn status_and_records_round_trip() {
         sign_in_error: None,
         deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 }, deleted: 5, purge_at: 6 }],
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
+        sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
+        adding: None,
     };
     let j = serde_json::to_string(&s).unwrap();
+    assert!(!j.contains("adding"), "{j}");
+    // A way to sign in added, as the service asks for it.
+    assert_eq!(serde_json::to_value(api::LinkSignIn::Apple { identity_token: "t".into(), authorization_code: String::new(), nonce: "n".into(), name: None }).unwrap(), serde_json::json!({ "provider": "apple", "identity_token": "t", "nonce": "n" }));
+    assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: "g".into() }).unwrap(), serde_json::json!({ "provider": "google", "id_token": "g" }));
+    // An older service's `/v1/me` has none.
+    let me: api::Me = serde_json::from_str(r#"{"user":{"id":"u","email":"a@b","name":"","plan":"free"},"usage":{"current":0,"history":0,"quota":1},"limits":{"max_file_bytes":1,"max_files_per_library":1,"upload_bytes_per_hour":1}}"#).unwrap();
+    assert!(me.sign_ins.is_empty());
     assert!(!j.contains("sign_in_error"), "{j}");
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap(), s);
     assert!(j.contains(r#""state":"attention","reason":"too_large""#), "{j}");

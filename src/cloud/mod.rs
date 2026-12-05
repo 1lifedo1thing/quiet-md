@@ -31,6 +31,15 @@ use web as backend;
 
 pub mod ui;
 
+/// Who vouches for the person when signing in: Google or Apple.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider { Google, Apple }
+
+impl Provider {
+    pub fn parse(s: &str) -> Option<Provider> { match s { "google" => Some(Provider::Google), "apple" => Some(Provider::Apple), _ => None } }
+    pub fn id(self) -> &'static str { match self { Provider::Google => "google", Provider::Apple => "apple" } }
+}
+
 use fdl_core::remote::cloud::api::{FileVersion, Library, Usage};
 use fdl_core::remote::cloud::conflict::Conflict;
 use fdl_core::remote::cloud::status::*;
@@ -95,15 +104,31 @@ impl Cloud {
 
     /// Opens Google's page in the browser; the status goes SigningIn, then SignedIn
     /// (or back to SignedOut with [`Cloud::sign_in_error`] saying why).
-    pub fn sign_in(cx: &mut App) {
+    pub fn sign_in(cx: &mut App) { Self::sign_in_with(Provider::Google, cx) }
+    /// Sign in with Apple (iOS: the system's sheet; elsewhere app.quiet.md's page in the browser);
+    /// the status goes as with [`Cloud::sign_in`].
+    pub fn sign_in_apple(cx: &mut App) { Self::sign_in_with(Provider::Apple, cx) }
+    pub fn sign_in_with(provider: Provider, cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| *s = fake_status("synced")); return }
-        real!(cx, backend::sign_in(cx));
+        real!(cx, backend::sign_in(provider, cx));
     }
-    /// Sign in with Apple's sheet (iOS); the status goes as with [`Cloud::sign_in`].
-    #[cfg(target_os = "ios")]
-    pub fn sign_in_apple(cx: &mut App) {
-        if cx.global::<Cloud>().fake { Self::set(cx, |s| *s = fake_status("synced")); return }
-        real!(cx, desktop::sign_in_apple(cx));
+    /// Adds a way to sign in to the account signed in (Settings › Sync › 登录方式); the status's
+    /// `adding` says so while its page or sheet is open, then `sign_ins` has it.
+    pub fn add_sign_in(provider: Provider, cx: &mut App) {
+        if cx.global::<Cloud>().fake {
+            Self::set(cx, |s| if !s.sign_ins.iter().any(|m| m.provider == provider.id()) { s.sign_ins.push(fdl_core::remote::cloud::api::SignInMethod { provider: provider.id().into(), email: "hanmeimei@privaterelay.appleid.com".into() }) });
+            return
+        }
+        real!(cx, backend::add_sign_in(provider, cx));
+    }
+    pub fn cancel_add(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.adding = None); return }
+        real!(cx, backend::cancel_add(cx));
+    }
+    /// Takes a way to sign in away; never the last one.
+    pub fn remove_sign_in(provider: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { let p = provider.to_string(); Self::set(cx, |s| if s.sign_ins.len() > 1 { s.sign_ins.retain(|m| m.provider != p) }); return }
+        real!(cx, backend::remove_sign_in(provider, cx));
     }
     /// The runtime knows whether someone is signed in (it has read the keychain); made-up states always do.
     pub fn ready(cx: &App) -> bool {
@@ -247,7 +272,8 @@ fn fake_status(state: &str) -> CloudStatus {
             deleted: vec![fdl_core::remote::cloud::api::DeletedLibrary {
                 library: Library { id: "lib-old".into(), name: "Old drafts".into(), format: 6, head: None, created: now - 90 * 86_400_000, updated: now - 3 * 86_400_000, bytes: 3 << 20, files: 214 },
                 deleted: now - 2 * 86_400_000, purge_at: now + 28 * 86_400_000 }],
-            export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }), ..Default::default() },
+            export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
+            sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }], ..Default::default() },
     }
 }
 

@@ -124,6 +124,45 @@ impl Mobile {
     }
 }
 
+/// Sign in with Apple in the browser, on the desktop: app.quiet.md's `/auth/apple` with the
+/// website's Services ID (Apple sends its answer only to an https address, never to a port here),
+/// which hands Apple's answer on to this port; the raw nonce stays here, Apple sees its hash.
+pub struct ApplePending {
+    listener: TcpListener,
+    state: String,
+    nonce: String,
+    /// app.quiet.md's page, to open in the browser.
+    pub url: String,
+}
+
+/// Opens the port and makes the website's address (`web`: its origin, [`super::local::web_base`]).
+pub fn begin_apple(web: &str) -> Result<ApplePending> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| Error::Local(format!("can't open a port for the sign-in: {e}")))?;
+    let port = listener.local_addr().map_err(|e| Error::Local(e.to_string()))?.port();
+    let (nonce, hash) = apple_nonce();
+    let state = random();
+    let url = format!("{}/auth/apple?desktop={port}&state={state}&nonce_hash={hash}", web.trim_end_matches('/'));
+    Ok(ApplePending { listener, state, nonce, url })
+}
+
+impl ApplePending {
+    /// Waits for the website's hand-over (`/apple?state=…&id_token=…&code=…&name=…`, or `error=`);
+    /// the answer for [`super::local::sign_in_apple`], with the raw nonce. The browser goes on to `signed_in`.
+    pub fn wait(self, signed_in: &str, cancelled: &dyn Fn() -> bool) -> Result<super::local::Apple> {
+        let nonce = self.nonce.clone();
+        catch(&self.listener, &self.state, cancelled, |s, get| {
+            if let Some(e) = get("error") {
+                let cancelled = e == "cancelled";
+                answer(s, "302 Found", &format!("Location: {signed_in}?error={}\r\n", if cancelled { "cancelled" } else { "apple" }), "Signing in didn't finish. Go back to Quiet to try again.");
+                return Some(Err(Error::Other(if cancelled { "cancelled".into() } else { format!("Apple said {e}") })));
+            }
+            let Some(identity_token) = get("id_token").filter(|t| !t.is_empty()) else { answer(s, "400 Bad Request", "", "Something went wrong. Try again in Quiet."); return None };
+            answer(s, "302 Found", &format!("Location: {signed_in}\r\n"), "You can go back to Quiet now.");
+            Some(Ok(super::local::Apple { identity_token, authorization_code: get("code").unwrap_or_default(), nonce: nonce.clone(), name: get("name").filter(|n| !n.is_empty()) }))
+        })
+    }
+}
+
 /// Sign in with Apple's nonce: the raw one (sent to the service) and its SHA-256 in hex
 /// (put in Apple's request; Apple's token carries it, the service compares the two).
 pub fn apple_nonce() -> (String, String) {
@@ -163,47 +202,54 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-impl Pending {
-    /// Waits for Google's callback with the right `state` (others are turned
-    /// away, the port stays open), trades the code for the id token and
-    /// checks its nonce. `signed_in` is where the browser goes after (the
-    /// website's "you can go back to Quiet"); `cancelled()` is asked every
-    /// tenth of a second.
-    pub fn wait(self, http: &dyn Http, signed_in: &str, cancelled: &dyn Fn() -> bool) -> Result<String> {
-        self.listener.set_nonblocking(true).map_err(|e| Error::Local(e.to_string()))?;
-        let start = Instant::now();
-        loop {
-            if cancelled() { return Err(Error::Other("cancelled".into())) }
-            if start.elapsed() > WAIT { return Err(Error::Other("the sign-in took too long; try again".into())) }
-            let s = match self.listener.accept() {
-                Ok((s, _)) => s,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => { std::thread::sleep(Duration::from_millis(100)); continue }
-                Err(e) => return Err(Error::Local(e.to_string())),
-            };
-            let _ = s.set_nonblocking(false);
-            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buf = vec![0u8; 8192];
-            let mut n = 0;
-            while n < buf.len() {
-                match (&s).read(&mut buf[n..]) { Ok(0) | Err(_) => break, Ok(k) => { n += k; if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") { break } } }
-            }
-            let head = String::from_utf8_lossy(&buf[..n]);
-            let target = head.lines().next().and_then(|l| l.strip_prefix("GET ")).and_then(|l| l.split(' ').next()).unwrap_or("");
-            let p = params(target);
-            let get = |k: &str| p.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
-            if get("state") != Some(self.state.as_str()) { answer(&s, "404 Not Found", "", "Not here."); continue }
-            if let Some(e) = get("error") {
-                answer(&s, "200 OK", "", "Signing in was cancelled. You can close this tab and try again in Quiet.");
-                return Err(Error::Other(if e == "access_denied" { "cancelled".into() } else { format!("Google said {e}") }));
-            }
-            let Some(code) = get("code") else { answer(&s, "400 Bad Request", "", "Something went wrong. Try again in Quiet."); continue };
-            let token = self.exchange(http, code);
-            match &token {
-                Ok(_) => answer(&s, "302 Found", &format!("Location: {signed_in}\r\n"), "You can go back to Quiet now."),
-                Err(_) => answer(&s, "200 OK", "", "Signing in didn't work. Go back to Quiet to try again."),
-            }
-            return token;
+/// Waits on `listener` for the browser's `GET` with `state` (others are turned away, the port stays
+/// open) and hands its parameters to `f`, which answers the browser and says whether that was the
+/// end (Some) or to wait on (None). `cancelled()` is asked every tenth of a second.
+fn catch<T>(listener: &TcpListener, state: &str, cancelled: &dyn Fn() -> bool, mut f: impl FnMut(&TcpStream, &dyn Fn(&str) -> Option<String>) -> Option<Result<T>>) -> Result<T> {
+    listener.set_nonblocking(true).map_err(|e| Error::Local(e.to_string()))?;
+    let start = Instant::now();
+    loop {
+        if cancelled() { return Err(Error::Other("cancelled".into())) }
+        if start.elapsed() > WAIT { return Err(Error::Other("the sign-in took too long; try again".into())) }
+        let s = match listener.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => { std::thread::sleep(Duration::from_millis(100)); continue }
+            Err(e) => return Err(Error::Local(e.to_string())),
+        };
+        let _ = s.set_nonblocking(false);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut buf = vec![0u8; 16384];
+        let mut n = 0;
+        while n < buf.len() {
+            match (&s).read(&mut buf[n..]) { Ok(0) | Err(_) => break, Ok(k) => { n += k; if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") { break } } }
         }
+        let head = String::from_utf8_lossy(&buf[..n]);
+        let target = head.lines().next().and_then(|l| l.strip_prefix("GET ")).and_then(|l| l.split(' ').next()).unwrap_or("");
+        let p = params(target);
+        let get = |k: &str| p.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+        if get("state").as_deref() != Some(state) { answer(&s, "404 Not Found", "", "Not here."); continue }
+        if let Some(r) = f(&s, &get) { return r }
+    }
+}
+
+impl Pending {
+    /// Waits for Google's callback with the right `state`, trades the code for the id token and
+    /// checks its nonce. `signed_in` is where the browser goes after (the website's "you can go
+    /// back to Quiet"); `cancelled()` is asked every tenth of a second.
+    pub fn wait(self, http: &dyn Http, signed_in: &str, cancelled: &dyn Fn() -> bool) -> Result<String> {
+        catch(&self.listener, &self.state, cancelled, |s, get| {
+            if let Some(e) = get("error") {
+                answer(s, "200 OK", "", "Signing in was cancelled. You can close this tab and try again in Quiet.");
+                return Some(Err(Error::Other(if e == "access_denied" { "cancelled".into() } else { format!("Google said {e}") })));
+            }
+            let Some(code) = get("code") else { answer(s, "400 Bad Request", "", "Something went wrong. Try again in Quiet."); return None };
+            let token = self.exchange(http, &code);
+            match &token {
+                Ok(_) => answer(s, "302 Found", &format!("Location: {signed_in}\r\n"), "You can go back to Quiet now."),
+                Err(_) => answer(s, "200 OK", "", "Signing in didn't work. Go back to Quiet to try again."),
+            }
+            Some(token)
+        })
     }
 
     fn exchange(&self, http: &dyn Http, code: &str) -> Result<String> {
@@ -347,6 +393,47 @@ mod tests {
         });
         let t = p.wait(&Google("nn"), "https://app.example/signed-in", &|| false).unwrap();
         assert_eq!(id_claim(&t, "nonce").as_deref(), Some("nn"));
+        browser.join().unwrap();
+    }
+
+    /// Sign in with Apple on the desktop: the website's address carries the port, the state and the
+    /// nonce's hash; its hand-over comes back with the raw nonce added, the browser goes on.
+    #[test]
+    fn apple_comes_back_through_the_website() {
+        let p = begin_apple("https://app.example/").unwrap();
+        let port = p.listener.local_addr().unwrap().port();
+        assert!(p.url.starts_with(&format!("https://app.example/auth/apple?desktop={port}&state=")), "{}", p.url);
+        let hash: String = sha2::Sha256::digest(p.nonce.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        assert!(p.url.ends_with(&format!("&nonce_hash={hash}")));
+        let (state, nonce) = (p.state.clone(), p.nonce.clone());
+        let browser = std::thread::spawn(move || {
+            let get = |path: &str| {
+                let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                let mut r = String::new();
+                let _ = s.read_to_string(&mut r);
+                r
+            };
+            assert!(get("/apple?state=wrong&id_token=a.b.c").starts_with("HTTP/1.1 404"));
+            assert!(get(&format!("/apple?state={state}&code=c")).starts_with("HTTP/1.1 400"));
+            let ok = get(&format!("/apple?state={state}&id_token=h.p.s&code=c1&name=Han+Meimei"));
+            assert!(ok.starts_with("HTTP/1.1 302") && ok.contains("Location: https://app.example/signed-in\r\n"), "{ok}");
+        });
+        let a = p.wait("https://app.example/signed-in", &|| false).unwrap();
+        browser.join().unwrap();
+        assert_eq!((a.identity_token.as_str(), a.authorization_code.as_str(), a.nonce.as_str(), a.name.as_deref()), ("h.p.s", "c1", nonce.as_str(), Some("Han Meimei")));
+        // Cancelled on Apple's page: the browser hears so on the website.
+        let p = begin_apple("https://app.example").unwrap();
+        let port = p.listener.local_addr().unwrap().port();
+        let state = p.state.clone();
+        let browser = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "GET /apple?state={state}&error=cancelled HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut r = String::new();
+            let _ = s.read_to_string(&mut r);
+            assert!(r.contains("Location: https://app.example/signed-in?error=cancelled"), "{r}");
+        });
+        assert!(matches!(p.wait("https://app.example/signed-in", &|| false), Err(Error::Other(e)) if e == "cancelled"));
         browser.join().unwrap();
     }
 }

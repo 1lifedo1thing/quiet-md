@@ -44,7 +44,9 @@ pub enum Event {
     Folder(String, SyncState),
     /// The service refused the session.
     Expired,
-    Account { usage: Option<Usage>, libraries: Option<Vec<Library>>, sessions: Option<Vec<api::Session>>, deleted: Option<Vec<DeletedLibrary>>, export: Option<Option<Export>> },
+    Account { usage: Option<Usage>, sign_ins: Option<Vec<api::SignInMethod>>, libraries: Option<Vec<Library>>, sessions: Option<Vec<api::Session>>, deleted: Option<Vec<DeletedLibrary>>, export: Option<Option<Export>> },
+    /// A way to sign in added or taken away: the account's ways now, or why not (`auth::link`).
+    SignIns(Result<Vec<api::SignInMethod>, String>),
     /// A device was signed out from here (Settings › Sync); Err: why not.
     Revoked(Result<(), String>),
     /// A fresh one-time link to the latest export, to open in the browser; or why not.
@@ -111,6 +113,9 @@ pub struct Runtime {
     pub deleted: Vec<DeletedLibrary>,
     pub export: Option<Export>,
     pub signing_in: Option<Arc<AtomicBool>>,
+    /// The account's ways to sign in, and one being added (its provider; set to stop its wait).
+    pub sign_ins: Vec<api::SignInMethod>,
+    pub adding: Option<(String, Arc<AtomicBool>)>,
     pub sign_in_error: Option<String>,
     /// Cloud folders being brought to this computer, waiting for their folder to be listed: (folder, library).
     pub joining: Vec<(PathBuf, String)>,
@@ -126,7 +131,7 @@ impl Runtime {
         let home = Home::new();
         let rt = Runtime {
             http: http_for(&home.base, None), home: home.clone(), events: tx.clone(), token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None,
         };
         std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
             let t = Instant::now();
@@ -180,7 +185,8 @@ impl Runtime {
             let me = api.me();
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
-            let _ = tx.send(Event::Account { usage: me.ok().map(|m| m.usage), libraries: api.libraries().ok(), sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
+            let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
+            let _ = tx.send(Event::Account { usage, sign_ins, libraries: api.libraries().ok(), sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }
 

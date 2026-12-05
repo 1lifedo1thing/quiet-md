@@ -95,8 +95,8 @@ export async function keep(env: Env, user: string, id: AppleIdentity, code: unkn
   }
 }
 
-/** Deleting an account: revokes each of its Apple authorizations at Apple, then forgets the tokens. Never fails the deletion. */
-export async function revokeAll(env: Env, user: string): Promise<void> {
+/** Deleting an account, or taking its Apple sign-in away: revokes each of its Apple authorizations at Apple, then forgets the tokens. Never fails. */
+export async function revoke(env: Env, user: string): Promise<void> {
   const rows = (await env.DB.prepare("SELECT subject, client_id, refresh_sealed FROM apple_tokens WHERE user_id = ?").bind(user).all<{ subject: string; client_id: string; refresh_sealed: string }>()).results;
   for (const row of rows) {
     try {

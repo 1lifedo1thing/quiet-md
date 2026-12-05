@@ -26,6 +26,13 @@ use std::rc::Rc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     SignIn,
+    SignInApple,
+    /// Add a way to sign in to the account (`google`, `apple`): its page or sheet, then the service.
+    AddSignIn(String),
+    /// Stop waiting for the one being added.
+    CancelAdd,
+    /// Take a way to sign in away (never the last).
+    RemoveSignIn(String),
     CancelSignIn,
     SignOut,
     /// Every device of the account, this one too.
@@ -227,6 +234,10 @@ impl Workspace {
         self.row_menu = None;
         match act {
             Act::SignIn => Cloud::sign_in(cx),
+            Act::SignInApple => Cloud::sign_in_apple(cx),
+            Act::AddSignIn(p) => if let Some(p) = crate::cloud::Provider::parse(&p) { Cloud::add_sign_in(p, cx) },
+            Act::CancelAdd => Cloud::cancel_add(cx),
+            Act::RemoveSignIn(p) => Cloud::remove_sign_in(&p, cx),
             Act::CancelSignIn => Cloud::cancel_sign_in(cx),
             Act::SignOut => Cloud::sign_out(cx),
             Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),

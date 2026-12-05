@@ -2,9 +2,9 @@
 // web Worker, which reaches them over a service binding (Internal) with the
 // user id of its own cookie session. Every query is scoped by that user id.
 
-import { revokeAll } from "./apple";
-import { P, type DeletedLibrary, type Export, type Library as LibraryBody, type Me, type Revoked, type Session, type SignedIn, type Status } from "../../shared/api";
-import { signInWith } from "./auth";
+import { revoke } from "./apple";
+import { P, type AppleSignIn, type DeletedLibrary, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
+import { link, signInAppleWith, signInWith, signInsOf, unlink } from "./auth";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
 import { limitSignIn } from "./limiter";
@@ -29,6 +29,7 @@ export async function me(env: Env, user: string): Promise<Me> {
     user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
     usage: await account(env, user).usage(),
     limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
+    sign_ins: await signInsOf(env, user),
   };
 }
 
@@ -69,7 +70,7 @@ export async function deleteAccount(env: Env, user: string, confirm: unknown) {
     env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user),
   ]);
   // Sign in with Apple's authorizations revoked at Apple (App Store Review 5.1.1(v)); never holds up the deletion.
-  await revokeAll(env, user);
+  await revoke(env, user);
   await account(env, user).startPurge(user);
 }
 
@@ -232,6 +233,16 @@ export function internalApi(env: Env) {
     /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
     signIn: (idToken: string, nonce: string | null, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
       wrap(async () => { await limitSignIn(env, ip); return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? undefined, ip); }),
+    /** Apple's form post, read by the web Worker: the token, its code and the nonce it sent (in the clear). */
+    signInApple: (identityToken: string, code: string | null, nonce: string, name: string, deviceName: string, ip: string | null = null): Promise<Result<SignedIn>> =>
+      wrap(async () => {
+        await limitSignIn(env, ip);
+        const b: AppleSignIn = { identity_token: identityToken, authorization_code: code ?? undefined, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
+        return signInAppleWith(env, b, "web", ip);
+      }),
+    /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
+    link: (user: string, b: LinkSignIn, nonce: string | null): Promise<Result<SignInMethod[]>> => wrap(() => link(env, user, b, nonce ?? undefined)),
+    unlink: (user: string, provider: string): Promise<Result<SignInMethod[]>> => wrap(() => unlink(env, user, provider)),
     me: (user: string) => wrap(() => me(env, user)),
     libraries: (user: string) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })),
     deleteLibrary: (user: string, id: string) => wrap(() => deleteLibrary(env, user, id)),

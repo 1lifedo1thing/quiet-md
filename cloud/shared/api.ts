@@ -19,7 +19,19 @@ export interface User { id: string; email: string; name: string; picture: string
 export interface SignedIn { token: string; user: User }
 export interface Usage { current: number; history: number; quota: number }
 export interface Limits { max_file_bytes: number; max_files_per_library: number; upload_bytes_per_hour: number }
-export interface Me { user: User; usage: Usage; limits: Limits }
+export interface Me { user: User; usage: Usage; limits: Limits; sign_ins: SignInMethod[] }
+/** One way to sign in to the account (`Me.sign_ins`): the provider and the address it gave (Apple's may be its relay). */
+/** Why adding a way to sign in was refused (`forbidden`'s message), which the clients tell apart. */
+export const LINK_IN_USE = "it signs in to another Quiet account that has folders";
+export const LINK_HAS_ONE = "this account already signs in with another account of that kind";
+export interface SignInMethod { provider: "google" | "apple"; email: string }
+/**
+ * `POST /v1/me/sign-ins`: one more way to sign in to this account, proved as signing in proves it (Google's id token,
+ * or Apple's token with its nonce and code). An identity already on an account with nothing in it moves here (that
+ * account goes); on one with folders it is refused. `DELETE /v1/me/sign-ins/:provider` takes one away, never the last.
+ * Both answer with the account's sign-ins as they are then.
+ */
+export type LinkSignIn = { provider: "google"; id_token: string; nonce?: string } | ({ provider: "apple" } & Omit<AppleSignIn, "device_id" | "device_name" | "platform">);
 /**
  * `GET /v1/sessions`: the account's sign-ins that still work, most recently used first. `id` is the
  * first 16 hex digits of the token's hash (the token itself is never kept); `current`: the one asking.

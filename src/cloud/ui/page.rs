@@ -1,6 +1,7 @@
 //! Settings › Sync, where a folder is kept on this computer or in the cloud (the old 文件夹 and 账号
-//! pages in one, 2026-12-04): signed out, one sentence and 用 Google 登录; signing in, 请在浏览器中完成登录
-//! and 取消 — either way this computer's folders under it; signed in, who, the space, this computer's
+//! pages in one, 2026-12-04): signed out, one sentence, 用 Google 登录 and 通过 Apple 登录; signing in, 请在浏览器中完成登录
+//! and 取消 — either way this computer's folders under it; signed in, who, the space, the ways to sign in (登录方式: Google
+//! and Apple, each 添加 or 移除, never the last), this computer's
 //! top-level folders each with where it is, its state, ⋯ and switch, then 添加文件夹, the folders in the cloud that aren't here (同步到这台电脑, one click), folders removed from
 //! the cloud in the last 30 days (找回), exporting everything as a zip, then 退出登录 and 注销账号. The
 //! account is managed here, not on a web page (docs/design/cloud-sync.md §0.2). Drawn from a
@@ -26,6 +27,7 @@ pub fn page(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
         AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, on, Some(l)))),
         AccountState::SignedIn { email, name, picture } => body
             .child(account(name, email, picture.clone(), s, on))
+            .children((!s.sign_ins.is_empty()).then(|| sign_ins(s, on)))
             .child(folders(s, on, local))
             .children((!s.elsewhere.is_empty()).then(|| elsewhere(&s.elsewhere, on)))
             .children((!s.devices.is_empty()).then(|| devices(&s.devices, on)))
@@ -55,10 +57,11 @@ pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
     let card = hero(icon("cloud", 22., color::foreground()).into_any_element(),
         tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
         tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
-        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element()]);
+        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element(),
+            Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element()]);
     let Some(e) = error else { return card };
     let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
-        tr("Quiet 云同步正在封闭测试，这个 Google 账号还不在测试名单里。可以换一个 Google 账号登录。", "Quiet sync is in a closed beta, and this Google account isn't on the list yet. You can sign in with another Google account.").to_string()
+        tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。可以换一个账号登录。", "Quiet sync is in a closed beta, and this account isn't on the list yet. You can sign in with another account.").to_string()
     } else { format!("{}{e}", tr("没能登录：", "Couldn’t sign in: ")) };
     card.child(div().w_full().max_w(px(420.)).child(Notice::new(text)))
 }
@@ -100,6 +103,42 @@ pub fn account(name: &str, email: &str, picture: Option<String>, s: &CloudStatus
                 .child(legend(alpha(color::primary(), 0.45), crate::localized_format!("历史版本 {}", "Version history {}", size(u.history))))));
     }
     card
+}
+
+/// 登录方式: Google and Apple, each with the account's email there and 移除 (not the last one), or 添加;
+/// while one is being added, 取消 in its place.
+pub fn sign_ins(s: &CloudStatus, on: &OnAct) -> Div {
+    let only = s.sign_ins.len() < 2;
+    let rows = [("google", "Google"), ("apple", "Apple")].into_iter().map(|(p, name)| {
+        let id = SharedString::from(format!("sync-sign-in-method-{p}"));
+        let (desc, button) = match s.sign_ins.iter().find(|m| m.provider == p) {
+            Some(m) => (if only { crate::localized_format!("{} · 唯一的登录方式，不能移除", "{} · your only way to sign in, so it stays", m.email) } else { m.email.clone() },
+                Button::outline(id).sized(ButtonSize::Sm).label(tr("移除", "Remove")).disabled(only).on_click(send(on, Act::RemoveSignIn(p.into())))),
+            None if s.adding.as_deref() == Some(p) => (tr("正在等待登录完成…", "Waiting for the sign-in to finish…").to_string(),
+                Button::outline(id).sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::CancelAdd))),
+            None => (tr("添加后，用它也能登录这个账号。", "Add it to sign in to this account with it too.").to_string(),
+                Button::outline(id).sized(ButtonSize::Sm).label(tr("添加", "Add")).disabled(s.adding.is_some()).on_click(send(on, Act::AddSignIn(p.into())))),
+        };
+        div().w_full().child(Item::new(name.to_string()).description(Some(desc)).child(button)).into_any_element()
+    }).collect();
+    group("sync-sign-ins", Some(tr("登录方式", "Ways to sign in")), rows)
+}
+
+/// What a toast says once a way to sign in is added (`provider`).
+pub fn added_text(provider: &str) -> String {
+    let name = if provider == "apple" { "Apple" } else { "Google" };
+    crate::localized_format!("已添加 {}，以后用它也能登录这个账号。", "{} added. You can sign in to this account with it from now on.", name)
+}
+
+/// Why a way to sign in wasn't added: `in_use`, `has_one`, `signed_out`, `failed`, or the service's words.
+pub fn link_error_text(code: &str) -> String {
+    match code {
+        "in_use" => tr("这个账号已经用来登录另一个有文件夹的 Quiet 账号，不能合到这里。可以先用它登录那个账号，删掉那里的文件夹或注销它，再回来添加。", "That account already signs in to another Quiet account that has folders, so it can’t join this one. Sign in with it, remove that account’s folders or delete it, then add it here.").to_string(),
+        "has_one" => tr("这个账号已经有一个同类的登录方式，先移除它再添加。", "This account already has a sign-in of that kind. Remove it first, then add the new one.").to_string(),
+        "signed_out" => tr("登录已失效，请重新登录后再添加。", "You’re signed out. Sign in again, then add it.").to_string(),
+        "failed" => tr("没能添加登录方式，请再试一次。", "Couldn’t add the sign-in. Please try again.").to_string(),
+        m => format!("{}{m}", tr("没能添加登录方式：", "Couldn’t add the sign-in: ")),
+    }
 }
 
 /// One of this computer's top-level folders: name, where it is and its state, ⋯, switch; under it what

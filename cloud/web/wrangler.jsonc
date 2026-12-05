@@ -21,7 +21,7 @@
   "env": {
     "dev": {
       "name": "quiet-web-dev",
-      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
+      "vars": { "ENVIRONMENT": "dev", "API": "http://localhost:8787", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-dev", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-dev" }],
       "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
@@ -29,7 +29,7 @@
     "staging": {
       "name": "quiet-web-staging",
       "routes": [{ "pattern": "staging.app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
+      "vars": { "ENVIRONMENT": "staging", "API": "https://staging.api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts-staging", "database_id": "d2b4fd88-b427-4672-b2f3-28a1a4522592", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api-staging", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api-staging" }],
       "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }
@@ -37,7 +37,7 @@
     "prod": {
       "name": "quiet-web",
       "routes": [{ "pattern": "app.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com" },
+      "vars": { "ENVIRONMENT": "prod", "API": "https://api.quiet.md", "GOOGLE_WEB_CLIENT_ID": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com", "APPLE_SERVICES_ID": "com.s1dashu.quietmd.web" },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "2938eafe-1a50-4443-ad9a-808a9e66668c", "migrations_dir": "../migrations" }],
       "services": [{ "binding": "INTERNAL", "service": "quiet-api", "entrypoint": "Internal" }, { "binding": "API_WORKER", "service": "quiet-api" }],
       "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*", "!/a/*", "!/sw.js"], "html_handling": "none" }

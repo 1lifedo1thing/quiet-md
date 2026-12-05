@@ -41,10 +41,7 @@ impl Provider {
     }
     fn start(self, cx: &mut App) {
         match self {
-            #[cfg(target_os = "ios")]
             Provider::Apple => Cloud::sign_in_apple(cx),
-            #[cfg(not(target_os = "ios"))]
-            Provider::Apple => {}
             Provider::Google => Cloud::sign_in(cx),
         }
     }

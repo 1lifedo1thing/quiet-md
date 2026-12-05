@@ -257,17 +257,19 @@ audit(id, user_id, kind, detail, ip_hash, time)   -- 登录、删除、导出、
    落地：api 的 `GOOGLE_CLIENT_IDS` 写两个 id（逗号分隔）；web 的 `GOOGLE_WEB_CLIENT_ID` 写 Web 客户端 id；`npx wrangler secret put GOOGLE_WEB_CLIENT_SECRET -c web/wrangler.jsonc --env staging`（prod 同理），然后重新部署。
 
 
-### 4.5 Sign in with Apple（iPhone、iPad）
+### 4.5 Sign in with Apple（iPhone、iPad、网页、电脑）
 
 App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in with Apple。服务端在 `cloud/api/src/apple.ts`，接口 `POST /v1/auth/apple`，body `{ identity_token, authorization_code?, nonce, name?, device_id, device_name, platform }`，返回和 `/v1/auth/google` 一样的 `SignedIn`。
 
-- **校验**：Apple JWKS（`https://appleid.apple.com/auth/keys`），`iss` = `https://appleid.apple.com`，`aud` 是 `APPLE_CLIENT_IDS` 之一（现在只有 bundle id `com.s1dashu.quietmd`，以后网页登录要加 Services ID）；客户端发 nonce 原文，token 里的 `nonce` 是它的 SHA-256（hex），对不上就拒。身份写进 `identities`，`provider = 'apple'`，`subject` = Apple 的 `sub`。
+- **校验**：Apple JWKS（`https://appleid.apple.com/auth/keys`），`iss` = `https://appleid.apple.com`，`aud` 是 `APPLE_CLIENT_IDS` 之一（bundle id `com.s1dashu.quietmd` 和网页的 Services ID `com.s1dashu.quietmd.web`）；客户端发 nonce 原文，token 里的 `nonce` 是它的 SHA-256（hex），对不上就拒。身份写进 `identities`，`provider = 'apple'`，`subject` = Apple 的 `sub`。
 - **和已有账号合并**：新身份的邮箱经提供方确认时（Google 一律要求 `email_verified`；Apple 要 `email_verified` 且不是 `@privaterelay.appleid.com` 转发地址），并入已有同邮箱的账号，否则另建账号。只并入**还没有同一提供方身份**的账号：回收再分配的邮箱不会接管别人的账号。Apple 的资料（转发地址、只给一次的名字）不覆盖账号已有的邮箱、名字、头像；Google 的照旧覆盖。
 - **封闭测试**：新账号同样要在白名单里；转发地址的人要按转发地址加（或加 `@privaterelay.appleid.com` 放行所有转发地址）。**App Store 审核员用自己的 Apple ID 登录，送审前必须放行**（白名单加审核员要用的地址，或审核期间对 `@privaterelay.appleid.com` 放行）。
 - **授权码换 refresh token**：用 `.p8` 签 ES256 的 client secret（`iss` 团队 id、`sub` client id、`aud` `https://appleid.apple.com`、5 分钟有效，`kid` 为 key id），调 `https://appleid.apple.com/auth/token`。refresh token 用 AES-GCM 加密存 `apple_tokens`（迁移 0004），密钥由 `.p8` 经 HKDF 派生：换了 `.p8`，旧 token 解不开，那些账号删除时的撤销跳过并记日志。换码失败不影响登录。
 - **删除账号**：`deleteAccount` 先对每个 Apple 身份调 `https://appleid.apple.com/auth/revoke`（`token_type_hint=refresh_token`），再删 `apple_tokens`、照常清除（审核 5.1.1(v)）。失败只记日志，不挡删除。
 - **密钥**（wrangler secret，api Worker，staging/prod 各一份）：`APPLE_P8`（.p8 文件全文；也认 `\n` 转义、钥匙串 `security -w` 输出的十六进制和去掉首尾行的正文）、`APPLE_KEY_ID`、`APPLE_TEAM_ID`。没配时校验和登录照常，换码和撤销跳过（日志 `apple: no .p8 key …`）。2026-12-04 已配：key id `4K785M39F5`，团队 `9UXM7M6CX5`，staging 和 prod 都有；.p8 备份在本机钥匙串 `quiet-apple-siwa-p8`。自检：用它签的 client secret 拿假授权码调 `/auth/token`，回 `invalid_grant`（码无效）而不是 `invalid_client`，说明密钥被 Apple 认可。
 - **staging 测试登录**：和 Google 一样，`identity_token` 为 `test:<TEST_AUTH_SECRET>:<email>` 时跳过 Apple 校验（只在 staging/dev），邮箱视为已确认。
+- **网页和电脑**（2026-12-05）：Services ID `com.s1dashu.quietmd.web`（Apple 开发者后台的 “Quiet Web”，绑主 App ID，域名 `app.quiet.md`、`staging.app.quiet.md`，回调 `https://<域名>/auth/apple/callback`；Apple 只回调 https 地址）。web Worker 的 `APPLE_SERVICES_ID` 配上它才显示「通过 Apple 登录」。流程：`GET /auth/apple` 记下 state、nonce 和用途（`__Host-quiet_apple` cookie），跳到 Apple（`response_mode=form_post`）；Apple 从它自己的站点 POST 回 `/auth/apple/callback`，这个请求不带本站的 SameSite cookie，所以只把回答存进 `__Host-quiet_apple_answer` cookie、303 到 `/auth/apple/finish`（顶层 GET，带得上 cookie），在那里核对 state 再登录。电脑上的 App 打开 `/auth/apple?desktop=<端口>&state=…&nonce_hash=…`（`signin::begin_apple`），finish 把 id token 和授权码交回 `http://127.0.0.1:<端口>/apple`，App 自己带 nonce 原文去换会话；nonce 原文不出 App。
+- **登录方式（账号关联）**：设置 › 同步 › 登录方式列出账号的 Google 和 Apple，各自添加或移除（不能移除最后一个）。`GET /v1/me` 带 `sign_ins`；`POST /v1/me/sign-ins`（body 同登录，去掉设备字段，带 `provider`）加一个：这个身份已属于另一个账号时，那个账号**没有文件夹、没用空间**就并过来（它的身份和 Apple token 移到这里，会话作废，账号标删除；两边都有的同类身份保留这边的），有文件夹就拒（`LINK_IN_USE`）；这个账号已有另一个同类身份也拒（`LINK_HAS_ONE`）。`DELETE /v1/me/sign-ins/:provider` 去掉一个，Apple 的同时去 Apple 撤销授权。网页上添加走 `/auth/google?link=1`、`/auth/apple?link=1`，回到 `/?settings=sync&linked=<provider>` 或 `&link_error=<in_use|has_one|signed_out|failed|cancelled>`。审计记 `link`、`unlink`。
 - **iOS 的 Google 登录**：iOS 专用 Google OAuth 客户端建好后，把它的 client id 追加进三个环境的 `GOOGLE_CLIENT_IDS`（逗号分隔）再部署 api。
 
 ---

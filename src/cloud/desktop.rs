@@ -2,6 +2,7 @@
 //! global of its own, a pump on the main thread that applies what its
 //! threads report, and the status rebuilt from it after each change.
 
+use super::Provider;
 use super::runtime::{self, Event, Runtime};
 use super::{Cloud, Keep};
 use fdl_core::remote::cloud::api::FileVersion;
@@ -72,8 +73,9 @@ fn apply(e: Event, cx: &mut App) {
             let _ = rt.home.update(|c| c.expired = true);
             rt.stop_all();
         }
-        Event::Account { usage, libraries, sessions, deleted, export } => {
+        Event::Account { usage, sign_ins, libraries, sessions, deleted, export } => {
             if usage.is_some() { rt.usage = usage }
+            if let Some(s) = sign_ins { rt.sign_ins = s }
             if let Some(s) = sessions { rt.sessions = s }
             if let Some(l) = libraries { rt.libraries = l }
             if let Some(d) = deleted { rt.deleted = d }
@@ -83,11 +85,7 @@ fn apply(e: Event, cx: &mut App) {
             if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
             if let Some(rt) = the(cx) { rt.refresh_account(true) }
         }
-        Event::ExportLink(Err(m)) | Event::Failed(m) => {
-            if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
-                crate::design::toast::show(w, crate::design::Toast::new(crate::design::ToastTone::Error, m), cx);
-            }
-        }
+        Event::ExportLink(Err(m)) | Event::Failed(m) => toast(cx, crate::design::ToastTone::Error, m),
         Event::AccountDeleted => { sign_out(false, cx); }
         // A phone holds only the cloud's folders: one removed from the cloud leaves it too.
         Event::RemovedFromCloud(key) => if super::sync_first() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
@@ -102,7 +100,20 @@ fn apply(e: Event, cx: &mut App) {
             rt.signing_in = None;
             match r {
                 Ok((_, token)) => { rt.token = Some(token); rt.sign_in_error = None; rt.reconcile(); rt.refresh_account(true) }
-                Err(m) => rt.sign_in_error = Some(m),
+                // cancelled on the page or sheet: back to signed out, nothing to say
+                Err(m) => rt.sign_in_error = (m != "cancelled").then_some(m),
+            }
+        }
+        Event::SignIns(r) => {
+            let added = rt.adding.take().map(|(p, _)| p);
+            match r {
+                Ok(s) => {
+                    let new = added.filter(|p| s.iter().any(|m| &m.provider == p) && !rt.sign_ins.iter().any(|m| &m.provider == p));
+                    rt.sign_ins = s;
+                    if let Some(p) = new { toast(cx, crate::design::ToastTone::Success, super::ui::page::added_text(&p)) }
+                }
+                Err(m) if m == "cancelled" => {}
+                Err(m) => toast(cx, crate::design::ToastTone::Error, super::ui::page::link_error_text(&m)),
             }
         }
         Event::Revoked(r) => {
@@ -117,6 +128,13 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
+    }
+}
+
+/// A toast in the first window.
+fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
+    if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
+        crate::design::toast::show(w, crate::design::Toast::new(tone, m), cx);
     }
 }
 
@@ -191,39 +209,64 @@ pub fn rebuild(cx: &mut App) {
     let sign_in_error = if signed_in { None } else { rt.sign_in_error.clone() };
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export };
+    let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
 fn changed(cx: &mut App) { rebuild(cx) }
 
-pub fn sign_in(cx: &mut App) {
+/// Google's or Apple's page (in the browser, or the system's sheet on iOS); the status goes SigningIn, then SignedIn.
+pub fn sign_in(provider: Provider, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     let cancel = Arc::new(AtomicBool::new(false));
-    match super::auth::sign_in(rt.home.clone(), rt.http.clone(), cancel.clone(), rt.events.clone()) {
-        Ok(url) => {
+    match super::auth::sign_in(provider, rt.home.clone(), rt.http.clone(), cancel.clone(), rt.events.clone()) {
+        Ok(open) => {
             rt.signing_in = Some(cancel);
             rt.sign_in_error = None;
-            #[cfg(target_os = "ios")]
-            if let Some((url, scheme)) = url && !crate::ios_auth::present(&url, &scheme) { cx.open_url(&url) }
-            #[cfg(not(target_os = "ios"))]
-            if let Some((url, _)) = url { cx.open_url(&url) }
+            show(open, cx);
         }
         Err(m) => rt.sign_in_error = Some(m),
     }
     changed(cx)
 }
 
-/// Sign in with Apple (iOS): the system's sheet; the status goes SigningIn, then SignedIn.
-#[cfg(target_os = "ios")]
-pub fn sign_in_apple(cx: &mut App) {
+/// Opens a sign-in's page: in the system's sheet on iOS when it has a scheme to close on, else in the browser.
+fn show(open: Option<(String, String)>, cx: &mut App) {
+    #[cfg(target_os = "ios")]
+    if let Some((url, scheme)) = open && !crate::ios_auth::present(&url, &scheme) { cx.open_url(&url) }
+    #[cfg(not(target_os = "ios"))]
+    if let Some((url, _)) = open { cx.open_url(&url) }
+}
+
+/// Adds a way to sign in to the account (Settings › Sync › 登录方式): the same page as signing in, then the service.
+pub fn add_sign_in(provider: Provider, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     let cancel = Arc::new(AtomicBool::new(false));
-    match super::auth::sign_in_apple(rt.home.clone(), rt.http.clone(), cancel.clone(), rt.events.clone()) {
-        Ok(()) => { rt.signing_in = Some(cancel); rt.sign_in_error = None }
-        Err(m) => rt.sign_in_error = Some(m),
+    let name = match provider { Provider::Google => "google", Provider::Apple => "apple" };
+    match super::auth::link(provider, rt.home.clone(), rt.http.clone(), token, cancel.clone(), rt.events.clone()) {
+        Ok(open) => { rt.adding = Some((name.into(), cancel)); show(open, cx) }
+        Err(m) => toast(cx, crate::design::ToastTone::Error, m),
     }
     changed(cx)
+}
+
+/// Stops waiting for a way to sign in being added.
+pub fn cancel_add(cx: &mut App) {
+    #[cfg(target_os = "ios")]
+    crate::ios_auth::close();
+    if let Some(rt) = the(cx) && let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
+    changed(cx)
+}
+
+/// Takes a way to sign in away (never the last: the service refuses, and the page doesn't offer it).
+pub fn remove_sign_in(provider: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let provider = provider.to_string();
+    runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-unlink", move |api| Ok(Some(Event::SignIns(api.unlink(&provider).map_err(|e| e.to_string())))));
 }
 
 pub fn cancel_sign_in(cx: &mut App) {
@@ -240,6 +283,8 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     rt.states.clear();
     rt.libraries.clear();
     rt.usage = None;
+    rt.sign_ins.clear();
+    if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     rt.sessions.clear(); rt.deleted.clear(); rt.export = None;
     let token = rt.token.take();
     let (home, http) = (rt.home.clone(), rt.http.clone());
@@ -355,7 +400,7 @@ pub fn start_export(history: bool, cx: &mut App) {
     let tx = rt.events.clone();
     runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-export", move |api| {
         let x = api.start_export(history)?;
-        let _ = tx.send(Event::Account { usage: None, libraries: None, sessions: None, deleted: None, export: Some(Some(x)) });
+        let _ = tx.send(Event::Account { usage: None, sign_ins: None, libraries: None, sessions: None, deleted: None, export: Some(Some(x)) });
         Ok(None)
     });
     changed(cx)

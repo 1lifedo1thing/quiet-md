@@ -14,8 +14,8 @@
 // through Internal with the session's user id, never an id from the request.
 
 import type { InternalApi } from "../../api/src/ops";
-import type { DeletedLibrary, Export, Library, Me, Session as Signin } from "../../shared/api";
-import { APP_SECURITY, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
+import { LINK_HAS_ONE, LINK_IN_USE, type DeletedLibrary, type Export, type Library, type LinkSignIn, type Me, type Session as Signin } from "../../shared/api";
+import { APP_SECURITY, APPLE, GOOGLE, ICON, ago, bytes, date, h, page, time, SECURITY } from "./html";
 import { PRIVACY, TERMS } from "./legal";
 
 type Remote<T> = { [K in keyof T]: T[K] extends (...a: infer A) => infer R ? (...a: A) => R : never };
@@ -32,10 +32,14 @@ export interface Env {
   ASSETS: Fetcher;
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_WEB_CLIENT_SECRET?: string;
+  /** Sign in with Apple's Services ID for the web (`com.s1dashu.quietmd.web`, public), whose return URLs are this site's /auth/apple/callback. */
+  APPLE_SERVICES_ID?: string;
 }
 
 const SESSION = "__Host-quiet_session";
 const OAUTH = "__Host-quiet_oauth";
+/** Sign in with Apple under way (state, nonce, what for), and Apple's answer on its way to /auth/apple/finish. */
+const APPLE_STATE = "__Host-quiet_apple", APPLE_ANSWER = "__Host-quiet_apple_answer";
 const DAY = 86_400_000;
 const WEB_LIFETIME = 30 * DAY;
 /** The client opened to Settings › Sync, where the account is. */
@@ -77,6 +81,9 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/app" || p === "/app/" || p === "/app/index.html") return redirect(`/${url.search}`);
   // The account is Settings › Sync in the client: the account page's addresses (and older ones) open there.
   if (m === "GET" && (p === "/account" || p.startsWith("/account/") || p === "/settings/account" || p === "/settings/account/")) return redirect(SYNC);
+  // Apple answers with a POST from its own site (form_post), which carries none of this site's
+  // cookies: it is only kept, in a cookie, for /auth/apple/finish, which checks it against the state.
+  if (p === "/auth/apple/callback" && m === "POST") return appleCallback(req);
   if (m === "POST" && !sameOrigin(req, url)) return page({ title: "Not allowed", narrow: true, status: 403 }, `<h1>Not allowed</h1><p class="lede">That request didn't come from this site.</p>`);
   if (m !== "GET" && m !== "HEAD" && m !== "POST") return new Response("Method not allowed", { status: 405, headers: SECURITY });
 
@@ -89,6 +96,8 @@ async function route(req: Request, env: Env): Promise<Response> {
 
   if (p === "/auth/google" && m === "GET") return googleStart(url, env);
   if (p === "/auth/google/callback" && m === "GET") return googleCallback(req, url, env);
+  if (p === "/auth/apple" && m === "GET") return appleStart(url, env);
+  if (p === "/auth/apple/finish" && m === "GET") return appleFinish(req, env);
   if (p === "/auth/test" && m === "POST" && (env.ENVIRONMENT === "staging" || env.ENVIRONMENT === "dev")) return testSignIn(req, env);
   if (p === "/auth/sign-out" && m === "POST") return signOut(req, env);
   if (p === "/settings/account/deleted") return page({ title: "Account deleted", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.5L16 9.5"/></svg></div><h1>Your account is being deleted</h1><p class="lede">You're signed out everywhere. Your folders, their history and your account details will be gone within 24 hours. The files on your computers stay where they are.</p></div>`);
@@ -180,7 +189,7 @@ async function googleStart(url: URL, env: Env): Promise<Response> {
     client_id: env.GOOGLE_WEB_CLIENT_ID!, redirect_uri: `${url.origin}/auth/google/callback`, response_type: "code",
     scope: "openid email profile", state, nonce, code_challenge: challenge, code_challenge_method: "S256", prompt: "select_account",
   });
-  const value = [state, verifier, nonce, b64url(new TextEncoder().encode(next))].join(".");
+  const value = [state, verifier, nonce, enc64(next), url.searchParams.get("link") === "1" ? "link" : ""].join(".");
   return new Response(null, { status: 302, headers: { Location: `https://accounts.google.com/o/oauth2/v2/auth?${q}`, "Set-Cookie": setCookie(OAUTH, value, 600_000), "Cache-Control": "no-store" } });
 }
 
@@ -188,7 +197,7 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
   const fail = (code: string) => redirect(`/?error=${code}`, { "Set-Cookie": clear(OAUTH) });
   if (!configured(env)) return fail("not_configured");
   if (url.searchParams.get("error")) return fail(url.searchParams.get("error") === "access_denied" ? "cancelled" : "google");
-  const [state, verifier, nonce, next64] = (cookie(req, OAUTH) ?? "").split(".");
+  const [state, verifier, nonce, next64, mode] = (cookie(req, OAUTH) ?? "").split(".");
   const code = url.searchParams.get("code");
   if (!state || !verifier || !nonce || !code || url.searchParams.get("state") !== state) return fail("state");
   const r = await fetch("https://oauth2.googleapis.com/token", {
@@ -197,17 +206,83 @@ async function googleCallback(req: Request, url: URL, env: Env): Promise<Respons
   });
   const tok = await r.json().catch(() => ({})) as { id_token?: string };
   if (!r.ok || !tok.id_token) return fail("google");
+  if (mode === "link") return linked(req, env, OAUTH, "google", { provider: "google", id_token: tok.id_token }, nonce);
   const signed = await env.INTERNAL.signIn(tok.id_token, nonce, deviceName(req), req.headers.get("CF-Connecting-IP"));
   if (!signed.ok) return fail(signInError(signed.code));
   await endPrevious(req, env);
-  let next = "/";
-  try { next = safeNext(new TextDecoder().decode(Uint8Array.from(atob(next64.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))); } catch { /* default */ }
-  return new Response(null, { status: 303, headers: [["Location", next], ["Set-Cookie", setCookie(SESSION, signed.value.token, WEB_LIFETIME)], ["Set-Cookie", clear(OAUTH)], ["Cache-Control", "no-store"]] });
+  return new Response(null, { status: 303, headers: [["Location", safeNext(dec64(next64 ?? ""))], ["Set-Cookie", setCookie(SESSION, signed.value.token, WEB_LIFETIME)], ["Set-Cookie", clear(OAUTH)], ["Cache-Control", "no-store"]] });
 }
 
 /** The start page's message for a sign-in the api Worker refused. */
-function signInError(code: string): string {
-  return code === "forbidden" ? "deleted" : code === "rate_limited" || code === "closed_beta" ? code : "google";
+function signInError(code: string, by = "google"): string {
+  return code === "forbidden" ? "deleted" : code === "rate_limited" || code === "closed_beta" ? code : by;
+}
+
+const enc64 = (s: string) => b64url(new TextEncoder().encode(s));
+const dec64 = (s: string) => { try { return new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))); } catch { return ""; } };
+
+/**
+ * Adding a way to sign in to the account signed in here (Settings › Sync › Ways to sign in), then
+ * back there: `linked=<provider>`, or `link_error=` `in_use` (it signs in to another account with
+ * folders), `has_one` (this account has another of that provider), `signed_out` or `failed`.
+ */
+async function linked(req: Request, env: Env, flow: string, provider: string, b: LinkSignIn, nonce: string | null): Promise<Response> {
+  const back = (q: string) => new Response(null, { status: 303, headers: [["Location", `${SYNC}&${q}`], ["Set-Cookie", clear(flow)], ...(flow === APPLE_STATE ? [["Set-Cookie", clear(APPLE_ANSWER)]] : []), ["Cache-Control", "no-store"]] as [string, string][] });
+  const s = await session(req, env);
+  if (!s) return back("link_error=signed_out");
+  const r = await env.INTERNAL.link(s.user, b, nonce);
+  if (r.ok) return back(`linked=${provider}`);
+  return back(`link_error=${r.message === LINK_IN_USE ? "in_use" : r.message === LINK_HAS_ONE ? "has_one" : "failed"}`);
+}
+
+// Sign in with Apple (cloud-sync.md §4.4): Apple's page with the web's Services ID, answering by
+// form_post. Three uses: signing in here, adding Apple to the account signed in here (`link=1`), and
+// the desktop's sign-in (`desktop=<port>&state=…&nonce_hash=…`: the answer goes on to the app's
+// 127.0.0.1 port, which hands it to the service itself; the clear nonce never leaves the app).
+
+const appleReady = (env: Env) => !!env.APPLE_SERVICES_ID;
+
+async function appleStart(url: URL, env: Env): Promise<Response> {
+  const q = url.searchParams, port = q.get("desktop");
+  const desktop = port !== null;
+  if (desktop && !(/^\d{2,5}$/.test(port) && /^[\w-]{16,128}$/.test(q.get("state") ?? "") && /^[0-9a-f]{64}$/.test(q.get("nonce_hash") ?? ""))) return desktopDone(new URL(`${url.origin}/auth/desktop-done?error=bad_request`));
+  if (!appleReady(env)) return redirect(desktop ? "/auth/desktop-done?error=not_configured" : "/?error=not_configured");
+  const mode = desktop ? "desktop" : q.get("link") === "1" ? "link" : "signin";
+  const state = random(), nonce = desktop ? "" : random();
+  const value = [state, nonce, mode, enc64(safeNext(q.get("next"))), desktop ? port : "", desktop ? q.get("state")! : ""].join(".");
+  const a = new URLSearchParams({
+    client_id: env.APPLE_SERVICES_ID!, redirect_uri: `${url.origin}/auth/apple/callback`, response_type: "code id_token", response_mode: "form_post",
+    scope: "name email", state, nonce: desktop ? q.get("nonce_hash")! : await sha256hex(nonce),
+  });
+  return new Response(null, { status: 302, headers: { Location: `https://appleid.apple.com/auth/authorize?${a}`, "Set-Cookie": setCookie(APPLE_STATE, value, 600_000), "Cache-Control": "no-store" } });
+}
+
+/** Apple's answer (state, code, id_token, the name the first time, or error): kept for /auth/apple/finish, a top-level GET that carries this site's cookies. */
+async function appleCallback(req: Request): Promise<Response> {
+  const f = await req.formData().catch(() => null);
+  const get = (k: string) => String(f?.get(k) ?? "").slice(0, 4096);
+  let name = "";
+  try { const u = JSON.parse(get("user") || "{}"); name = [u?.name?.firstName, u?.name?.lastName].filter((x) => typeof x === "string" && x).join(" ").slice(0, 100); } catch { /* none */ }
+  const answer = enc64(JSON.stringify({ s: get("state"), t: get("id_token"), c: get("code"), n: name, e: get("error") }));
+  return redirect("/auth/apple/finish", answer.length < 3900 ? { "Set-Cookie": setCookie(APPLE_ANSWER, answer, 300_000) } : {});
+}
+
+async function appleFinish(req: Request, env: Env): Promise<Response> {
+  const [state, nonce, mode, next64, port, dstate] = (cookie(req, APPLE_STATE) ?? "").split(".");
+  let a: { s?: string; t?: string; c?: string; n?: string; e?: string } = {};
+  try { a = JSON.parse(dec64(cookie(req, APPLE_ANSWER) ?? "")) ?? {}; } catch { /* none */ }
+  const go = (to: string, more: [string, string][] = []) => new Response(null, { status: 303, headers: [["Location", to], ["Set-Cookie", clear(APPLE_STATE)], ["Set-Cookie", clear(APPLE_ANSWER)], ["Cache-Control", "no-store"], ...more] });
+  const toApp = (q: Record<string, string>) => go(`http://127.0.0.1:${port}/apple?${new URLSearchParams({ state: dstate, ...q })}`);
+  const fail = (code: string) => mode === "desktop" && /^\d{2,5}$/.test(port ?? "") ? toApp({ error: code }) : mode === "link" ? go(`${SYNC}&link_error=${code === "cancelled" ? "cancelled" : "failed"}`) : go(`/?error=${code}`);
+  if (!state || a.s !== state) return fail("state");
+  if (a.e) return fail(a.e === "user_cancelled_authorize" ? "cancelled" : "apple");
+  if (!a.t) return fail("apple");
+  if (mode === "desktop") return toApp({ id_token: a.t, code: a.c ?? "", name: a.n ?? "" });
+  if (mode === "link") return linked(req, env, APPLE_STATE, "apple", { provider: "apple", identity_token: a.t, authorization_code: a.c || undefined, nonce, name: a.n || undefined }, null);
+  const signed = await env.INTERNAL.signInApple(a.t, a.c || null, nonce, a.n ?? "", deviceName(req), req.headers.get("CF-Connecting-IP"));
+  if (!signed.ok) return fail(signInError(signed.code, "apple"));
+  await endPrevious(req, env);
+  return go(safeNext(dec64(next64 ?? "")), [["Set-Cookie", setCookie(SESSION, signed.value.token, WEB_LIFETIME)]]);
 }
 
 /** Staging only: the api Worker's `test:<secret>:<email>` sign-in, for automated checks of these pages. */
@@ -273,9 +348,10 @@ const ERRORS: Record<string, string> = {
   cancelled: "Signing in was cancelled.",
   state: "That sign-in link expired or was opened in another browser. Please try again.",
   google: "Google couldn't confirm the sign-in. Please try again.",
+  apple: "Apple couldn't confirm the sign-in. Please try again.",
   deleted: "This account is being deleted. You can sign up again once that's done, within 24 hours.",
   rate_limited: "Too many sign-ins from this network just now. Please wait a minute and try again.",
-  closed_beta: "Quiet sync is in a closed beta, and this Google account isn't on the list yet.",
+  closed_beta: "Quiet sync is in a closed beta, and this account isn't on the list yet.",
 };
 const MESSAGES: Record<string, [string, string]> = {
   signed_out: ["ok", "You're signed out."],
@@ -303,9 +379,10 @@ function home(url: URL, env: Env): Response {
   if (err === "closed_beta") return closedBeta(env);
   const next = safeNext(url.searchParams.get("next"));
   const ok = configured(env);
-  const button = ok
+  const button = (ok
     ? `<a class="btn primary big" href="/auth/google?next=${encodeURIComponent(next)}">${GOOGLE}Sign in with Google</a>`
-    : `<span class="btn primary big disabled">${GOOGLE}Sign in with Google</span>`;
+    : `<span class="btn primary big disabled">${GOOGLE}Sign in with Google</span>`)
+    + (appleReady(env) ? `</p><p><a class="btn apple big" href="/auth/apple?next=${encodeURIComponent(next)}">${APPLE}Sign in with Apple</a>` : "");
   const msg = err && ERRORS[err] ? `<p class="note ${err === "cancelled" ? "warn" : "err"}">${h(ERRORS[err])}</p>`
     : !ok ? `<p class="note warn">${h(ERRORS.not_configured)}</p>` : note(url.searchParams.get("msg"));
   return page({ title: "Quiet", narrow: true }, `
@@ -318,7 +395,8 @@ function home(url: URL, env: Env): Response {
 
 /** A Google account the closed beta doesn't know yet: what that means, and another account to try. */
 function closedBeta(env: Env): Response {
-  const again = configured(env) ? `<a class="btn primary big" href="/auth/google">${GOOGLE}Use another Google account</a>` : "";
+  const again = (configured(env) ? `<a class="btn primary big" href="/auth/google">${GOOGLE}Use another Google account</a>` : "")
+    + (appleReady(env) ? `</p><p><a class="btn apple big" href="/auth/apple">${APPLE}Use another Apple ID</a>` : "");
   return page({ title: "Closed beta · Quiet", narrow: true }, `<div class="center"><div class="big-icon">${ICON}<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></div>
     <h1>Quiet sync is in a closed beta</h1>
     <p class="lede">${h(ERRORS.closed_beta)} The Quiet app works fully without it: your notes are files on your computer.</p></div>
@@ -352,7 +430,7 @@ async function statusPage(req: Request, env: Env): Promise<Response> {
 function desktopDone(url: URL): Response {
   const err = url.searchParams.get("error");
   if (err) {
-    const known: Record<string, string> = { access_denied: "Signing in was cancelled.", cancelled: "Signing in was cancelled.", deleted: ERRORS.deleted, timeout: "Signing in took too long. Please try again from Quiet." };
+    const known: Record<string, string> = { access_denied: "Signing in was cancelled.", cancelled: "Signing in was cancelled.", deleted: ERRORS.deleted, timeout: "Signing in took too long. Please try again from Quiet.", not_configured: "Sign in with Apple isn't available yet. Please sign in with Google.", closed_beta: ERRORS.closed_beta, rate_limited: ERRORS.rate_limited };
     return page({ title: "Sign-in didn't finish · Quiet", narrow: true }, `<div class="center"><div class="big-icon err">${ICON}<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg></div>
       <h1>Sign-in didn't finish</h1><p class="lede">${h(known[err] ?? "Something went wrong. Go back to Quiet and try again.")}</p></div>`);
   }
