@@ -693,6 +693,20 @@ fn records_against_oneself_go_by_themselves() {
     assert_eq!(conflict::count(&data, "k"), 3);
 }
 
+/// A browser's page has no `cloud/*/config.json`, only the `device.json` its metadata goes by
+/// (the worker's id): that is who it is too.
+#[test]
+fn a_page_knows_itself_by_its_device_file() {
+    let data = temp("own-records-page");
+    std::fs::write(data.join("device.json"), br#"{"id":"web-1","name":"Chrome on macOS","platform":"web"}"#).unwrap();
+    let c = |path: &str, id: &str, time| conflict::Conflict { path: path.into(), theirs: b"{}".to_vec(), theirs_device: "Chrome on macOS".into(), theirs_device_id: id.into(), regions: vec![], time, reverse: false };
+    conflict::save(&data, "k", &c(".quiet/meta/web-1/0e.json", "", 1)).unwrap();
+    conflict::save(&data, "k", &c("段落.xml", "web-1", 2)).unwrap();
+    conflict::save(&data, "k", &c("段落.xml", "other", 3)).unwrap();
+    let left: Vec<u64> = conflict::all(&data, "k").into_iter().map(|(_, c)| c.time).collect();
+    assert_eq!(left, [3]);
+}
+
 /// The fake service behind a connection that loses answers to `/commit` (the commit landed, the
 /// client hears 502), or sends one twice (the second refused: the head moved, to this commit).
 struct Lossy { cloud: Arc<FakeCloud>, lose: std::sync::Mutex<usize>, twice: std::sync::Mutex<usize>, head_down: std::sync::Mutex<bool> }

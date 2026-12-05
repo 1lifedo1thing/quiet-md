@@ -393,6 +393,8 @@ fn list_folders(opened: &[Opened]) {
 /// What the next visit draws before the editor has downloaded (web/boot.js) and shows until
 /// the worker says who is signed in: the sidebar's folders, the account's name.
 fn save_shell(folders: Vec<String>, user: Option<&User>) {
+    // Signing out: localStorage has just been cleared, and the next visit mustn't take the account's name from it.
+    if leaving() { return }
     let shell = serde_json::json!({ "folders": folders, "signin": crate::settings::tr("登录", "Sign in"), "user": user.map(|u| serde_json::json!({ "name": u.name, "email": u.email, "picture": u.picture })) });
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) { let _ = s.set_item("quiet.shell", &shell.to_string()); }
 }
@@ -600,7 +602,9 @@ async fn forget_here() {
 /// This browser's copies (OPFS `quiet/`) go, all but its device id (`fdl_core::store::device`): signed
 /// in again it is the same device, not one more in every folder's metadata, as a computer stays one
 /// across signing out (the worker's own `forget` keeps it too). A stopped worker's open files are let
-/// go of a moment later.
+/// go of a moment later, and a busy one's (signing out mid-download) can take seconds: tried until
+/// they go, or the next visit would find a half-cleared copy (its config still listing the library,
+/// none of it there) and open on an empty window instead of the guides.
 async fn clear_copies() {
     use wasm_bindgen_futures::JsFuture;
     let storage = web_sys::window().and_then(|w| Reflect::get(&w.navigator(), &"storage".into()).ok());
@@ -613,7 +617,7 @@ async fn clear_copies() {
     // Never made here (no folder synced): nothing to clear.
     let Ok(dir) = JsFuture::from(js_sys::Promise::from(p)).await else { return };
     let keep = fdl_core::store::local_data_dir().join("device.json").to_string_lossy().trim_start_matches('/').to_string();
-    for wait in [0, 50, 150, 300, 600] {
+    for wait in [0, 50, 150, 300, 600, 1000, 1500, 2000, 3000, 4000] {
         sleep(wait).await;
         match clear_except(dir.clone(), String::new(), &keep).await {
             Ok(()) => break,

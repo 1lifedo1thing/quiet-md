@@ -145,12 +145,14 @@ pub fn save(app_data: &Path, root_key: &str, c: &Conflict) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// The ids this device goes by in `app_data` (one per service it signed in to, `local::Config`).
+/// The ids this device goes by in `app_data`: one per service it signed in to (`local::Config`), and
+/// the one its metadata goes by (`meta::device`, `device.json`), which is all a browser's page has.
 fn own_ids(app_data: &Path) -> Vec<String> {
     #[derive(Deserialize)]
-    struct Config { #[serde(default)] device_id: String }
-    crate::vfs::read_dir(app_data.join("cloud")).into_iter().flatten().flatten()
-        .filter_map(|e| serde_json::from_slice::<Config>(&crate::vfs::read(e.path().join("config.json")).ok()?).ok())
+    struct Config { #[serde(default, alias = "id")] device_id: String }
+    let read = |p: PathBuf| serde_json::from_slice::<Config>(&crate::vfs::read(p).ok()?).ok();
+    crate::vfs::read_dir(app_data.join("cloud")).into_iter().flatten().flatten().filter_map(|e| read(e.path().join("config.json")))
+        .chain(read(app_data.join("device.json")))
         .map(|c| c.device_id).filter(|id| !id.is_empty()).collect()
 }
 
