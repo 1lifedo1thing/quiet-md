@@ -383,6 +383,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有匹配结果，换个关键词试试吧", "Sonuç bulunamadı. Başka bir arama deneyin."),
     ("本文被以下文档所引用", "Bu belgeye referans veren belgeler"),
     ("隐藏引用列表", "Referansları gizle"),
+    ("子文档", "Alt belgeler"),
     ("反向引用", "Geri bağlantılar"),
     ("本文引用", "Bu belgedeki bağlantılar"),
     ("此文档已被删除", "Bu belge silindi"),
