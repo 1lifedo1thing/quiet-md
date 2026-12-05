@@ -248,6 +248,9 @@ fn watch(root: &Path, tx: Sender<Cmd>) -> Option<notify::RecommendedWatcher> {
 fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool) {
     let mut backoff = Duration::from_secs(1);
     let app = local::app_header(local::platform());
+    // Across reconnects: a feed that can't connect at all (a network that lets no WebSocket through)
+    // still pulls every minute, not only once the backoff has grown past one.
+    let mut polled = Instant::now();
     while !stop.load(Ordering::SeqCst) {
         match live::connect(&ctx.home.base, &ctx.token, &app, library) {
             Ok(mut feed) => {
@@ -269,7 +272,6 @@ fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool) {
         }
         // Down: poll the head meanwhile, and come back later.
         let until = Instant::now() + backoff;
-        let mut polled = Instant::now();
         while Instant::now() < until && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(250));
             if polled.elapsed() >= POLL { let _ = tx.send(Cmd::Pull); polled = Instant::now() }
