@@ -64,6 +64,25 @@ impl Setup {
     fn edit(&mut self, ver: u64, s: Option<&str>) { self.web.apply(vec![Edit { path: self.path(), ver, bytes: s.map(|s| s.as_bytes().to_vec()), dir: false }]).unwrap() }
 }
 
+/// Signing out that left copies behind but not whose they were (the account cleared, a library's
+/// folder not yet): whoever signs in next starts without them.
+#[test]
+fn copies_of_nobody_known_go_when_someone_signs_in() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (data, root) = (temp("web-data"), temp("web-root"));
+    let web = |who: &str| Worker::new(&data, &root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in(who) }), "Chrome on macOS").unwrap();
+    let mut a = web("a@example.com");
+    a.boot().unwrap();
+    let lib = Library { id: "l_a".into(), name: "A's notes".into(), format: 6, head: None, created: 0, updated: 0, bytes: 0, files: 0 };
+    let folder = a.open(&lib).unwrap().path;
+    vfs::write(folder.join("note.xml"), doc(&["a's"])).unwrap();
+    a.home.update(|c| c.user = None).unwrap();
+    let mut b = web("b@example.com");
+    b.boot().unwrap();
+    assert!(b.opened.is_empty());
+    assert!(!folder.fs_exists());
+}
+
 #[test]
 fn a_library_opens_and_edits_go_both_ways() {
     let mut s = setup();

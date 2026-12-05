@@ -101,8 +101,9 @@ impl Worker {
     pub fn boot(&mut self) -> Result<(User, Usage, Vec<Library>)> {
         let api = self.api();
         let me = api.me()?;
-        // Another account signed in on this browser since: what the last one left goes.
-        if self.user.as_ref().is_some_and(|u| u.id != me.user.id) { self.forget_all()? }
+        // Another account signed in on this browser since: what the last one left goes. So do copies
+        // of nobody known (signing out cleared the account but not all of them before the page left).
+        if self.user.as_ref().map_or(!self.opened.is_empty(), |u| u.id != me.user.id) { self.forget_all()? }
         let u = me.user.clone();
         self.home.update(|c| { c.user = Some(u); c.expired = false })?;
         self.user = Some(me.user.clone());
