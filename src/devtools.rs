@@ -165,6 +165,8 @@ thread_local! { static WINDOWS: std::cell::RefCell<Vec<(AnyWindowHandle, usize)>
 /// own window): parked like it, and reachable with `window <n>`.
 pub fn opened(window: &mut Window, cx: &mut App) {
     if std::env::var_os("FDL_SCRIPT").is_none() { return }
+    // The first window shown (a file's own, the main one closed unseen, #523): the script plays here.
+    if !RUNNING.load(std::sync::atomic::Ordering::Relaxed) { return start(window, cx) }
     #[cfg(target_os = "macos")]
     let Some(ns_view) = ns_view_of(window) else { return };
     #[cfg(not(target_os = "macos"))]
