@@ -209,7 +209,7 @@ fn what_would_be_lost_is_known_offline_and_zipped() {
     let z = s.web.zip_of(&left);
     assert_eq!(&z[..4], b"PK\x03\x04");
     // Named from their folders, not where this browser keeps them; dated.
-    let names: Vec<String> = left.iter().filter_map(|p| p.strip_prefix(&s.web.root).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
+    let names: Vec<String> = left.iter().filter_map(|p| p.strip_prefix(&s.web.root).ok()).map(|p| p.to_string_lossy().replace('\\', "/")).collect();
     assert_eq!(names.len(), 2);
     for n in &names { assert!(n.starts_with("Notes/") && z.windows(n.len()).any(|w| w == n.as_bytes()), "{n}"); }
     let root = s.web.root.to_string_lossy().trim_start_matches('/').to_string();
