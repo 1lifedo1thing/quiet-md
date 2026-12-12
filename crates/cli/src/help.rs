@@ -311,7 +311,7 @@ the field's type takes (the error lists them). Conditions hold together;
 --any: any of the given ones. A date compares with a day (2026-11-26) or one
 relative to today: today, yesterday, tomorrow, this_week, last_week,
 next_week, this_month, last_month, next_month, past_7, next_7, past_30,
-next_30 (今天, 本周, 过去 7 天内 …). Grouped output comes in sections (JSON:
+next_30, or any number: past_14 (今天, 本周, 过去 7 天内 …). Grouped output comes in sections (JSON:
 groups with field, value, count, rows). --stats gives each column's 统计
 (numbers sum/average/min/max, dates earliest/latest, checkboxes
 checked/unchecked, the rest filled/unique, or the view's own), or the ones
