@@ -2301,6 +2301,26 @@ mod tests {
         }
     }
 
+    /// What never leaves the bar, the order things leave it in, and widths no pane has.
+    #[test]
+    fn the_narrow_toolbar_keeps_its_anchors() {
+        for (md, agent) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (v, folded) = toolbar_items(md, agent, 0.);
+            let stay: Vec<Tool> = v.iter().map(|i| i.0).filter(|t| *t != Rule).collect();
+            let want: Vec<Tool> = [Turn, Color, More, Ask].into_iter().filter(|t| !(md && *t == Color) && (agent || *t != Ask)).collect();
+            assert_eq!(stay, want);
+            assert!(!md || !folded.contains(&Align), "a Markdown page never had it");
+            for room in [-50., f32::NEG_INFINITY] { assert_eq!(toolbar_items(md, agent, room).1, folded, "{room}"); }
+            // narrower never brings one back
+            let mut gone: Vec<Tool> = vec![];
+            for room in (0..900).rev() {
+                let now = toolbar_items(md, agent, room as f32).1;
+                assert!(gone.iter().all(|t| now.contains(t)), "{room}: {gone:?} then {now:?}");
+                gone = now;
+            }
+        }
+    }
+
     #[test]
     fn a_bar_stays_in_its_own_pane() {
         let pane = |x: f32, w: f32| Bounds::new(point(px(x), px(40.)), size(px(w), px(600.)));
