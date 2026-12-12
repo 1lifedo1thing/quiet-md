@@ -2373,7 +2373,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("清除这台设备上的历史版本？", "Effacer les versions de cet appareil ?"),
     ("{} 个版本（{}）将被删除，无法恢复。", "Versions supprimées : {} ({}). Action irréversible."),
     ("文档本身和云同步的历史版本不变。", "Vos documents et l’historique de la synchronisation cloud restent."),
-    ("点击播放（快速查看）", "Cliquer pour lire (Coup d’œil)"),
     ("点击用系统播放器播放", "Cliquer pour lire dans votre lecteur vidéo"),
     ("插入图片的默认宽度", "Largeur des nouvelles images"),
     ("图片与附件", "Images et fichiers"),

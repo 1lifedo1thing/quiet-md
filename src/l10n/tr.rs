@@ -2372,7 +2372,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("清除这台设备上的历史版本？", "Bu cihazdaki sürümler temizlensin mi?"),
     ("{} 个版本（{}）将被删除，无法恢复。", "{} sürüm ({}) silinecek. Bu geri alınamaz."),
     ("文档本身和云同步的历史版本不变。", "Belgeleriniz ve bulut eşitlemenin geçmişi kalır."),
-    ("点击播放（快速查看）", "Oynatmak için tıklayın (Hızlı Bakış)"),
     ("点击用系统播放器播放", "Video oynatıcınızda oynatmak için tıklayın"),
     ("插入图片的默认宽度", "Yeni resimlerin genişliği"),
     ("图片与附件", "Resimler ve dosyalar"),

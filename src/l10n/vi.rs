@@ -2366,7 +2366,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("清除这台设备上的历史版本？", "Xóa phiên bản trên thiết bị này?"),
     ("{} 个版本（{}）将被删除，无法恢复。", "{} phiên bản ({}) sẽ bị xóa. Không thể hoàn tác."),
     ("文档本身和云同步的历史版本不变。", "Tài liệu và lịch sử đồng bộ đám mây vẫn giữ nguyên."),
-    ("点击播放（快速查看）", "Nhấp để phát (Xem nhanh)"),
     ("点击用系统播放器播放", "Nhấp để phát bằng trình phát video"),
     ("插入图片的默认宽度", "Chiều rộng ảnh mới"),
     ("图片与附件", "Ảnh và tệp"),
