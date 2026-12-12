@@ -1823,6 +1823,7 @@ impl Editor {
         let probes = std::mem::take(&mut *self.probes.borrow_mut());
         let origin0 = self.content_origin.get();
         let zoom_badge = self.zoom_badge_el(window);
+        let place = self.place_el(cx);
         // 框选's box: the blocks' selected fill, edged.
         let marquee = self.marquee_box().map(|b| {
             let o = self.rel(b.origin);
@@ -2179,6 +2180,7 @@ impl Editor {
             .children(flash)
             .children(if zoom_badge.is_some() { None } else { vim_corner })
             .children(zoom_badge)
+            .children(place)
             .children(marquee)
             .children(find_box)
             .children(lightbox)

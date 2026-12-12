@@ -39,7 +39,7 @@ thread_local! {
 /// 2026-12-13: two levels at most, 窗口保持在最前 in the menu itself),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Template, CopyMenu, Export, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
+enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, Mark, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Template, CopyMenu, Export, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -73,7 +73,7 @@ struct SubItems { view: Vec<Item>, copy: Vec<Item> }
 fn sub_items(page: Page) -> SubItems {
     use Item::*;
     let view: Vec<Item> = match page {
-        Page::Doc => vec![Read, Typewriter, Paragraph, FocusToggle, Rule, Refs],
+        Page::Doc => vec![Read, Typewriter, Paragraph, FocusToggle, Rule, Refs, Mark],
         Page::Board => vec![Read, Rule, Refs],
         Page::BoardFile | Page::Table => vec![],
     };
@@ -402,6 +402,11 @@ impl Workspace {
                     .switch(refs_shown)
                     .on_hover(hover_sub(stay))
                     .on_click(cx.listener(move |w, _, _, cx| w.ask_refs(!refs_shown, cx))).into_any_element(),
+                // 阅读位置标记 (#710): the page's own button goes back (`editor::place`)
+                Item::Mark => menu_item("dm-mark", "pin", crate::settings::tr("标记阅读位置", "Mark Place"), false, false)
+                    .tip_right(crate::settings::tr("滚到别处后，点右下角的「回到标记」回来", "Scroll away, then click Back to mark at the lower right"), None)
+                    .on_hover(hover_sub(stay))
+                    .on_click(cx.listener(|w, _, _, cx| { w.close_doc_menu(cx); if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.mark_place(cx)) } })).into_any_element(),
                 Item::OnTop => menu_item("dm-on-top", crate::on_top::ICON, crate::settings::tr("窗口保持在最前", "Keep Window on Top"), false, false)
                     .switch(on_top)
                     .tip_right(crate::settings::tr("窗口会一直显示在其他应用的窗口之上", "Stays above other apps' windows"), None)
