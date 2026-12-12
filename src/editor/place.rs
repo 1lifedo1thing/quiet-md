@@ -95,4 +95,21 @@ mod tests {
         assert_eq!(at(&p, &rows(&again[..1])), 1);
         assert_eq!(at(&Place { block: None, text: String::new(), ix: 0, y: 0. }, &rows(&b)), 0);
     }
+
+    /// A page emptied since, a line changed where it stands, two as near as each other, and a line with no words.
+    #[test]
+    fn a_marked_place_in_a_page_much_changed() {
+        let b: Vec<Block> = ["a", "", "x", "x", ""].iter().map(|t| Block::text(t)).collect();
+        let rows: Vec<_> = b.iter().map(|b| (Some(b.id), b.text.text.as_str())).collect();
+        let gone = |text: &str, ix: usize| Place { block: Some(Block::text("").id), text: text.into(), ix, y: 0. };
+        assert_eq!(find(&gone("a", 3), &[]), 0);
+        assert_eq!(find(&gone("a", 3), &[(None, "")]), 0, "only the title left");
+        // the block itself, whatever it says now
+        assert_eq!(find(&Place { block: Some(b[2].id), text: "before".into(), ix: 0, y: 0. }, &rows), 2);
+        // the nearest of the same words, the first of two as near
+        assert_eq!((find(&gone("x", 0), &rows), find(&gone("x", 4), &rows)), (2, 3));
+        assert_eq!(find(&gone("", 3), &rows), 4);
+        assert_eq!(find(&gone("", 99), &rows), 4);
+        assert_eq!(find(&gone("nowhere", 99), &rows), 4, "as far as the page goes");
+    }
 }
