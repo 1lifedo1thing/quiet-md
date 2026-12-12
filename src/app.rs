@@ -2567,6 +2567,9 @@ impl Workspace {
     }
 }
 
+/// Whether a window at `at` has `by` more of `screen` to its right (no display known: it is taken to).
+fn widens(at: Bounds<Pixels>, by: f32, screen: Option<Bounds<Pixels>>) -> bool { screen.is_none_or(|s| at.right() + px(by) <= s.right() + px(1.)) }
+
 /// Header and action group share an 8px top/right inset.
 pub const HEADER_H: f32 = 48.;
 /// The narrowest the main pane (document, folder page, settings) gets and the
@@ -2709,7 +2712,13 @@ impl Render for Workspace {
         if !window.is_fullscreen() && !cfg!(target_family = "wasm") {
             let need = DOC_MIN_W + self.sidebar_w(window);
             if self.sidebar_open && vw < need - 0.5 {
-                if !self.sidebar_was_open { window.resize(size(px(need), vs.height)); self.widen_from = Some(vw); }
+                if !self.sidebar_was_open {
+                    // Snapped to the screen's right edge, or near it, the window stays as it is and the note gives the
+                    // room: widened, its right side and its buttons went off the screen (#697).
+                    let screen = window.display(cx).map(|d| d.visible_bounds());
+                    if widens(window.bounds(), need - vw, screen) { window.resize(size(px(need), vs.height)); }
+                    self.widen_from = Some(vw);
+                }
                 else if self.widen_from.is_none() { self.sidebar_open = false; self.sidebar_auto_hidden = true; }
             } else if self.sidebar_auto_hidden && vw >= need - 0.5 {
                 self.sidebar_open = true;
@@ -3165,6 +3174,25 @@ pub(crate) fn check_save_safety(phase: &str, cx: &mut App) {
         }).unwrap();
         eprintln!("save-safety: PASS; remaining conflict blocked quit; copy preserved; edit after reload saved cleanly");
         for (handle, _) in windows { handle.update(cx, |_, window, _| window.remove_window()).unwrap(); }
+    }
+}
+
+#[cfg(test)]
+mod widen_tests {
+    use super::widens;
+    use gpui::{point, px, size, Bounds};
+
+    /// #697: opening the sidebar never pushes the window's right side off the screen.
+    #[test]
+    fn a_window_by_the_screens_right_edge_is_not_widened() {
+        let b = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(800.)));
+        let screen = Some(b(0., 1920.));
+        assert!(widens(b(0., 500.), 260., screen), "snapped to the left: there is room");
+        assert!(widens(b(1160., 500.), 260., screen), "up to the edge");
+        assert!(!widens(b(1420., 500.), 260., screen), "snapped to the right");
+        assert!(!widens(b(1300., 500.), 260., screen), "near it");
+        assert!(widens(b(2420., 500.), 260., Some(b(1920., 1920.))), "a second screen's own edge");
+        assert!(widens(b(1420., 500.), 260., None));
     }
 }
 
