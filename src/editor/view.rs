@@ -3747,6 +3747,7 @@ impl Editor {
         self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
         self.core.smart_typed(&s);
+        self.core.calc_typed(&s);
         self.core.pair_typed(&s);
         if s == " " {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
@@ -3773,6 +3774,7 @@ impl Editor {
             md_shortcuts: p.md_shortcuts,
             auto_pair: p.auto_pair,
             smart_punct: p.smart_punct,
+            calc: p.calc,
             code_indent: match p.code_indent.as_str() { "2" => 2, "tab" => 0, _ => 4 },
         };
     }

@@ -2683,6 +2683,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("自动配对括号和引号", "Tự đóng ngoặc và dấu nháy"),
     ("输入左括号或引号时补上右边的；选中文字时输入，会把它括起来。", "Gõ dấu mở ngoặc hoặc dấu nháy sẽ thêm dấu đóng; khi đang chọn văn bản, nó sẽ bao quanh văn bản đó."),
     ("智能标点", "Dấu câu thông minh"),
+    ("输入算式得出结果", "Tính khi đang gõ"),
+    ("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Gõ = sau một phép tính sẽ điền kết quả, ví dụ 3.14*2.5+144^0.5=. Cộng, trừ, nhân, chia, lũy thừa (căn: ^0.5 hoặc √) và ngoặc; không áp dụng trong mã."),
     ("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Dấu nháy thẳng thành dấu nháy cong, -- thành gạch dài —, ... thành dấu ba chấm …; trong mã giữ nguyên."),
     ("代码块自动换行", "Tự xuống dòng trong khối mã"),
     ("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "Khối mã mới tạo và dán vào hiển thị dòng dài xuống dòng, khối mã trong tệp Markdown cũng vậy. Mỗi khối vẫn có thể đổi trong menu của nó."),

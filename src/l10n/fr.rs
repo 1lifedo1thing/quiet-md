@@ -2632,6 +2632,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("自动配对括号和引号", "Fermer automatiquement parenthèses et guillemets"),
     ("输入左括号或引号时补上右边的；选中文字时输入，会把它括起来。", "Taper une parenthèse ou un guillemet ouvrant ajoute le fermant ; avec du texte sélectionné, il l’entoure."),
     ("智能标点", "Ponctuation intelligente"),
+    ("输入算式得出结果", "Calculer pendant la saisie"),
+    ("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Saisir = après une opération ajoute le résultat, comme 3.14*2.5+144^0.5=. Addition, soustraction, multiplication, division, puissances (racine : ^0.5 ou √) et parenthèses ; pas dans le code."),
     ("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Les guillemets droits deviennent typographiques, -- un tiret cadratin —, ... des points de suspension … ; le code reste tel quel."),
     ("代码块自动换行", "Retour à la ligne dans les blocs de code"),
     ("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "Les blocs de code nouveaux ou collés affichent les longues lignes repliées, ceux des fichiers Markdown aussi. Chaque bloc peut encore le changer depuis son menu."),

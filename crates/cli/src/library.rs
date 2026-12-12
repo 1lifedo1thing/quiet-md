@@ -436,6 +436,7 @@ pub(crate) const EDITING: &[EditPref] = &[
     switch("markdown_shortcuts", "md_shortcuts", "true"),
     switch("auto_pair", "auto_pair", "false"),
     switch("smart_punctuation", "smart_punct", "false"),
+    switch("calculate", "calc", "false"),
     EditPref { key: "insert_menu", field: "insert_menu", values: &[("list", "\"\""), ("tiles", "\"tiles\"")], default: "\"\"" },
     switch("vim", "vim", "false"),
     switch("vim_switch_input", "vim_ime", "true"),
