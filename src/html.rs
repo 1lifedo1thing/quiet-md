@@ -101,7 +101,7 @@ fn page(doc: &Document, opts: &Options) -> String {
         let _ = write!(out, "<div class=\"icon\">{}</div>", esc(i));
     }
     let _ = write!(out, "<h1 class=\"title\">{}</h1>", esc(&title));
-    let w = Writer { opts, headings: crate::editor::core::heading_orders(&doc.blocks) };
+    let w = Writer { opts, headings: crate::editor::core::heading_orders(&doc.blocks), toc: crate::editor::catalogue::entries(doc) };
     w.blocks(&doc.blocks, 0, &mut out);
     out.push_str("</body></html>\n");
     out
@@ -226,6 +226,7 @@ fn font_stack(f: &str, mono: bool) -> String {
 struct Writer<'a> {
     opts: &'a Options<'a>,
     headings: rustc_hash::FxHashMap<BlockId, String>,
+    toc: Vec<crate::editor::catalogue::CatEntry>,
 }
 
 impl Writer<'_> {
@@ -261,6 +262,9 @@ impl Writer<'_> {
                     && crate::editor::math::is_block(&src)
                 {
                     let _ = write!(out, "<div class=\"mathb\">{}</div>", math(&src));
+                } else if b.is_toc() && self.toc.len() > 1 {
+                    // `[TOC]`: the page's headings, as the page shows them
+                    for h in self.toc.iter().skip(1) { let _ = write!(out, "<div class=\"b\" style=\"padding-left:{}em\">{}</div>", css_num((h.level.max(1) - 1) as f32 * 1.5), esc(&h.text)); }
                 } else {
                     let _ = write!(out, "<div class=\"b\"{align}>{}</div>", inline(&b.text, self.opts.style));
                 }
@@ -627,6 +631,16 @@ fn esc(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_toc_line_prints_the_headings() {
+        let html = |md: &str| to_html(&crate::markdown::parse_file(md, "t", None), &Options { sub_pages: &[], style: crate::themes::active() });
+        let h = html("[TOC]\n\n# One\n\n## Two & more\n\ntext\n");
+        assert!(!h.contains("[TOC]"), "{h}");
+        assert!(h.contains("padding-left:0em\">One</div>") && h.contains("padding-left:1.5em\">Two &amp; more</div>"), "{h}");
+        // nothing to list: the line as it is
+        assert!(html("[TOC]\n\ntext\n").contains("[TOC]"));
+    }
 
     #[test]
     fn exports_reject_active_data_and_unsafe_links() {

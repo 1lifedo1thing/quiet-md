@@ -631,6 +631,7 @@ impl R<'_> {
         if crate::settings::feishu() { return self.text_block_feishu(b, env, cx); }
 
         let spec = self.spec_for(b, env);
+        if !env.cell && self.ed.toc_shown(b, self.focused) { return self.toc(b, spec.size, spec.line_height, cx) }
         let placeholder = match b.kind {
             // Table cells never show the hint (only the caret does).
             BlockKind::Text if !env.cell && (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none() => {
@@ -1256,7 +1257,7 @@ impl Editor {
         let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.page_comments_key().rotate_left(17);
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
-        nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)));
+        nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)).chain(self.toc_nonces(focused)));
         // Cloud sync's conflict bars ride on the rows they sit over (the title's on the header).
         let bars = self.place_cloud_bars();
         if bars != 0 {
@@ -2500,6 +2501,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
 impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
         let spec = self.spec_for(b, env);
+        if !env.cell && self.ed.toc_shown(b, self.focused) { return self.toc(b, spec.size, spec.line_height, cx) }
         let placeholder = match b.kind {
             // Table cells never show the hint (only the caret does).
             BlockKind::Text if !env.cell && (self.caret_in_empty(b) || self.only_empty_block(b)) && self.ed.slash.is_none() => {
