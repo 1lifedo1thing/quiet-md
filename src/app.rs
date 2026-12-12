@@ -3194,6 +3194,20 @@ mod widen_tests {
         assert!(widens(b(2420., 500.), 260., Some(b(1920., 1920.))), "a second screen's own edge");
         assert!(widens(b(1420., 500.), 260., None));
     }
+
+    /// A screen to the left of the main one, a rounding's worth over, a window already past the edge or wider than the screen.
+    #[test]
+    fn widening_minds_odd_screens() {
+        let b = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(800.)));
+        let left = Some(b(-1920., 1920.));
+        assert!(widens(b(-1920., 500.), 260., left));
+        assert!(!widens(b(-500., 500.), 260., left), "its right edge is the main screen's left");
+        let screen = Some(b(0., 1920.));
+        assert!(widens(b(1160.5, 500.), 260., screen), "half a point over is rounding");
+        assert!(!widens(b(1162., 500.), 260., screen));
+        assert!(!widens(b(1700., 500.), 0., screen), "past the edge already");
+        assert!(!widens(b(0., 2400.), 1., screen));
+    }
 }
 
 #[cfg(test)]
