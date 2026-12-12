@@ -2632,6 +2632,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Al escribir = tras una operación se añade el resultado, como en 3.14*2.5+144^0.5=. Suma, resta, multiplicación, división, potencias (raíz: ^0.5 o √) y paréntesis; no en el código."),
     ("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Las comillas rectas pasan a tipográficas, -- a raya —, ... a puntos suspensivos …; el código queda como se escribe."),
     ("代码块自动换行", "Ajustar líneas en bloques de código"),
+    ("平滑光标", "Cursor suave"),
+    ("光标移动时滑到新位置，不直接跳过去。系统开启“减弱动态效果”时不滑动。", "El cursor se desliza hasta su nueva posición en lugar de saltar. No lo hace si el sistema tiene activada la reducción de movimiento."),
     ("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "Los bloques de código nuevos y pegados muestran las líneas largas ajustadas, también los de archivos Markdown. Cada bloque puede cambiarlo desde su menú."),
     ("代码缩进", "Sangría del código"),
     ("在代码块里按 Tab 插入的内容。", "Lo que inserta Tab en un bloque de código."),

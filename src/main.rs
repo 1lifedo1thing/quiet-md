@@ -86,6 +86,7 @@ mod reminders;
 mod tree_keys;
 mod page_keys;
 mod printing;
+mod reduce_motion;
 mod search;
 mod comments_page;
 mod assets_page;

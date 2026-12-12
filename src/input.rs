@@ -845,6 +845,7 @@ impl Render for TextField {
             caret_row_end: false,
             fit_content: false,
             inert: false,
+            glide: None,
             marked: if self.masked { None } else { self.marked8() },
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),

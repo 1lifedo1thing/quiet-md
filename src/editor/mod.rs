@@ -4,6 +4,7 @@ mod board;
 mod datatable;
 mod button;
 mod caption;
+pub mod caret_glide;
 pub use caption::code_name;
 pub(crate) mod catalogue;
 mod countdown;

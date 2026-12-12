@@ -2635,6 +2635,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Bir işlemden sonra = yazınca sonucu ekler, örneğin 3.14*2.5+144^0.5=. Dört işlem, üs (kök: ^0.5 veya √) ve parantez; kodda çalışmaz."),
     ("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Düz tırnaklar kıvrık olur, -- uzun tire —, ... üç nokta … olur; kodda olduğu gibi kalır."),
     ("代码块自动换行", "Kod bloklarını kaydır"),
+    ("平滑光标", "Yumuşak imleç"),
+    ("光标移动时滑到新位置，不直接跳过去。系统开启“减弱动态效果”时不滑动。", "İmleç yeni yerine atlamak yerine kayarak gider. Sistemde hareketi azaltma açıksa kaymaz."),
     ("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "Yeni ve yapıştırılan kod bloklarında uzun satırlar alt satıra kaydırılarak gösterilir; Markdown dosyalarındakiler de öyle. Her blok yine kendi menüsünden değiştirilebilir."),
     ("代码缩进", "Kod girintisi"),
     ("在代码块里按 Tab 插入的内容。", "Kod bloğunda Tab'a basınca eklenen."),

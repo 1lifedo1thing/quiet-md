@@ -444,6 +444,7 @@ pub(crate) const EDITING: &[EditPref] = &[
     switch("code_wrap", "code_wrap", "false"),
     EditPref { key: "code_indent", field: "code_indent", values: &[("4", "\"\""), ("2", "\"2\""), ("tab", "\"tab\"")], default: "\"\"" },
     EditPref { key: "paste", field: "paste_plain", values: &[("formatting", "false"), ("text", "true")], default: "false" },
+    switch("smooth_caret", "smooth_caret", "false"),
     switch("typewriter", "typewriter", "false"),
     switch("paragraph_focus", "paragraph_focus", "false"),
     EditPref { key: "image_width", field: "image_width", values: &[("original", "\"\""), ("25", "\"25\""), ("50", "\"half\""), ("75", "\"75\""), ("100", "\"fit\"")], default: "\"\"" },

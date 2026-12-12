@@ -2687,6 +2687,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("在算式后面输入 = 时补上结果，如 3.14*2.5+144^0.5=。支持加减乘除、乘方（开方写 ^0.5 或 √）和括号，代码里不算。", "Gõ = sau một phép tính sẽ điền kết quả, ví dụ 3.14*2.5+144^0.5=. Cộng, trừ, nhân, chia, lũy thừa (căn: ^0.5 hoặc √) và ngoặc; không áp dụng trong mã."),
     ("直引号变成弯引号，-- 变成破折号 —，... 变成省略号 …，代码里保持原样。", "Dấu nháy thẳng thành dấu nháy cong, -- thành gạch dài —, ... thành dấu ba chấm …; trong mã giữ nguyên."),
     ("代码块自动换行", "Tự xuống dòng trong khối mã"),
+    ("平滑光标", "Con trỏ mượt"),
+    ("光标移动时滑到新位置，不直接跳过去。系统开启“减弱动态效果”时不滑动。", "Con trỏ trượt đến vị trí mới thay vì nhảy tới. Không trượt khi hệ thống bật giảm chuyển động."),
     ("新建和粘贴的代码块把长行折到下一行显示，Markdown 文件里的代码块也是。单个代码块仍可在它的菜单里改。", "Khối mã mới tạo và dán vào hiển thị dòng dài xuống dòng, khối mã trong tệp Markdown cũng vậy. Mỗi khối vẫn có thể đổi trong menu của nó."),
     ("代码缩进", "Thụt lề mã"),
     ("在代码块里按 Tab 插入的内容。", "Nội dung được chèn khi nhấn Tab trong khối mã."),

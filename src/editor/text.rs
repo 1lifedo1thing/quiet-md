@@ -395,6 +395,8 @@ pub struct RichTextElement {
     /// Drawn only (the outline's copy of a heading): inline objects neither
     /// hover nor press, nor light up with the block's own when it is pressed.
     pub inert: bool,
+    /// 平滑光标: how the page's caret gets to its place.
+    pub glide: Option<super::caret_glide::CaretGlide>,
 }
 
 pub struct Prepared {
@@ -1439,7 +1441,7 @@ impl Element for RichTextElement {
             }
         }
         self.paint_spelling(layout, window);
-        if self.show_caret
+        if (self.show_caret || self.glide.is_some())
             && !self.block_caret
             && let Some(c) = self.caret
         {
@@ -1455,6 +1457,15 @@ impl Element for RichTextElement {
             } else {
                 layout.position_for(c)
             };
+            let p = match &self.glide {
+                Some(g) => {
+                    let (p, moving) = g.step((self.id, c, self.caret_row_end), p, web_time::Instant::now());
+                    if moving { window.request_animation_frame() }
+                    p
+                }
+                None => p,
+            };
+            if !self.show_caret { return }
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
             let font_h = px(self.spec.size * 1.18);
             let top = p.y + (lh - font_h) / 2.;

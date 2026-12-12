@@ -277,6 +277,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         scroll: None,
         fit_content: true,
         inert: true,
+        glide: None,
     }
 }
 

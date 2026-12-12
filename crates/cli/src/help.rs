@@ -472,7 +472,7 @@ Also shows where 快速笔记 go (the app's preference; set it in the app), and
 设置 › 编辑, which --set changes (the app takes it when it next comes forward):
   backspace_to_title, cjk_spacing, markdown_shortcuts, auto_pair,
   smart_punctuation, calculate, vim, vim_switch_input, code_wrap,
-  typewriter, paragraph_focus, spell_check, grammar_check   on | off
+  typewriter, smooth_caret, paragraph_focus, spell_check, grammar_check   on | off
   insert_menu list | tiles          quick_new last | document | markdown
   code_indent 4 | 2 | tab           paste formatting | text
   image_width original | 25 | 50 | 75 | 100

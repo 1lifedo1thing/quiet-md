@@ -304,6 +304,7 @@ impl R<'_> {
             scroll: None,
             fit_content: false,
             inert: false,
+            glide: (caret_here && self.focused && !self.ghost && !self.ed.read_only && crate::settings::smooth_caret()).then(|| self.ed.caret_glide.clone()),
         }
     }
 
@@ -1829,6 +1830,7 @@ impl Editor {
         });
         let find_box = self.find_box(window, cx);
         self.tick_zoom(window);
+        self.caret_glide.frame();
         if std::mem::take(&mut self.autoscroll) && self.reveal.is_none() {
             self.reveal = Some((Reveal::Caret, 0));
         }
