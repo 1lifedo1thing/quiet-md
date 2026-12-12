@@ -74,4 +74,29 @@ mod tests {
         g.frame();
         assert_eq!(g.step((b, 0, false), at(10., 300.), ms(344)), (at(10., 300.), false));
     }
+
+    /// Sent on before it is there, it turns from where it is drawn; a step too small to see, a clock that goes
+    /// back and a long wait between frames leave it in its place.
+    #[test]
+    fn the_caret_turns_midway_and_always_arrives() {
+        let (b, other, t0) = (BlockId::new(), BlockId::new(), Instant::now());
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let g = CaretGlide::default();
+        g.step((b, 0, false), at(0., 0.), ms(0));
+        g.step((b, 9, false), at(100., 0.), ms(8));
+        let (mid, _) = g.step((b, 9, false), at(100., 0.), ms(24));
+        assert!(mid.x > px(0.) && mid.x < px(100.));
+        assert_eq!(g.step((other, 0, false), at(0., 50.), ms(32)), (mid, true), "no jump as it turns");
+        // a frame that took a second: there
+        assert_eq!(g.step((other, 0, false), at(0., 50.), ms(1032)), (at(0., 50.), false));
+        // the same offset at the end of the row above is another place
+        assert!(g.step((other, 0, true), at(300., 30.), ms(1040)).1);
+        assert_eq!(g.step((other, 0, true), at(300., 30.), ms(3000)), (at(300., 30.), false));
+        // under half a point: no slide
+        assert_eq!(g.step((other, 1, false), at(300.4, 30.), ms(3008)), (at(300.4, 30.), false));
+        // an earlier time than the last: it waits, and never goes past
+        g.step((other, 2, false), at(310., 30.), ms(3016));
+        assert_eq!(g.step((other, 2, false), at(310., 30.), ms(3000)).0, at(300.4, 30.));
+    }
 }
