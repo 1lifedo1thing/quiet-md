@@ -308,8 +308,7 @@ pub struct TextSpec {
     /// Drawn this far from where layout puts it: less than a device pixel,
     /// which layout rounds positions to (board text: where the board's is).
     pub shift: Point<Pixels>,
-    /// Inline formulas sized to the text (`FONT_PX` × size / body size) and
-    /// kept inside the line box (captions: their field shows the source while
+    /// Inline formulas kept inside the line box (captions: their field shows the source while
     /// typed in, so a row grown for a formula would jump on leaving it).
     pub caption_math: bool,
     /// Unwrapped lines too long for the box are cut short of its right edge with an ellipsis
@@ -634,7 +633,8 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
 
 fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
     let display = math::is_block(src);
-    let k = if caption { fs / theme::body_size() } else { 1. };
+    // Sized to the words around it (#677): `FONT_PX` is for body text at the theme's own size.
+    let k = fs / theme::style().num("page.size").max(1.);
     let mpx = math::FONT_PX * k;
     let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, mpx, color, eqno, window)) };
     let Some(Some(m)) = parsed else {
@@ -732,10 +732,12 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
 
 /// An inline formula's baseline and its box's top and bottom, from the point `EQ_MIDDLE` places: the
 /// baseline is the text's, as KaTeX sets it (#703; a box centred on that point held the formula 2.5px
-/// above the words). The katex strut is at least 16.48 / 6.59 around it.
+/// above the words). The katex strut is at least 16.48 / 6.59 around it (not grown with a heading's
+/// words: its line has the room already, #677).
 fn inline_box(ascent: f32, depth: f32, fs: f32, k: f32) -> (f32, [f32; 2]) {
     let base = EQ_MIDDLE * fs;
-    (base, [base - ascent.max(16.48 * k), base + depth.max(6.59 * k)])
+    let strut = k.min(1.);
+    (base, [base - ascent.max(16.48 * strut), base + depth.max(6.59 * strut)])
 }
 
 fn font_for(spec: &TextSpec, m: &Marks) -> Font {
