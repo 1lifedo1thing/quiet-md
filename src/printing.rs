@@ -396,6 +396,45 @@ pub(crate) mod native {
             assert_eq!(number_pages(&dir.join("none.pdf"), &dir.join("c.pdf")), None);
             std::fs::remove_dir_all(dir).unwrap();
         }
+
+        /// Sheets of different sizes each keep theirs, the number in the middle of its own; a file that is there is written over.
+        #[test]
+        fn sheets_of_any_size_are_numbered() {
+            let dir = std::env::temp_dir().join(format!("quiet-number-sizes-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (bare, numbered) = (dir.join("a.pdf"), dir.join("b.pdf"));
+            let sheets = [(PAPER.1, PAPER.0), (612., 792.), (300., 400.)];
+            unsafe {
+                let file: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns_string(&bare.to_string_lossy())];
+                let c = CGPDFContextCreateWithURL(file, std::ptr::null(), std::ptr::null_mut());
+                for (w, h) in sheets {
+                    let sheet = rect(0., 0., w, h);
+                    let data: *mut Object = msg_send![class!(NSData), dataWithBytes: &sheet as *const CGRect length: std::mem::size_of::<CGRect>()];
+                    let info: *mut Object = msg_send![class!(NSDictionary), dictionaryWithObject: data forKey: ns_string("MediaBox")];
+                    CGPDFContextBeginPage(c, info);
+                    CGPDFContextEndPage(c);
+                }
+                CGPDFContextClose(c);
+                CGContextRelease(c);
+                std::fs::write(&numbered, "an older export").unwrap();
+                assert_eq!(number_pages(&bare, &numbered), Some(3));
+                let doc = pdf(&numbered);
+                for (i, (w, h)) in sheets.into_iter().enumerate() {
+                    let page: *mut Object = msg_send![doc, pageAtIndex: i];
+                    assert_eq!(words(page), (i + 1).to_string());
+                    let b: CGRect = msg_send![page, boundsForBox: 0isize];
+                    assert!((b.size.width - w).abs() < 0.5 && (b.size.height - h).abs() < 0.5, "{b:?}");
+                    let at: CGRect = msg_send![page, characterBoundsAtIndex: 0usize];
+                    assert!((at.origin.x + at.size.width / 2. - w / 2.).abs() < 6., "{at:?} in {w}");
+                }
+                let _: () = msg_send![doc, release];
+            }
+            // not a PDF: nothing is made of it
+            std::fs::write(&bare, "words").unwrap();
+            assert_eq!(number_pages(&bare, &dir.join("c.pdf")), None);
+            assert!(!dir.join("c.pdf").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }
 
