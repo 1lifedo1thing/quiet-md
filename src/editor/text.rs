@@ -1213,8 +1213,8 @@ impl Element for RichTextElement {
             let mut bounds_ix = row_starts(line);
             bounds_ix.push((line.len(), layout.width));
             // A line that reads right to left keeps the default (left)
-            // alignment against the right edge, as the platform text views do.
-            let align = if matches!(self.align, Align::Left | Align::Justify) && bidi::rtl_line(&line.text) { Align::Right } else { self.align };
+            // alignment against the right edge, except in code blocks (`mono`).
+            let align = effective_align(self.align, self.spec.mono, &line.text);
             for w in bounds_ix.windows(2) {
                 let (a, xa) = w[0];
                 let (b, xb) = w[1];
@@ -1269,14 +1269,11 @@ impl Element for RichTextElement {
         let Some(layout) = cache.get(&self.id) else { return };
         let lh = layout.line_height;
         // Per hard line: one that reads right to left sits against the right
-        // edge (see `prepaint`).
-        let gpui_align = |line: &WrappedLine| match self.align {
-            Align::Left if bidi::rtl_line(&line.text) => TextAlign::Right,
-            Align::Left => TextAlign::Left,
+        // edge (see `prepaint`), except in code blocks (`mono`).
+        let gpui_align = |line: &WrappedLine| match effective_align(self.align, self.spec.mono, &line.text) {
+            Align::Left | Align::Justify => TextAlign::Left,
             Align::Center => TextAlign::Center,
             Align::Right => TextAlign::Right,
-            Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
-            Align::Justify => TextAlign::Left,
         };
         // 评论 (comments-feishu.md 4, measured on 飞书 2026-12-10): a 2pt line 2pt under the glyphs'
         // box (its `border-bottom` under `padding-bottom: 2px`), pale at rest; the thread picked or its
@@ -1384,14 +1381,22 @@ impl Element for RichTextElement {
         }
         // Vim's block caret, under the glyphs so the character stays readable.
         if self.show_caret && self.block_caret && let Some(c) = self.caret {
-            let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
             let next = crate::editor::core::next_grapheme(&self.text.text, c);
-            let w = (c < self.text.len() && !self.text.text[c..].starts_with('\n')).then(|| layout.rects_for(c..next).first().map(|r| r.size.width)).flatten()
-                .filter(|w| *w > px(0.)).unwrap_or(px(self.spec.size * 0.55));
+            let rect = (c < self.text.len() && !self.text.text[c..].starts_with('\n'))
+                .then(|| layout.rects_for(c..next).into_iter().next())
+                .flatten()
+                .filter(|r| r.size.width > px(0.));
+            let (x, y, w) = match rect {
+                Some(r) => (r.left(), r.top(), r.size.width),
+                None => {
+                    let p = if self.text.is_empty() { bounds.origin } else { layout.position_for(c) };
+                    (p.x, p.y, px(self.spec.size * 0.55))
+                }
+            };
             let font_h = px(self.spec.size * 1.18);
             let mut color = Theme::caret();
             color.a = 0.35;
-            window.paint_quad(fill(Bounds::new(point(p.x, p.y + (lh - font_h) / 2.), size(w, font_h)), color).corner_radii(px(1.)));
+            window.paint_quad(fill(Bounds::new(point(x, y + (lh - font_h) / 2.), size(w, font_h)), color).corner_radii(px(1.)));
         }
         for eq in prepaint.placed.iter().filter(|e| e.geom.ext.is_none()) {
             let ix = eq.geom.ix;
@@ -2355,6 +2360,21 @@ mod tests {
         assert_eq!(super::bidi::ranges_for(&widened, text, px(0.)..px(100.), 5..8), [(px(25.), px(75.))]);
         assert_eq!(super::bidi::x_for_index(&widened, text, px(0.)..px(100.), 5), Some(px(75.)));
     }
+
+    #[test]
+    fn code_blocks_stay_left_aligned_for_rtl_lines() {
+        use crate::model::Align;
+        assert_eq!(super::effective_align(Align::Left, false, "مرحبا"), Align::Right);
+        assert_eq!(super::effective_align(Align::Justify, false, "مرحبا"), Align::Right);
+        assert_eq!(super::effective_align(Align::Left, true, "// تعليق"), Align::Left);
+        assert_eq!(super::effective_align(Align::Left, true, "مرحبا"), Align::Left);
+        assert_eq!(super::effective_align(Align::Center, false, "مرحبا"), Align::Center);
+    }
+}
+
+/// Alignment for one hard line: RTL lines auto-align right unless in a code block (`mono`).
+fn effective_align(align: Align, mono: bool, text: &str) -> Align {
+    if !mono && matches!(align, Align::Left | Align::Justify) && bidi::rtl_line(text) { Align::Right } else { align }
 }
 
 /// `ranges` sorted and joined where they touch or overlap.
