@@ -158,9 +158,29 @@ pub struct State {
     /// Requests put aside with 忽略 (not this person's): not offered again (they run out in ten minutes).
     ignored: HashSet<String>,
     pub last_joins: Option<Instant>,
+    /// A look has come since the start (or the last reset): the look is the account's, not recalled.
+    looked: bool,
     /// The turn of a 用恢复码找回 (or password) under way, and why the last one didn't work: its dialog waits for it.
     recover: Option<u64>,
     recover_error: Option<String>,
+}
+
+/// What the page last showed of end-to-end encryption, drawn at once on the next start (not
+/// what a pairing goes by: `waiting` and requests to join come only from a look).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Seen { #[serde(default)] pub on: bool, #[serde(default)] pub devices: Vec<E2eeDevice>, #[serde(default)] pub recovery: bool, #[serde(default)] pub escrowed: bool, #[serde(default)] pub reminded: bool, #[serde(default)] pub password: bool }
+
+impl State {
+    /// [`Seen`], once a look has come (None before).
+    pub fn seen(&self) -> Option<Seen> {
+        let l = &self.look;
+        self.looked.then(|| Seen { on: l.on, devices: l.devices.clone(), recovery: l.recovery, escrowed: l.escrowed, reminded: l.reminded, password: l.password })
+    }
+    /// The look as last seen, until one comes.
+    pub fn recall(&mut self, s: Seen) {
+        if self.looked { return }
+        self.look = Look { on: s.on, devices: s.devices, recovery: s.recovery, escrowed: s.escrowed, reminded: s.reminded, password: s.password, ..Default::default() };
+    }
 }
 
 /// What the runtime gives a pairing or an action to run with.
@@ -237,6 +257,7 @@ impl State {
                     if matches!(self.running, Some((Kind::Ask, _))) { self.cancel() }
                 }
                 self.look = l;
+                self.looked = true;
                 // this device asks to be let in by itself, and asks again after a wait ran out or was refused
                 if self.look.waiting && !self.running() && self.reask_at.is_none_or(|at| Instant::now() >= at) && let Some(w) = with { self.start(Start::Ask, w) }
             }

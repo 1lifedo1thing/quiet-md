@@ -73,7 +73,7 @@ pub fn init(cx: &mut App) {
 fn apply(e: Event, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     match e {
-        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); rt.reconcile(); rt.refresh_account(true) }
+        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); if rt.token.is_some() { rt.recall_seen() } rt.reconcile(); rt.refresh_account(true) }
         Event::Folder(key, s) => {
             // A sync that ended after its folder stopped syncing (or a download's stand-in) says nothing worth showing, a problem aside.
             if rt.home.load().link(&key).is_none() && !matches!(s, SyncState::Attention(_)) { rt.states.remove(&key); return }
@@ -164,7 +164,7 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
-        Event::Server(info) => rt.server = Some(info),
+        Event::Server(info) => { rt.server = Some(info); rt.remember_seen() }
         // The country found once the token page was left (or the deploy begun) changes nothing.
         Event::Setup(Some(Setup::Token { china, .. })) => if let Some(Setup::Token { china: c, .. }) = &mut rt.setup { *c = china },
         Event::Setup(s) => rt.setup = s,
@@ -177,6 +177,7 @@ fn apply(e: Event, cx: &mut App) {
         Event::E2ee(n) => {
             let with = rt.e2ee_with();
             let after = rt.e2ee.took(n, with);
+            rt.remember_seen();
             if after.refresh { rt.refresh_account(true) }
             if after.sync { rt.sync_now(None) }
             if let Some(m) = after.toast { toast(cx, crate::design::ToastTone::Success, m) }
@@ -433,6 +434,7 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     rt.sessions.clear(); rt.deleted.clear(); rt.export = None;
     rt.e2ee.reset();
+    rt.forget_seen();
     let token = rt.token.take();
     let (home, http) = (rt.home.clone(), rt.http.clone());
     // The keychain and the service off the main thread; the config at once, so the status reads signed out.
