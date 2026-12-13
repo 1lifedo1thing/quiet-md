@@ -1242,6 +1242,8 @@ impl Editor {
                             e.color_field.update(cx, |f, cx| f.set_text("", cx));
                             let h = e.color_field.focus_handle(cx);
                             window.focus(&h, cx);
+                        } else {
+                            window.focus(&e.focus, cx);
                         }
                         cx.notify();
                     }),
@@ -1573,6 +1575,10 @@ impl Editor {
 
     // ---- floating text toolbar
 
+    fn toolbar_focused(&self, window: &Window, cx: &App) -> bool {
+        toolbar_may_show(self.focus.is_focused(window), self.color_field.focus_handle(cx).is_focused(window), self.custom_pick.is_some())
+    }
+
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Touch: the selection gets the edit menu alone; the formats are the keyboard bar's Aa.
         if self.touch.on { return None }
@@ -1585,7 +1591,7 @@ impl Editor {
         if self.core.cell_sel.is_some() || self.toolbar_hidden || matches!(self.menu, Some(Menu::Equation { .. })) || self.dragging || sel.is_collapsed() || self.core.in_block_mode() || self.slash.is_some() {
             return None;
         }
-        if !self.focus.is_focused(window) {
+        if !self.toolbar_focused(window, cx) {
             return None;
         }
         let (s, e) = self.core.ordered();
@@ -1893,7 +1899,7 @@ impl Editor {
             Some(m @ (Menu::TurnInto | Menu::Align | Menu::Color | Menu::CellBg)) => Some(m.clone()),
             _ => return None,
         };
-        if self.toolbar_hidden || self.dragging || self.tables.drag.is_some() || !self.focus.is_focused(window) {
+        if self.toolbar_hidden || self.dragging || self.tables.drag.is_some() || !self.toolbar_focused(window, cx) {
             return None;
         }
         let (range_top, whole) = {
@@ -2254,6 +2260,12 @@ impl Editor {
     }
 }
 
+/// Whether the floating or table toolbar stays up: the editor has focus, or its custom-colour hex
+/// field does while the picker is open (#726).
+fn toolbar_may_show(editor_focused: bool, color_field_focused: bool, custom_pick_open: bool) -> bool {
+    editor_focused || (custom_pick_open && color_field_focused)
+}
+
 /// Where a bar `w` wide centred on `at` starts, kept `margin` inside its pane on both sides (the left one
 /// when it is wider than the pane). All in window coordinates, as the pane's bounds are: the text toolbar's
 /// limits were the page's own, so in a pane to the right it sat over the one on the left (#673).
@@ -2264,7 +2276,7 @@ fn bar_left(at: Pixels, w: Pixels, pane: Bounds<Pixels>, margin: Pixels) -> Pixe
 
 #[cfg(test)]
 mod tests {
-    use super::{Tool::{self, *}, bar_left, toolbar_items};
+    use super::{Tool::{self, *}, bar_left, toolbar_items, toolbar_may_show};
     use crate::design::toolbar::toolbar_layout;
     use gpui::{point, px, size, Bounds};
 
@@ -2332,5 +2344,18 @@ mod tests {
         assert_eq!(left(1000., 900., pane(700., 700.)), 708., "wider than the pane: from its left");
         // one pane from the window's edge, as before
         assert_eq!(left(10., 500., pane(0., 700.)), 8.);
+    }
+
+    #[test]
+    fn toolbar_stays_visible_while_custom_color_field_is_focused() {
+        assert!(toolbar_may_show(true, false, false));
+        assert!(toolbar_may_show(true, false, true));
+        // Clicking "+" moves focus from the editor to the hex field (#726).
+        assert!(toolbar_may_show(false, true, true));
+        // Focus leaving both the editor and the hex field still hides the toolbar.
+        assert!(!toolbar_may_show(false, false, true));
+        assert!(!toolbar_may_show(false, false, false));
+        // Without the custom picker open, a stray focus on the hex field does not show the toolbar.
+        assert!(!toolbar_may_show(false, true, false));
     }
 }

@@ -2233,6 +2233,7 @@ impl Render for Editor {
         // The 自定义 picker goes with the colour panel it opened in.
         if self.custom_pick.is_some() && !matches!(self.menu, Some(Menu::Color | Menu::Block { sub: Some(super::view::BlockSub::Color), .. })) {
             self.custom_pick = None;
+            if self.color_field.focus_handle(cx).is_focused(window) { window.focus(&self.focus, cx); }
         }
         if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
         // Which caption (if any) is being typed in this frame. Captions that

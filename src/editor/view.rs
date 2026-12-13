@@ -575,7 +575,7 @@ impl Editor {
                     let text = field.read(cx).text.clone();
                     this.submit_custom_color(&text, window, cx);
                 }
-                TextFieldEvent::Cancel => { this.custom_pick = None; cx.notify() }
+                TextFieldEvent::Cancel => { this.custom_pick = None; window.focus(&this.focus, cx); cx.notify() }
                 _ => cx.notify(),
             }),
             cx.subscribe_in(&link_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_link_field(ev, false, window, cx)),
