@@ -1437,7 +1437,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("段落聚焦", "Tập trung đoạn văn"),
     ("窗口保持在最前", "Giữ cửa sổ luôn ở trên cùng"),
     ("窗口会一直显示在其他应用的窗口之上", "Luôn hiển thị phía trên cửa sổ của các ứng dụng khác"),
-    ("专注模式", "Chế độ tập trung"),
     ("只留正文，鼠标移到顶部可退出", "Chỉ còn nội dung; di chuột lên phía trên để thoát"),
     ("请输入有效的链接", "Nhập một liên kết hợp lệ"),
     ("文件已移走或删除", "Tệp đã bị di chuyển hoặc xóa"),

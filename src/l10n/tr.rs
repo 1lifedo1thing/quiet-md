@@ -1543,7 +1543,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("Quiet 出错退出后，下次打开时发送一份报告，只包含出错位置和版本，不含文档内容。", "Quiet bir hata yüzünden kapanırsa bir sonraki açılışta rapor gönderir: yalnızca hatanın yeri ve sürüm, belgeleriniz asla."),
     ("包括其中的 {} 篇文档。删除的内容将进入回收站，30 天后自动彻底删除", "İçindeki {} belge de dahildir. Silinen öğeler Çöp Sepeti'ne taşınır ve 30 gün sonra kalıcı olarak silinir."),
     // 补译 2026-11-27
-    ("专注模式", "Odak modu"),
     ("只留正文，鼠标移到顶部可退出", "Yalnızca metin kalır; çıkmak için işaretçiyi üste götürün"),
     ("退出专注模式", "Odak modundan çık"),
     ("进入专注模式", "Odak moduna gir"),

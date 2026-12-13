@@ -1540,7 +1540,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("Quiet 出错退出后，下次打开时发送一份报告，只包含出错位置和版本，不含文档内容。", "Si Quiet se cierra por un error, envía un informe la próxima vez que se abre: solo dónde falló y la versión, nunca tus documentos."),
     ("包括其中的 {} 篇文档。删除的内容将进入回收站，30 天后自动彻底删除", "{|one:Incluye el documento que contiene.|other:Incluye los # documentos que contiene.} Los elementos eliminados irán a la papelera y se borrarán definitivamente al cabo de 30 días"),
     // 补译 2026-11-27
-    ("专注模式", "Modo concentración"),
     ("只留正文，鼠标移到顶部可退出", "Solo la página; apunta arriba para salir"),
     ("退出专注模式", "Salir del modo concentración"),
     ("进入专注模式", "Entrar en modo concentración"),
