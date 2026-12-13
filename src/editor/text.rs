@@ -1305,27 +1305,37 @@ impl Element for RichTextElement {
         let dx = if self.text.is_empty() { px(self.placeholder_dx) } else { px(0.) };
         let sx = prepaint.sx;
         let o = point(bounds.left() + dx - sx, bounds.top());
-        // `ellipsis`: each hard line wider than the box, cut where the "…" starts (laid from the left)
+        // `ellipsis`: each hard line wider than the box, cut where the "…" starts
         let ell = (self.spec.ellipsis && !self.spec.wrap).then(|| {
             let runs = [TextRun { len: "…".len(), font: font_for(&self.spec, &Marks::default()), color: self.spec.color, background_color: None, underline: None, strikethrough: None }];
             window.text_system().shape_line("…".into(), px(self.spec.size), &runs, None)
         });
-        let cut: Vec<Option<Bounds<Pixels>>> = layout.lines.iter().enumerate().map(|(hi, (_, line))| {
+        let cut: Vec<Option<(Bounds<Pixels>, bool)>> = layout.lines.iter().enumerate().map(|(hi, (_, line))| {
             let ell = ell.as_ref()?;
             let l = &line.unwrapped_layout;
             if l.width <= bounds.size.width + px(0.5) { return None }
             // after the last whole character that leaves room for the "…" (never half a glyph)
             let room = bounds.size.width - ell.width;
-            let keep = line.text.char_indices().map(|(i, c)| l.x_for_index(i + c.len_utf8())).take_while(|x| *x <= room).last().unwrap_or(px(0.));
+            let rtl = bidi::rtl_line(&line.text);
+            let keep = if bidi::has_rtl(&line.text) {
+                bidi::ellipsis_keep(l, &line.text, room, rtl)
+            } else {
+                line.text.char_indices().map(|(i, c)| l.x_for_index(i + c.len_utf8())).take_while(|x| *x <= room).last().unwrap_or(px(0.))
+            };
             let top = layout.rows.iter().find(|r| r.hard == hi).map_or(px(0.), |r| r.y);
-            Some(Bounds::new(point(bounds.left(), bounds.top() + top), size(keep, lh)))
+            let left = if rtl { bounds.right() - keep } else { bounds.left() };
+            Some((Bounds::new(point(left, bounds.top() + top), size(keep, lh)), rtl))
         }).collect();
         CUT.with(|c| { let mut c = c.borrow_mut(); if cut.iter().any(Option::is_some) { c.insert(self.id); } else { c.remove(&self.id); } });
         let clipped = |hi: usize, window: &mut Window, f: &mut dyn FnMut(&mut Window)| match cut[hi] {
-            Some(c) => window.with_content_mask(Some(ContentMask { bounds: c }), |w| f(w)),
+            Some((c, _)) => window.with_content_mask(Some(ContentMask { bounds: c }), |w| f(w)),
             None => f(window),
         };
-        let align_of = |hi: usize, line: &WrappedLine| if cut[hi].is_some() { TextAlign::Left } else { gpui_align(line) };
+        let align_of = |hi: usize, line: &WrappedLine| match cut[hi] {
+            Some((_, true)) => TextAlign::Right,
+            Some((_, false)) => TextAlign::Left,
+            None => gpui_align(line),
+        };
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
             clipped(hi, window, &mut |window| { let _ = line.paint_background_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
@@ -1393,7 +1403,10 @@ impl Element for RichTextElement {
         for (hi, (_, line)) in layout.lines.iter().enumerate() {
             let tops: Vec<Pixels> = layout.rows.iter().filter(|r| r.hard == hi).map(|r| r.y + r.base_dy).collect();
             clipped(hi, window, &mut |window| { let _ = line.paint_rows(o, lh, &tops, align_of(hi, line), Some(bounds), window, cx); });
-            if let (Some(c), Some(e)) = (cut[hi], &ell) { let _ = e.paint(point(c.right(), c.top()), lh, TextAlign::Left, None, window, cx); }
+            if let (Some((c, rtl)), Some(e)) = (cut[hi], &ell) {
+                let x = if rtl { c.left() - e.width } else { c.right() };
+                let _ = e.paint(point(x, c.top()), lh, TextAlign::Left, None, window, cx);
+            }
         }
         for eq in prepaint.placed.iter() {
             let o = eq.origin;

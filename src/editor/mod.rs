@@ -1,5 +1,5 @@
 mod agent_note;
-mod bidi;
+pub mod bidi;
 mod board;
 mod datatable;
 mod button;
