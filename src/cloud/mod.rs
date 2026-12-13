@@ -124,6 +124,13 @@ pub fn init(cx: &mut App) {
 /// the account's folders (`ui::mobile`), and holds only folders from the cloud.
 pub fn sync_first() -> bool { cfg!(mobile) }
 
+/// The phone apps are offered (12-14, the user: 「下个版本帮我把移动端的入口暂时隐藏掉吧，我们再迭代迭代再放出来」):
+/// off, the desktop and the web send no one to a phone — no QR codes to scan, no 「在电脑或手机上」; 添加设备
+/// adds a computer. The phone apps themselves are as they were ([`phones_shown`]).
+pub const MOBILE_PUBLIC: bool = false;
+/// What 设置 › 同步 says about phones shows: the phone apps offered, or this is one.
+pub fn phones_shown() -> bool { MOBILE_PUBLIC || cfg!(mobile) }
+
 /// Whether the ways to start using a server of one's own show (cloud-self-host.md): deploying, connecting,
 /// a scanned 添加设备 code or `quietmd://` link, 添加设备 itself. On since 0.2.8; `QUIET_SELFHOST=0` hides
 /// them (in the web client `?selfhost=0` once, kept in localStorage; `?selfhost=1` shows them again).
