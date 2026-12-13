@@ -1229,4 +1229,12 @@ mod tests {
         assert!(!previewable("archive.zip"));
         assert_eq!(clock(75.4), "01:15");
     }
+
+    /// #684: the videos the play button opens in the system's player, by name alone; the rest keep Quick Look or no preview.
+    #[test]
+    fn videos_are_told_by_their_names() {
+        use super::preview_of;
+        for n in ["a.mp4", "A.MOV", "录屏 2026.m4v", "a.b.mp4"] { assert!(preview_of(n) == Some(Kind::Video), "{n}") }
+        for n in ["a.mkv", "a.avi", "a.webm", "mp4", "a.mp4.zip", "a.mp3", "a.pdf", "", "a."] { assert!(preview_of(n) != Some(Kind::Video), "{n}") }
+    }
 }
