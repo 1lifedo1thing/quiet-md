@@ -402,10 +402,10 @@ impl Cond {
 
     /// 过去 / 未来 N 天内 (#610): the number of days as typed, where it is not the 7 the choice itself says. It is
     /// kept in `value` of `past7` / `next7`, so a version before it reads the file and shows 7. (A day left there
-    /// from 具体日期 is none.)
+    /// from 具体日期 is none; `1.5` is a number that isn't whole, not the 5th of January.)
     pub fn days(&self) -> Option<&str> {
         let v = self.value.trim();
-        (matches!(self.date, DateRef::Past7 | DateRef::Next7) && !v.is_empty() && crate::table::field::parse_date(v).is_none()).then_some(v)
+        (matches!(self.date, DateRef::Past7 | DateRef::Next7) && !v.is_empty() && (v.parse::<f64>().is_ok() || crate::table::field::parse_date(v).is_none())).then_some(v)
     }
 }
 

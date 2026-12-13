@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(n(Past30, "14", ms(2026, 10, 18)), (true, true));
         // the most days taken, and a number only for the two choices that ask for one
         assert_eq!(n(Past7, "65535", ms(1900, 1, 1)), (true, true));
-        for v in ["65536", "14 天", "１４"] { assert!(!n(Past7, v, today()).0, "{v}") }
+        for v in ["65536", "1.5", "12.25", "14.0", "14 天", "１４"] { assert!(!n(Past7, v, today()).0, "{v}") }
         assert_eq!(n(Past7, "007", ms(2026, 11, 10)), (true, true));
         assert_eq!([Today, Past30, ThisWeek, Exact].map(|date| Cond { field: DUE, op: Is, value: "14".into(), date }.days().is_some()), [false; 4]);
         assert_eq!(Cond { field: DUE, op: Is, value: "  ".into(), date: Past7 }.days(), None);
