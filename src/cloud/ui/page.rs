@@ -166,7 +166,7 @@ fn summary(s: &CloudStatus) -> String {
         return format!("{here} · {}", crate::localized_count!(n, "云端有 {} 个", "{} in the cloud", "{} in the cloud", n));
     }
     let any = |p: fn(&SyncState) -> bool| on.iter().any(|f| p(&f.state));
-    let word = if any(|x| matches!(x, SyncState::Attention(_))) { tr("需要处理", "Needs attention") }
+    let word = if any(|x| matches!(x, SyncState::Attention(r) if !matches!(r, Reason::Missing { .. }))) { tr("需要处理", "Needs attention") }
         else if any(|x| matches!(x, SyncState::Syncing { phase, .. } if *phase != Phase::Checking)) { tr("正在同步", "Syncing") }
         else if any(|x| matches!(x, SyncState::Offline)) { tr("离线", "Offline") }
         else if any(|x| matches!(x, SyncState::Paused { .. })) { tr("已暂停", "Paused") }
@@ -362,6 +362,7 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     let (lead, line): (Option<AnyElement>, Option<String>) = match &f.state {
         // On a phone, a folder only here (another server's, or left by an older build): its notice above offers 上传到云端.
         SyncState::Attention(Reason::LocalOnly) => (Some(dot(color::warning())), Some(tr("只在这台设备上", "Only on this device").into())),
+        SyncState::Attention(Reason::Missing { files }) => (Some(dot(color::warning())), Some(super::missing_line(files.len()))),
         SyncState::Attention(_) => (Some(dot(color::destructive())), Some(tr("出错，需要处理", "Needs attention").into())),
         _ if syncing => (Some(Spinner::new(12.).id(SharedString::from(format!("{id}-spin"))).into_any_element()), Some(format!("{} · {}", tr("同步中", "Syncing"), state_line(f)))),
         SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(pending(state_line(f)))),
@@ -385,6 +386,8 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         if place.is_some() && MIRRORS { items.push((tr("镜像到 Git 仓库…", "Mirror to Git…").into(), Act::Mirror(f.key.clone()))) }
         // a cloud folder put together with this one when sync was turned on, and not the same after all
         if signed_in && place.is_some() && !crate::cloud::sync_first() { items.push((tr("和云端那个分开…", "Separate from the Cloud One…").into(), Act::Ask(super::space::Ask::Separate { key: f.key.clone(), name: f.name.clone() }))) }
+        // what its sync did lately, to send along with a report of trouble
+        items.push((tr("复制同步日志", "Copy Sync Log").into(), Act::CopyLog(f.key.clone())));
     }
     // 同步 (signed out: to signing in) or 取消同步; iOS keeps every folder of the account synced, so neither
     let button = (!crate::cloud::sync_first()).then(|| if synced {

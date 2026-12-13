@@ -359,6 +359,17 @@ impl Cloud {
         if cx.global::<Cloud>().fake { return }
         real!(cx, backend::separate(key, cx));
     }
+    /// A folder's 复制同步日志: the app and service, the folder's state and what its sync remembers
+    /// (paths, never contents), and the sync lines of the log.
+    pub fn sync_log(key: &str, cx: &App) -> String {
+        let c = cx.global::<Cloud>();
+        let f = c.status.folders.iter().find(|f| f.key == key);
+        let mut out = format!("Quiet {} · {} {} · {}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, fdl_core::time::now_ms());
+        if let Some(f) = f { out += &format!("folder: {} ({})\nstate: {:?}\n", f.name, f.key, f.state); }
+        if c.fake || c.off { return out }
+        out += &backend::sync_log(key, cx);
+        out
+    }
     /// Syncs now (one folder, or all).
     pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
     /// Pauses or resumes a first upload or download.
@@ -563,6 +574,11 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k1", "Quiet.md", SyncState::Attention(Reason::TooLarge { files: vec![("videos/demo.mov".into(), 3 << 30)] }), true),
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
             folder("k3", "Archive", SyncState::Off, false),
+        ], elsewhere, ..Default::default() },
+        // a first download that left one file out (12-13: stopped at 744 of 1,460 every time)
+        "missing" => CloudStatus { account, usage, folders: vec![
+            folder("k1", "Quiet.md", SyncState::Attention(Reason::Missing { files: vec![("pictures/IMG_0745.heic".into(), fdl_core::remote::engine::Why::Failed("timed out".into()))] }), true),
+            folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
         ], elsewhere, ..Default::default() },
         "e2ee-several" => {
             let mut s = fake_status("synced");

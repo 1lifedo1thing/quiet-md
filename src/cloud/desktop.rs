@@ -608,6 +608,35 @@ pub fn separate(key: &str, cx: &mut App) {
     changed(cx)
 }
 
+/// 复制同步日志's part from here: the service, what the folder's sync remembers (paths, ids, counts;
+/// never contents) and the last sync lines of the log, the home folder written `~`.
+pub fn sync_log(key: &str, cx: &App) -> String {
+    if !cx.has_global::<Rt>() { return String::new() }
+    let rt = &cx.global::<Rt>().0;
+    let mut out = match &rt.server {
+        Some(s) if rt.home.self_hosted() => format!("server: self-hosted {} ({}, {})\n", s.version, s.storage, s.region),
+        _ if rt.home.self_hosted() => "server: self-hosted\n".to_string(),
+        _ => "server: quiet.md\n".to_string(),
+    };
+    match fdl_core::remote::engine::State::load(&rt.home.state_dir(key)) {
+        Ok(st) => {
+            out += &format!("commit: {}\nfiles: {}\nwriting: {}\nsending: {}\noffline since: {}\n", st.commit.as_deref().map_or("none", |c| &c[..c.len().min(12)]), st.files.len(), st.writing.len(), st.sending.len(), st.offline_since);
+            for (p, m) in &st.missing { out += &format!("missing: {p} · {:?} · tries {} · at {}\n", m.why, m.tries, m.at) }
+            for (p, n) in &st.strikes { out += &format!("failing: {p} · {n} rounds\n") }
+        }
+        Err(e) => out += &format!("state: {e}\n"),
+    }
+    out += "\nlog:\n";
+    let home = dirs::home_dir().map(|h| h.display().to_string()).filter(|h| h.len() > 1);
+    let log = std::fs::read_to_string(crate::logging::path()).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().filter(|l| l.contains("cloud") || l.contains("sync") || l.starts_with("PANIC") || l.contains("start Quiet")).collect();
+    for l in &lines[lines.len().saturating_sub(200)..] {
+        out += &match &home { Some(h) => l.replace(h.as_str(), "~"), None => l.to_string() };
+        out.push('\n');
+    }
+    out
+}
+
 pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { rt.sync_now(key) } }
 /// Shown paused at once, where the progress was (the sync stops within a second, `Runtime::pause`).
 pub fn pause(key: &str, paused: bool, cx: &mut App) {

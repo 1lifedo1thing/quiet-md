@@ -602,6 +602,11 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         }
         // Stopped (the folder renamed or merged, the app quitting): not paused by the person, the link stays on.
         if let Ok((Done::Paused { .. }, _)) = &r { if stop.load(Ordering::SeqCst) { return } paused.store(true, Ordering::SeqCst); let _ = ctx.home.update(|c| if let Some(l) = c.link_mut(&key) { l.paused = true }); }
+        // what moved, and what didn't come (for 复制同步日志)
+        if let Ok((_, o)) = &r && (!o.downloaded.is_empty() || !o.uploaded.is_empty() || !o.missing.is_empty() || !o.conflicts.is_empty()) {
+            log(&format!("cloud: {} synced: {} down, {} up, {} merged, {} conflicts, {} not downloaded", link.path.display(), o.downloaded.len(), o.uploaded.len(), o.merged.len(), o.conflicts.len(), o.missing.len()));
+            for (p, w) in &o.missing { log(&format!("cloud: {} not downloaded: {p} ({w:?})", link.path.display())) }
+        }
         match &r {
             Ok(_) => { failures = 0; blocked = false }
             Err(e) => {

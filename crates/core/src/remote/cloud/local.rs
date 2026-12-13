@@ -1157,7 +1157,7 @@ impl Folder for Gate<'_> {
 
 fn absorb(all: &mut Outcome, o: Outcome) {
     all.uploaded.extend(o.uploaded); all.downloaded.extend(o.downloaded); all.merged.extend(o.merged); all.conflicts.extend(o.conflicts);
-    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped;
+    all.too_large.extend(o.too_large); all.large.extend(o.large); all.skipped = o.skipped; all.missing = o.missing;
     if o.commit.is_some() { all.commit = o.commit }
 }
 
@@ -1636,6 +1636,7 @@ pub fn folder_state(prev: &SyncState, r: &Result<(Done, Outcome)>) -> SyncState 
     match r {
         Ok((Done::Paused { done, total }, _)) => SyncState::Paused { done: *done, total: *total },
         Ok((Done::NeedsChoice, _)) => SyncState::Attention(Reason::FirstChoice),
+        Ok((Done::Synced, o)) if !o.missing.is_empty() => SyncState::Attention(Reason::Missing { files: o.missing.iter().map(|(p, w)| (p.clone(), w.clone())).collect() }),
         Ok((Done::Synced, o)) if !o.too_large.is_empty() => SyncState::Attention(Reason::TooLarge { files: o.too_large.clone() }),
         Ok((Done::Synced, o)) if !o.skipped.is_empty() => SyncState::Attention(Reason::BadNames { files: o.skipped.clone() }),
         Ok((Done::Synced, _)) => SyncState::Synced { at: now() },

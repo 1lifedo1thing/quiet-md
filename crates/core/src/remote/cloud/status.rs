@@ -296,6 +296,9 @@ pub enum Reason {
     TooLarge { files: Vec<(String, u64)> },
     /// Names this system can't write, not downloaded.
     BadNames { files: Vec<String> },
+    /// Files whose download failed (gone from the service, refused here, failing again and again):
+    /// left out, the rest synced; tried again now and then (`engine::State::missing`).
+    Missing { files: Vec<(String, crate::remote::engine::Why)> },
     /// Sign in again.
     SignIn,
     /// Update Quiet.
