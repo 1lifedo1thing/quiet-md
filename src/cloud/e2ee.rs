@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// How long 允许's digits wait for the person before the pairing stops (nothing shared).
 const CONFIRM_WAIT: Duration = Duration::from_secs(180);
 /// New devices asking, looked for this often while signed in with the keys (in front vs behind).
-pub const JOINS_EVERY: Duration = Duration::from_secs(5);
+pub const JOINS_EVERY: Duration = Duration::from_secs(10);
 pub const JOINS_BEHIND: Duration = Duration::from_secs(30);
 /// Minimum gap between focus- or settings-triggered join checks.
 pub const JOINS_FOCUS_GAP: Duration = Duration::from_secs(2);
@@ -495,7 +495,7 @@ mod tests {
         s.last_joins = Some(Instant::now() - JOINS_FOCUS_GAP - Duration::from_millis(50));
         assert!(s.joins_focus_due());
         assert!(!s.joins_due_for(true));
-        // After JOINS_EVERY (5 s) in front: periodic poll fires; behind waits for JOINS_BEHIND (30 s).
+        // After JOINS_EVERY (10 s) in front: periodic poll fires; behind waits for JOINS_BEHIND (30 s).
         s.last_joins = Some(Instant::now() - JOINS_EVERY - Duration::from_millis(50));
         assert!(s.joins_due_for(true));
         assert!(!s.joins_due_for(false));
