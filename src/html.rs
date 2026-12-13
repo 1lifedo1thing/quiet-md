@@ -654,7 +654,7 @@ mod tests {
         let html = |md: &str| to_html(&crate::markdown::parse_file(md, "t", None), &Options { sub_pages: &[], style: crate::themes::active() });
         let h = html("[TOC]\n\n# One\n\n## Two & more\n\ntext\n");
         assert!(!h.contains("[TOC]"), "{h}");
-        assert!(h.contains("padding-left:0em\">One</div>") && h.contains("padding-left:1.5em\">Two &amp; more</div>"), "{h}");
+        assert!(h.contains("padding-inline-start:0em\">One</div>") && h.contains("padding-inline-start:1.5em\">Two &amp; more</div>"), "{h}");
         // nothing to list: the line as it is
         assert!(html("[TOC]\n\ntext\n").contains("[TOC]"));
     }
@@ -664,7 +664,7 @@ mod tests {
     fn toc_lines_print_safely_wherever_they_stand() {
         let html = |md: &str| to_html(&crate::markdown::parse_file(md, "t", None), &Options { sub_pages: &[], style: crate::themes::active() });
         let h = html("[TOC]\n\n# One\n\n[toc]\n\n```\n[TOC]\n```\n");
-        assert_eq!(h.matches("padding-left:0em\">One</div>").count(), 2, "{h}");
+        assert_eq!(h.matches("padding-inline-start:0em\">One</div>").count(), 2, "{h}");
         assert_eq!(h.matches("[TOC]").count(), 1, "{h}");
         let h = html("[TOC]\n\n# a \\<img src=x onerror=alert(1)\\>\n");
         assert!(!h.contains("<img src=x"), "{h}");
