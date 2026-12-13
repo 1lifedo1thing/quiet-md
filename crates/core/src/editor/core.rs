@@ -5655,6 +5655,43 @@ mod tests {
         assert_eq!(c.text_of(code).unwrap().text, "1+2=");
     }
 
+    /// #570: the Chinese `＝`, a second `=`, the title, bold words, a selection typed over, and an `=` that isn't typed.
+    #[test]
+    fn a_sum_is_answered_once_and_only_in_the_text() {
+        let sheet = || { let mut c = doc("<title>T</title><p></p><p><b>3*4</b></p><ul><li></li></ul>"); c.typing.calc = true; c.sel = Selection::caret(Pos::new(id(&c, 1), 0)); c };
+        let text = |c: &Core, b| c.text_of(b).unwrap().text.clone();
+        let mut c = sheet();
+        let p = id(&c, 1);
+        type_like_view(&mut c, "（1＋2）×3＝");
+        assert_eq!(text(&c, p), "（1＋2）×3＝9");
+        type_like_view(&mut c, "=");
+        assert_eq!(text(&c, p), "（1＋2）×3＝9=", "the answer is no sum");
+        assert!(!c.calc_typed("x") && !c.calc_typed(""));
+        // `==` is typed as it is
+        let mut c = sheet();
+        type_like_view(&mut c, "1+2=");
+        c.undo();
+        type_like_view(&mut c, "=");
+        assert_eq!(text(&c, id(&c, 1)), "1+2==");
+        // the title keeps to its words
+        let mut c = sheet();
+        c.sel = Selection::caret(Pos::new(TITLE, 1));
+        type_like_view(&mut c, " 1+2=");
+        assert_eq!(c.doc.title.text, "T 1+2=");
+        // bold goes on into the answer
+        let mut c = sheet();
+        let b = id(&c, 2);
+        c.sel = Selection::caret(Pos::new(b, 3));
+        type_like_view(&mut c, "=");
+        assert_eq!(text(&c, b), "3*4=12");
+        assert!(xml(&c).contains("<b>3*4=12</b>"), "{}", xml(&c));
+        // over a selection
+        c.sel = Selection { anchor: Pos::new(b, 3), head: Pos::new(b, 6) };
+        assert!(!c.calc_typed("="), "a selection is not a caret");
+        type_like_view(&mut c, "=");
+        assert_eq!(text(&c, b), "3*4=12");
+    }
+
     #[test]
     fn typing_options() {
         let text = |c: &Core, n| c.text_of(id(c, n)).unwrap().text.clone();

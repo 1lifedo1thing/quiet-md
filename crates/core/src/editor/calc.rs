@@ -133,4 +133,12 @@ mod tests {
         assert_eq!(answer(&format!("{}1", "√".repeat(5000))), None);
         assert_eq!(answer(&format!("{}1+1{}", "(".repeat(500), ")".repeat(500))), None, "no stack to run out of");
     }
+
+    /// The ends of what is taken: zeros and signs, bare points, long and tiny numbers, other scripts' spaces and digits.
+    #[test]
+    fn sums_at_the_edges() {
+        for (s, want) in [("0*-1", "0"), ("0/5", "0"), (".5+1", "1.5"), ("1.+1", "2"), ("1+2  ", "3"), ("1\u{a0}+\u{a0}2", "3"), ("--2+1", "3"), ("2^-1", "0.5"), ("√√16", "2"), ("√9*2", "6"), ("2*√9", "6"),
+            ("1,234,567+1", "1234568"), ("999999999999999+0", "999999999999999"), ("999999999999999+1", "1e15"), ("1/10000000", "1e-7"), ("7-7.5", "-0.5"), ("（2）*（3）", "6")] { assert_eq!(answer(s).as_deref(), Some(want), "{s}") }
+        for s in ["=", "1+2=", "0/0", "9^9^9", "１+２", "()", "()+1", "1+()", "1,2345+1", ",5+1", ".+1", "\n", "电话 010-1234-5678x"] { assert_eq!(answer(s), None, "{s}") }
+    }
 }
