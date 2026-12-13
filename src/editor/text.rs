@@ -98,6 +98,20 @@ impl TextLayout {
         l.x_for_index(i)
     }
 
+    /// Visual left edge of the inline-object placeholder (`U+FFFC`) at `index`
+    /// in row `r`: `x_in_row` returns the right edge when the slot is RTL.
+    fn inline_x_in_row(&self, r: &Row, index: usize) -> Pixels {
+        let (start, line) = &self.lines[r.hard];
+        let i = index.saturating_sub(*start);
+        let l = &line.unwrapped_layout;
+        if bidi::has_rtl(&line.text)
+            && let Some((xa, _)) = bidi::ranges_for(l, &line.text, r.x0..r.x1, i..i + 3).into_iter().next()
+        {
+            return xa;
+        }
+        self.x_in_row(r, index)
+    }
+
     /// Row `ri` is followed by another row of the same hard line.
     pub fn row_wraps(&self, ri: usize) -> bool {
         matches!((self.rows.get(ri), self.rows.get(ri + 1)), (Some(r), Some(n)) if r.hard == n.hard)
@@ -1222,7 +1236,7 @@ impl Element for RichTextElement {
             let ri = layout.row_for(e.ix);
             let Some(r) = layout.rows.get(ri) else { continue };
             let l = &layout.lines[r.hard].1.unwrapped_layout;
-            let x = layout.x_in_row(r, e.ix) - r.x0 + r.align_dx;
+            let x = layout.inline_x_in_row(r, e.ix) - r.x0 + r.align_dx;
             let base = (lh - l.ascent - l.descent) / 2. + l.ascent;
             let line_top = bounds.top() + r.y + r.base_dy;
             let origin = point(text_origin.x + x, if e.ext.is_some() { line_top } else { line_top + base - px(EQ_MIDDLE * self.spec.size) });
@@ -1698,6 +1712,40 @@ impl RichTextElement {
     }
 }
 
+/// Widen inline-object placeholders and add letter-spacing in visual order
+/// for lines containing RTL scripts (where glyph byte indices are not monotonic).
+fn widen_rtl_runs(src: &LineLayout, ls: Pixels, eqs: &[(usize, f32)]) -> (Vec<ShapedRun>, Pixels) {
+    let all: Vec<(usize, Pixels)> = src.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (g.index, g.position.x)).collect();
+    let mut shifts = vec![px(0.); all.len()];
+    let mut acc = px(0.);
+    let mut cluster_x0: Option<Pixels> = None;
+    for k in 0..all.len() {
+        let (ix, x) = all[k];
+        if cluster_x0.is_none() { cluster_x0 = Some(x); }
+        shifts[k] = acc;
+        if all.get(k + 1).is_none_or(|n| n.0 != ix) {
+            let next_x = all.get(k + 1).map_or(src.width, |n| n.1);
+            let orig_w = (next_x - cluster_x0.unwrap_or(x)).max(px(0.));
+            acc += ls;
+            if let Some(&(_, adv)) = eqs.iter().find(|&&(eix, _)| eix == ix) {
+                acc += px(adv) - orig_w;
+            }
+            cluster_x0 = None;
+        }
+    }
+    let mut k = 0;
+    let runs = src.runs.iter().map(|r| ShapedRun {
+        font_id: r.font_id,
+        glyphs: r.glyphs.iter().map(|g| {
+            let mut g = g.clone();
+            g.position.x += shifts[k];
+            k += 1;
+            g
+        }).collect(),
+    }).collect();
+    (runs, src.width + acc)
+}
+
 /// GPUI has no letter-spacing: shift the glyphs of an unwrapped line the way
 /// CSS does (the spacing goes after every character), widen each equation's
 /// stand-in glyph to the equation's advance, and redo the wrapping on the
@@ -1706,6 +1754,15 @@ impl RichTextElement {
 fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
+    if bidi::has_rtl(&text) {
+        let eq_advs: Vec<(usize, f32)> = eqs.iter().map(|e| (e.ix - start, e.adv)).collect();
+        let (runs, width) = widen_rtl_runs(&src, ls, &eq_advs);
+        let layout = LineLayout { font_size: src.font_size, width, ascent: src.ascent, descent: src.descent, runs, len: src.len };
+        let wraps = line.wrap_boundaries.clone();
+        let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
+        *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps, wrap_width });
+        return;
+    }
     let x_at = |ix: usize| {
         src.runs.iter().flat_map(|r| r.glyphs.iter()).find(|g| g.index >= ix).map_or(src.width, |g| g.position.x)
     };
@@ -2276,6 +2333,27 @@ mod tests {
         assert_eq!(hscroll(px(300.), px(150.), w, px(0.)), px(58.));
         // Shorter text clamps the old offset.
         assert_eq!(hscroll(px(120.), px(120.), w, px(208.)), px(28.));
+    }
+
+    #[test]
+    fn rtl_inline_object_widens_and_places_at_slot_left() {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
+        // "اب \u{fffc} جد": bytes ا(0..2) ب(2..4) ' '(4..5) \u{fffc}(5..8) ' '(8..9) ج(9..11) د(11..13)
+        let text = "اب \u{fffc} جد";
+        let glyphs: Vec<ShapedGlyph> = [(11, 0.), (9, 10.), (8, 20.), (5, 25.), (4, 35.), (2, 40.), (0, 50.)]
+            .iter()
+            .map(|&(index, x)| ShapedGlyph { id: GlyphId(0), position: point(px(x), px(0.)), index, is_emoji: false })
+            .collect();
+        let src = LineLayout { font_size: px(16.), width: px(60.), ascent: px(12.), descent: px(4.), runs: vec![ShapedRun { font_id: FontId(0), glyphs }], len: text.len() };
+        let (runs, width) = super::widen_rtl_runs(&src, px(0.), &[(5, 50.)]);
+        assert_eq!(width, px(100.));
+        let widened = LineLayout { runs, width, ..src };
+        // The placeholder slot now occupies 25..75 (width 50), and glyphs to its right shifted by +40.
+        let xs: Vec<f32> = widened.runs[0].glyphs.iter().map(|g| f32::from(g.position.x)).collect();
+        assert_eq!(xs, [0., 10., 20., 25., 75., 80., 90.]);
+        // ranges_for gives the slot's visual left edge (25), while x_for_index gives its right edge (75).
+        assert_eq!(super::bidi::ranges_for(&widened, text, px(0.)..px(100.), 5..8), [(px(25.), px(75.))]);
+        assert_eq!(super::bidi::x_for_index(&widened, text, px(0.)..px(100.), 5), Some(px(75.)));
     }
 }
 
