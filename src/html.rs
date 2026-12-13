@@ -642,6 +642,17 @@ mod tests {
         assert!(html("[TOC]\n\ntext\n").contains("[TOC]"));
     }
 
+    /// Two `[TOC]` lines list the same headings; one in a code block is the code it is; a heading's markup is never spliced in.
+    #[test]
+    fn toc_lines_print_safely_wherever_they_stand() {
+        let html = |md: &str| to_html(&crate::markdown::parse_file(md, "t", None), &Options { sub_pages: &[], style: crate::themes::active() });
+        let h = html("[TOC]\n\n# One\n\n[toc]\n\n```\n[TOC]\n```\n");
+        assert_eq!(h.matches("padding-left:0em\">One</div>").count(), 2, "{h}");
+        assert_eq!(h.matches("[TOC]").count(), 1, "{h}");
+        let h = html("[TOC]\n\n# a \\<img src=x onerror=alert(1)\\>\n");
+        assert!(!h.contains("<img src=x"), "{h}");
+    }
+
     #[test]
     fn exports_reject_active_data_and_unsafe_links() {
         assert!(data_uri("data:text/html;base64,PHNjcmlwdD4=").is_none());

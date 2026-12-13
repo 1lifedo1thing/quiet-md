@@ -2258,9 +2258,6 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
 
 #[cfg(test)]
 mod tests {
-    /// What a page holds, as typed: an empty paragraph, a row of them, one of
-    /// only spaces, spaces at the start, in the middle and at the end, a line
-    /// break (and a blank line) inside a paragraph.
     /// Typora's `[TOC]` (#709): a line of its own is the page's headings, and is written back as it was.
     #[test]
     fn a_toc_line_is_told_and_kept() {
@@ -2275,6 +2272,31 @@ mod tests {
         assert!(to_markdown(&doc).contains("\n\n[TOC]\n\n"), "{}", to_markdown(&doc));
     }
 
+    /// What is and isn't a `[TOC]` line: spaces and case are let go, other words, marks, kinds of block and sub-blocks are not.
+    #[test]
+    fn a_toc_line_is_a_plain_line_of_its_own() {
+        use super::*;
+        for t in ["[TOC]", "[toc]", "[Toc]", " [TOC] "] { assert!(Block::text(t).is_toc(), "{t}") }
+        for t in ["", "TOC", "[TOC", "[ TOC ]", "[TOC].", "[TOC][TOC]", "[TOC]\n[TOC]", "［TOC］"] { assert!(!Block::text(t).is_toc(), "{t}") }
+        let mut bold = RichText::default();
+        bold.push("[TOC]", Marks { bold: true, ..Default::default() });
+        assert!(!Block::new(BlockKind::Text, bold).is_toc());
+        assert!(!Block::new(BlockKind::Quote, RichText::plain("[TOC]")).is_toc());
+        assert!(!Block::text("[TOC]").with_children(vec![Block::text("x")]).is_toc());
+        // a Quiet document keeps the line too
+        let doc = Document { blocks: vec![Block::text("[TOC]")], ..Default::default() };
+        assert!(crate::docxml::parse(&crate::docxml::serialize(&doc)).unwrap().blocks[0].is_toc());
+        // the first line of a file, the only one, and with Windows line ends
+        for md in ["[TOC]\n", "[TOC]\r\n\r\n# A\r\n"] {
+            let d = parse_file(md, "t", None);
+            assert!(d.blocks[0].is_toc(), "{md:?}");
+            assert_eq!(write_file_with(&d, "", &Options { original: Some(md), ..Default::default() }).text, md);
+        }
+    }
+
+    /// What a page holds, as typed: an empty paragraph, a row of them, one of
+    /// only spaces, spaces at the start, in the middle and at the end, a line
+    /// break (and a blank line) inside a paragraph.
     #[test]
     fn blank_lines_and_spaces_read_back_as_typed() {
         use super::*;
