@@ -754,6 +754,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("标题行", "Hàng tiêu đề"),
     ("标题列", "Cột tiêu đề"),
     ("均分列宽", "Chia đều độ rộng cột"),
+    ("添加标题", "Thêm tiêu đề"),
+    ("编辑标题", "Sửa tiêu đề"),
     ("粘贴或输入链接", "Dán hoặc nhập liên kết"),
     ("输入文本", "Nhập văn bản"),
     ("在文档内查找", "Tìm trong tài liệu"),

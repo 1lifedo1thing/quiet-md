@@ -503,6 +503,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("标题行", "Fila de encabezado"),
     ("标题列", "Columna de encabezado"),
     ("均分列宽", "Igualar ancho de columnas"),
+    ("添加标题", "Añadir título"),
+    ("编辑标题", "Editar título"),
     ("粘贴或输入链接", "Pega o escribe un enlace"),
     ("输入文本", "Escribe texto"),
     ("在文档内查找", "Buscar en el documento"),

@@ -519,6 +519,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("标题行", "Üst bilgi satırı"),
     ("标题列", "Üst bilgi sütunu"),
     ("均分列宽", "Sütunları eşit dağıt"),
+    ("添加标题", "Başlık ekle"),
+    ("编辑标题", "Başlığı düzenle"),
     ("粘贴或输入链接", "Bağlantı yapıştırın veya girin"),
     ("输入文本", "Metin girin"),
     ("在文档内查找", "Belgede bul"),

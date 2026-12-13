@@ -524,6 +524,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("标题行", "Ligne d’en-tête"),
     ("标题列", "Colonne d’en-tête"),
     ("均分列宽", "Répartir uniformément les colonnes"),
+    ("添加标题", "Ajouter un titre"),
+    ("编辑标题", "Modifier le titre"),
     ("粘贴或输入链接", "Collez ou saisissez un lien"),
     ("输入文本", "Saisissez du texte"),
     ("在文档内查找", "Rechercher dans le document"),
