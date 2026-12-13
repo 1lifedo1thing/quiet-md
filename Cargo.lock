@@ -2009,6 +2009,7 @@ dependencies = [
  "js-sys",
  "keyring",
  "keyring-core",
+ "libc",
  "markup5ever_rcdom",
  "miniz_oxide 0.9.1",
  "ml-kem",
