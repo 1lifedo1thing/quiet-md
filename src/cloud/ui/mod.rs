@@ -92,6 +92,8 @@ pub enum Act {
     DeleteAccount,
     /// Sync on or off for a top-level folder (key).
     Toggle(String, bool),
+    /// 设置 › 同步's 云同步 switch (turned off signed in: asked first, `space::Ask::SyncOff`).
+    SyncSwitch(bool),
     /// A library from the cloud into a new folder here (library id, its name): pick where.
     /// Pick where, then bring the cloud folder here (a folder that also has files of its own).
     Download(String, String),
@@ -372,6 +374,7 @@ impl Workspace {
             Act::CancelAdd => Cloud::cancel_add(cx),
             Act::RemoveSignIn(p) => Cloud::remove_sign_in(&p, cx),
             Act::CancelSignIn => Cloud::cancel_sign_in(cx),
+            Act::SyncSwitch(on) => Cloud::set_sync(on, cx),
             Act::SignOut => Cloud::sign_out(cx),
             Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),
             Act::SignOutDevice(id) => Cloud::revoke_session(&id, cx),

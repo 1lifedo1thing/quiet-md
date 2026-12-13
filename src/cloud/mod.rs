@@ -260,7 +260,7 @@ impl Cloud {
     /// Why the last sign-in didn't work (sign-in not set up in this build, cancelled in the browser, offline …).
     pub fn sign_in_error(cx: &App) -> Option<String> { if cx.global::<Cloud>().off { None } else { backend::sign_in_error(cx) } }
     pub fn cancel_sign_in(cx: &mut App) {
-        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.account = AccountState::SignedOut); return }
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| { s.account = AccountState::SignedOut; s.sync_off = true }); return }
         real!(cx, backend::cancel_sign_in(cx));
     }
     /// Forgets the session here; folders stay as they are on disk.
@@ -326,6 +326,15 @@ impl Cloud {
     pub fn revoke_session(id: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.devices.retain(|d| d.id != id)); return }
         real!(cx, backend::revoke_session(id, cx));
+    }
+
+    /// 设置 › 同步's 云同步 switch (`desktop::set_sync`).
+    pub fn set_sync(on: bool, cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.sync_off = !on); return }
+        #[cfg(not(target_family = "wasm"))]
+        real!(cx, desktop::set_sync(on, cx));
+        #[cfg(target_family = "wasm")]
+        let _ = on;
     }
 
     /// Turns sync on (a first upload into a new library named like the folder) or off (files stay).
@@ -538,6 +547,10 @@ fn fake_status(state: &str) -> CloudStatus {
     let elsewhere = vec![Library { id: "lib-x".into(), name: "Work".into(), format: 6, head: None, created: now, updated: now - 3_600_000, bytes: 120 << 20, files: 860 , ..Default::default() }];
     match state {
         "signed-out" => CloudStatus::default(),
+        // 云同步 off (12-14): the page is the switch alone
+        "sync-off" => CloudStatus { sync_off: true, ..Default::default() },
+        // off while signed in (a phone signed out shows its sign-in page instead)
+        "sync-off-in" => { let mut s = fake_status("synced"); s.sync_off = true; for f in &mut s.folders { (f.library, f.state) = (None, SyncState::Off) } s.elsewhere.clear(); s }
         "closed-beta" => CloudStatus { sign_in_error: Some(fdl_core::remote::cloud::api::CLOSED_BETA.into()), ..Default::default() },
         "signing-in" => CloudStatus { account: AccountState::SigningIn, ..Default::default() },
         "syncing" => CloudStatus { account, usage, folders: vec![

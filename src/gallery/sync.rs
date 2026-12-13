@@ -11,7 +11,7 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 28] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求"),
+const STATES: [(&str, &str); 29] = [("sync-off", "云同步关"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求"),
     ("own-setup", "自己的服务器"), ("own-token", "等令牌"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-link", "添加设备"),
     ("own-known", "之前连接过"), ("own-address", "只有地址"), ("own-address-cf", "只有地址·有授权"), ("own-recover", "找回等令牌"), ("own-keep", "部署后存链接"), ("own-gone", "连接断开"), ("own-bad", "认不出链接")];
 

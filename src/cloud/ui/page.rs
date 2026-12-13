@@ -74,7 +74,10 @@ pub fn drive_note(id: &str, on: bool) -> String {
 /// (登录方式, 登录的设备, 云端空间, 导出数据) and 退出登录; or one of those pages (`view.sub`).
 pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, inputs: Option<super::own::Inputs>) -> Div {
     let g = geo();
-    let body = div().w_full().flex().flex_col().gap(px(g.section_gap)).when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
+    // 云同步 on top of the home (12-14); off, the page is the switch alone. Not on the web: it is the cloud.
+    let column = div().w_full().flex().flex_col().gap(px(g.section_gap)).children((!web() && view.sub.is_none()).then(|| sync_switch(s, on)));
+    if s.sync_off && !web() { return column }
+    let body = column.when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
     // A server of one's own: being set up, connected, or the connection gone.
     if super::own::choosing(s) { return body.child(super::own::setup(s, on, inputs)) }
     if let Some(srv) = &s.server {
@@ -105,6 +108,20 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
         },
         AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).child(footer(on)),
     }
+}
+
+/// 云同步 and its switch (12-14), at the head of 设置 › 同步: off, notes are this device's files and nothing else
+/// shows; on, signing in or the account's home under it. Turned off signed in, it asks first (`Ask::SyncOff`).
+pub fn sync_switch(s: &CloudStatus, on: &OnAct) -> Div {
+    let off = s.sync_off;
+    let text = match (off, phone_like()) {
+        (true, false) => tr("笔记只在这台电脑上，是普通文件。", "Your notes stay on this computer as ordinary files."),
+        (true, true) => tr("笔记只在这台设备上，是普通文件。", "Your notes stay on this device as ordinary files."),
+        (false, _) => tr("文件夹在你的所有设备上保持一致。", "Your folders stay the same on all your devices."),
+    };
+    let signed_in = matches!(s.account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
+    let act = if off { Act::SyncSwitch(true) } else if signed_in { Act::Ask(super::space::Ask::SyncOff) } else { Act::SyncSwitch(false) };
+    group("sync-switch", None, vec![crate::settings::row(tr("云同步", "Cloud Sync"), Some(text.into()), crate::settings::switch("sync-switch-on", !off).on_click(send(on, act))).into_any_element()])
 }
 
 /// On top of the home, only when something needs the person: a folder that stopped (why, and what fixes it),
