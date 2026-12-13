@@ -610,7 +610,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("浅色", "Clair"),
     ("深色", "Sombre"),
     ("动画", "Animation"),
-    ("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Sobre : les changements sont instantanés, seul le glissement est animé. Riche : le déploiement, la sélection et le survol sont aussi animés."),
+    ("克制：切换即时，只有拖拽带动画。丰富：侧栏开合、展开收起、选中和悬停也带动画。", "Sobre : les changements sont instantanés, seul le glissement est animé. Riche : l’affichage de la barre latérale, le déploiement, la sélection et le survol sont aussi animés."),
     ("克制", "Sobre"),
     ("丰富", "Riche"),
     ("窗口背景", "Arrière-plan de la fenêtre"),

@@ -1074,7 +1074,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("浅色", "Sáng"),
     ("深色", "Tối"),
     ("动画", "Hiệu ứng động"),
-    ("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Ít: chuyển đổi tức thì, chỉ kéo thả mới có hiệu ứng động. Nhiều: mở rộng/thu gọn, vùng chọn và di chuột cũng có hiệu ứng động."),
+    ("克制：切换即时，只有拖拽带动画。丰富：侧栏开合、展开收起、选中和悬停也带动画。", "Ít: chuyển đổi tức thì, chỉ kéo thả mới có hiệu ứng động. Nhiều: ẩn/hiện thanh bên, mở rộng/thu gọn, vùng chọn và di chuột cũng có hiệu ứng động."),
     ("克制", "Ít"),
     ("丰富", "Nhiều"),
     ("窗口背景", "Nền cửa sổ"),

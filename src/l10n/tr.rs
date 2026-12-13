@@ -605,7 +605,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("浅色", "Açık"),
     ("深色", "Koyu"),
     ("动画", "Animasyon"),
-    ("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Sade: geçişler anlıktır, yalnızca sürükleme animasyonludur. Zengin: genişletme, seçme ve üzerine gelme de animasyonludur."),
+    ("克制：切换即时，只有拖拽带动画。丰富：侧栏开合、展开收起、选中和悬停也带动画。", "Sade: geçişler anlıktır, yalnızca sürükleme animasyonludur. Zengin: kenar çubuğunu açıp kapatma, genişletme, seçme ve üzerine gelme de animasyonludur."),
     ("克制", "Sade"),
     ("丰富", "Zengin"),
     ("窗口背景", "Pencere arka planı"),
