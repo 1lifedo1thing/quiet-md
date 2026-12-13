@@ -52,8 +52,12 @@ pub fn init(cx: &mut App) {
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
-                // new devices asking to be let in (允许), every half minute while this one has the keys
-                if let Some(rt) = the(cx) && rt.e2ee.on() && rt.e2ee.last_joins.is_none_or(|t| t.elapsed() >= super::e2ee::JOINS_EVERY) && let Some(w) = rt.e2ee_with() {
+                // re-ask automatically if a pairing request expired, was refused, or hit a transient error
+                if let Some(rt) = the(cx) && rt.e2ee.due_reask() && let Some(w) = rt.e2ee_with() {
+                    rt.e2ee.start(super::e2ee::Start::Ask, w);
+                }
+                // new devices asking to be let in (允许), every 5 s in front (30 s behind) while this one has the keys
+                if let Some(rt) = the(cx) && rt.e2ee.joins_due() && let Some(w) = rt.e2ee_with() {
                     rt.e2ee.last_joins = Some(std::time::Instant::now());
                     super::e2ee::look_for_joins(w);
                 }
@@ -567,7 +571,24 @@ pub fn pause(key: &str, paused: bool, cx: &mut App) {
 }
 pub fn saved(file: &Path, cx: &mut App) { if let Some(rt) = the(cx) { rt.saved(file) } }
 pub fn watched(file: &Path, cx: &mut App) -> bool { the(cx).is_some_and(|rt| rt.watched(file)) }
-pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_on_focus(); rt.refresh_account(false) } }
+pub fn focused(cx: &mut App) {
+    if let Some(rt) = the(cx) {
+        rt.pull_on_focus();
+        rt.refresh_account(false);
+        if rt.e2ee.joins_focus_due() && let Some(w) = rt.e2ee_with() {
+            rt.e2ee.last_joins = Some(std::time::Instant::now());
+            super::e2ee::look_for_joins(w);
+        }
+    }
+}
+
+/// Checks for new devices asking to join right now (debounced by `JOINS_FOCUS_GAP`).
+pub fn check_joins(cx: &mut App) {
+    if let Some(rt) = the(cx) && rt.e2ee.joins_focus_due() && let Some(w) = rt.e2ee_with() {
+        rt.e2ee.last_joins = Some(std::time::Instant::now());
+        super::e2ee::look_for_joins(w);
+    }
+}
 
 /// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in
 /// the sidebar at once, linked, and its first sync downloads it (retried like any sync), the sidebar's
