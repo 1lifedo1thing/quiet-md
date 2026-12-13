@@ -860,6 +860,12 @@ mod tests {
         for v in [Cond::NO_DAYS, "a", "-3", "99999"] { assert!(!n(Next7, v, today()).0, "{v}") }
         assert_eq!([ms(2026, 11, 9), ms(2026, 11, 10)].map(|d| n(Past7, "2026-01-02", d).1), [false, true]);
         assert_eq!(n(Past30, "14", ms(2026, 10, 18)), (true, true));
+        // the most days taken, and a number only for the two choices that ask for one
+        assert_eq!(n(Past7, "65535", ms(1900, 1, 1)), (true, true));
+        for v in ["65536", "14 天", "１４"] { assert!(!n(Past7, v, today()).0, "{v}") }
+        assert_eq!(n(Past7, "007", ms(2026, 11, 10)), (true, true));
+        assert_eq!([Today, Past30, ThisWeek, Exact].map(|date| Cond { field: DUE, op: Is, value: "14".into(), date }.days().is_some()), [false; 4]);
+        assert_eq!(Cond { field: DUE, op: Is, value: "  ".into(), date: Past7 }.days(), None);
         // months wrap the year
         let jan = ms(2027, 1, 15);
         let at = |date: DateRef, d: i64, today: i64| { let mut r = Record::default(); r.set(DUE, Value::Date(d)); matches(&b, t, &r, &Cond { field: DUE, op: Is, value: String::new(), date }, today) };
