@@ -100,7 +100,9 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 [lints]
 workspace = true
 
-# Words in Chinese and Japanese (editor::core::word_at), with ICU's dictionaries, as Android's
+# Words in Chinese and Japanese (editor::core::word_at), with ICU's Chinese–Japanese dictionary, as Android's
 # BreakIterator finds them; gpui carries the crate already, for line breaks. Not on the web.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# A provider over icu_segmenter's compiled data without the Southeast Asian dictionaries (core.rs `CjDictionary`).
+icu_provider = { version = "2.4.0", default-features = false }
