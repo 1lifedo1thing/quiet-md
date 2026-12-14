@@ -692,6 +692,8 @@ impl Workspace {
         }
         rows.push(item("ph-move", "folder-input", crate::settings::text("移动到")).on_click(done(|w, id, window, cx| w.open_move(vec![id.to_string()], window, cx), &e.id)).into_any_element());
         rows.push(item("ph-rename", "pen-line", crate::settings::text("重命名")).on_click(done(|w, id, window, cx| w.start_rename(id, window, cx), &e.id)).into_any_element());
+        // 文件夹级排序, as a folder's row menu has it
+        if folder { rows.push(item("ph-sort", "sort-down", crate::settings::text("排序")).on_click(done(|w, id, _, cx| w.open_folder_sort(id, cx), &e.id)).into_any_element()); }
         rows.push(MenuSeparator::new().into_any_element());
         rows.push(item("ph-del", "bin", crate::settings::text("删除")).destructive(true).on_click(done(|w, id, _, cx| w.ask_delete(id, cx), &e.id)).into_any_element());
         let menu_h = rows.len() as f32 * crate::design::T.tool_h + 16.;

@@ -2750,6 +2750,7 @@ impl Render for Workspace {
         row_menu.extend(self.render_cloud_pop(cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
+        let sort_sheet = self.folder_sort_sheet(window, cx);
         let resize = (self.sidebar_open && !drawer && slide.is_none()).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(window, cx);
@@ -3090,6 +3091,7 @@ impl Render for Workspace {
             .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
             .children(row_menu)
             .children(phone_held)
+            .children(sort_sheet)
             .children(doc_menu)
             .children(mode_menu)
             .children(tab_menu)
