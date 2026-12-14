@@ -21,6 +21,8 @@ mod changelog;
 mod releases;
 mod guides;
 mod clipboard;
+#[cfg(not(target_family = "wasm"))]
+mod hotpatch;
 mod cloud;
 #[cfg(feature = "devtools")]
 mod devtools;
@@ -345,6 +347,7 @@ fn main() {
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
+    hotpatch::start();
     // the design system's 组件库 panel alone: no library, no main window (src/gallery)
     if gallery::wanted() { return gallery::run(); }
     let scripted = devtools::scripted();
@@ -421,6 +424,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_app_icon();
         init_app(cx);
+        hotpatch::watch(cx);
         // The settings may have been read before the system could take the long-press items.
         home_shortcuts::install();
         #[cfg(target_os = "android")]

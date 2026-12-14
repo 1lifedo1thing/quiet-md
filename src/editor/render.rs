@@ -2222,7 +2222,11 @@ fn block_probe(b: &Block, ghost: bool) -> Option<AnyElement> {
 }
 
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::hotpatch::call(|| self.render_whole(window, cx)) }
+}
+
+impl Editor {
+    fn render_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t0 = web_time::Instant::now();
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
