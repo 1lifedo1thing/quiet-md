@@ -21,7 +21,6 @@ mod changelog;
 mod releases;
 mod guides;
 mod clipboard;
-#[cfg(not(target_family = "wasm"))]
 mod hotpatch;
 mod cloud;
 #[cfg(feature = "devtools")]
