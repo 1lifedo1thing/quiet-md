@@ -785,7 +785,10 @@ impl Workspace {
                     if let Some(ed) = this.editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
                     crate::update::check_if_stale(cx); crate::usage::opened(); crate::cloud::Cloud::focused(cx); cx.notify();
                 }
-                else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() { this.flush(cx); } }
+                else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() {
+                    // (a computer's window comes back to the cell being edited, which its blur keeps; a phone's app may not come back)
+                    if cfg!(any(target_os = "ios", target_os = "android")) { this.flush(cx); } else { this.flush_in_use(cx); }
+                } }
             }),
             cx.subscribe_in(&search, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 match ev {
@@ -1909,7 +1912,7 @@ impl Workspace {
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             Self::tree_writes_landed(&this, cx).await;
-            let _ = this.update(cx, |w, cx| w.flush(cx));
+            let _ = this.update(cx, |w, cx| w.flush_in_use(cx));
         }));
         cx.notify();
     }
@@ -1960,7 +1963,7 @@ impl Workspace {
         if !self.unsaved { self.follow_moved_links(cx); }
         if self.store.kind(&id) == crate::store::DocKind::Table { return true }
         if self.unsaved {
-            self.flush(cx);
+            self.flush_in_use(cx);
             return true
         }
         // A 画板 in the middle of a drag or a text: its file is looked at again once it ends.
@@ -2035,9 +2038,16 @@ impl Workspace {
     /// that failed: the changes stay pending (a later save retries them) and
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
-        self.save_task = None;
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        self.flush_in_use(cx)
+    }
+
+    /// `flush` under someone still at work in the page (the autosave, a round of sync): a cell being
+    /// edited stays open and is kept when it is done, never shut halfway through a word.
+    pub(crate) fn flush_in_use(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_task = None;
+        if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.save_table_notes(cx)); }
         crate::table::flush_all(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
