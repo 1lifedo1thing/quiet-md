@@ -4082,4 +4082,36 @@ mod html_blocks {
         let kinds = |bs: &[Block]| bs.iter().map(|b| (b.kind.clone(), b.text.text.clone())).collect::<Vec<_>>();
         assert_eq!(kinds(&crate::docxml::parse(&xml).unwrap().blocks), kinds(&doc.blocks));
     }
+
+    #[test]
+    fn chinese_bold_in_markdown_edits_and_round_trips() {
+        use crate::editor::core::{Core, Pos, Selection};
+        // Typing `**中文**` and `**中文**，`
+        let mut c = Core::new(parse_file("", "t", None));
+        let b = c.doc.blocks[0].id;
+        c.sel = Selection::caret(Pos::new(b, 0));
+        for ch in "**中文**，".chars() {
+            c.insert_text(&ch.to_string());
+            c.markdown_inline_shortcut();
+        }
+        let t = c.text_of(b).unwrap();
+        assert_eq!(t.text, "中文，");
+        assert!(t.marks_at(1).bold && !t.marks_at(t.len()).bold, "{:?}", t.runs);
+        let saved = write_file(&c.doc, "", None);
+        assert_eq!(saved, "**中文**，\n");
+        let back = parse_file(&saved, "t", None);
+        assert_eq!(back.blocks[0].text.text, "中文，");
+        assert!(back.blocks[0].text.marks_at(1).bold && !back.blocks[0].text.marks_at(back.blocks[0].text.len()).bold);
+
+        // ⌘B (`toggle_mark`) on Chinese + ASCII in a .md document
+        let mut c = Core::new(parse_file("普通中文123abc", "t", None));
+        let b = c.doc.blocks[0].id;
+        c.sel = Selection { anchor: Pos::new(b, "普通".len()), head: Pos::new(b, "普通中文123abc".len()) };
+        c.toggle_mark(|m| m.bold, |m, v| m.bold = v);
+        let saved = write_file(&c.doc, "", None);
+        assert_eq!(saved, "普通**中文123abc**\n");
+        let back = parse_file(&saved, "t", None);
+        assert_eq!(back.blocks[0].text.text, "普通中文123abc");
+        assert!(!back.blocks[0].text.marks_at("普通".len()).bold && back.blocks[0].text.marks_at(back.blocks[0].text.len()).bold);
+    }
 }
