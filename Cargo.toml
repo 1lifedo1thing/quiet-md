@@ -246,6 +246,14 @@ opt-level = 3
 codegen-units = 16
 incremental = false
 
+# Plain `cargo build` / `cargo test`: line tables only (backtraces keep file and line), dependencies without debug
+# info — a dev target about half the size (agent-im measured 7.8G → 4.4G). Put `debug = true` back to step through.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # scripts/hot.sh (`dx serve --hot-patch`, src/hotpatch.rs): from dev, not release, so nothing is internalized by LTO and a
 # patch can link against every symbol of the running build; no debug info; dependencies at full speed.
 [profile.hot]
