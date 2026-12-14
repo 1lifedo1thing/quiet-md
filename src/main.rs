@@ -123,6 +123,7 @@ mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
+mod restore;
 mod templates;
 mod l10n;
 mod themes;

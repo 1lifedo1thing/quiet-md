@@ -788,6 +788,35 @@ impl Editor {
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
     }
 
+    /// Where the caret is, to be written down (src/restore.rs): the anchor's and the head's
+    /// selectable stop and offset in it. `None` in a 画板 or a 数据表 file, which have none.
+    pub fn caret_place(&self) -> Option<[u32; 4]> {
+        if self.board_file || self.table_file { return None }
+        let units = self.core.units();
+        let ix = |b| units.iter().position(|u| u.id == b).map(|i| i as u32);
+        let s = self.core.sel;
+        Some([ix(s.anchor.block)?, s.anchor.offset as u32, ix(s.head.block)?, s.head.offset as u32])
+    }
+
+    /// The caret back where `caret_place` found it, as the page opens; nothing when the page has
+    /// changed so that it no longer fits (fewer stops, or the two ends now in different tables).
+    /// The page isn't scrolled to it: the 阅读位置 says where the page is.
+    pub fn put_caret(&mut self, at: [u32; 4]) {
+        if self.board_file || self.table_file { return }
+        let units = self.core.units();
+        let pos = |u: u32, off: u32| -> Option<(Pos, Option<BlockId>)> {
+            let u = units.get(u as usize)?;
+            if self.core.is_hidden(u.id) { return None }
+            let off = match self.core.text_of(u.id) {
+                Some(t) if u.text => { let mut o = (off as usize).min(t.text.len()); while !t.text.is_char_boundary(o) { o -= 1 } o }
+                _ => 0,
+            };
+            Some((Pos::new(u.id, off), u.scope))
+        };
+        let (Some((anchor, a)), Some((head, h))) = (pos(at[0], at[1]), pos(at[2], at[3])) else { return };
+        self.core.sel = if a == h { Selection { anchor, head } } else { Selection::caret(head) };
+    }
+
     pub fn restart_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.caret_visible = true;
         // Screenshot comparisons need a steady caret.

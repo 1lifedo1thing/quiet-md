@@ -636,6 +636,9 @@ pub struct Workspace {
     pub(crate) save_task: Option<Task<()>>,
     /// Writes 最近打开 and 阅读位置 once switching documents stops (#324).
     view_state_task: Option<Task<()>>,
+    /// 原位恢复 (restore.rs): the place in front as last seen, and its write waiting for it to stand still.
+    pub(crate) place_seen: Option<u64>,
+    pub(crate) place_task: Option<Task<()>>,
     /// When the oldest edit not yet on disk was made: a save waits for a
     /// pause in typing, but never longer than `SAVE_MAX_DELAY` after it.
     pub(crate) dirty_since: Option<Instant>,
@@ -813,7 +816,7 @@ impl Workspace {
             // go through `save_before` and ask when the save fails.
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
-                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs();
+                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs(); this.save_place(cx);
                 // A rename or move still on its way is made before the app goes.
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
                 if !this.store.file_task_busy() && !this.flush(cx) && let Some(ed) = &this.editor
@@ -829,7 +832,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
-                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state();
+                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state(); w.save_place(cx);
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); }
                 saved
@@ -975,6 +978,8 @@ impl Workspace {
             focus: cx.focus_handle(),
             save_task: None,
             view_state_task: None,
+            place_seen: None,
+            place_task: None,
             dirty_since: None,
             unsaved: false,
             after_save: None,
@@ -1010,9 +1015,11 @@ impl Workspace {
     /// visitors see the whole notebook first.
     fn open_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // iOS starts on a top-level folder's page (`start_top`, picked as the window draws: its folders may still be coming).
+        // the sidebar's folders as they were left (restore.rs); a first launch's are unfolded below
+        let tree = !crate::cloud::sync_first() && self.restore_tree();
         if crate::settings::prefs().start_folder || cfg!(target_family = "wasm") || crate::cloud::sync_first() { self.view = View::Default; return }
         // the tabs and panes the window had when it closed (tabs.rs)
-        if self.restore_tabs(window, cx) { return }
+        if self.restore_tabs(!tree, window, cx) { return }
         // Nothing read yet (a first launch, the guides all at `opened == 0`): the default folder's
         // first document in the sidebar's order — the 欢迎使用 guide — opened and picked out in
         // the tree; else the document read last.
@@ -1020,8 +1027,8 @@ impl Workspace {
             .or_else(|| self.default_folder().and_then(|row| self.level_entries(Some(&row)).iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone())))
             .or_else(|| self.entries.iter().find(|e| e.meta.folder.is_none()).map(|e| e.id.clone()));
         match id {
-            // The tree isn't kept between launches: the window starts with the way to its page unfolded.
-            Some(id) => { self.reveal_in_tree(&id); self.open(&id, window, cx); }
+            // The tree as it was left, else the way to its page unfolded.
+            Some(id) => { if !tree { self.reveal_in_tree(&id); } self.open(&id, window, cx); }
             None => self.view = View::Default,
         }
     }
@@ -1357,7 +1364,8 @@ impl Workspace {
         }
         // 阅读位置: back to where this document was left, on its first frame.
         let top = self.store.scroll_top(id);
-        editor.update(cx, |e, _| e.restore_top = top);
+        let caret = self.saved_caret(id);
+        editor.update(cx, |e, _| { e.restore_top = top; if let Some(c) = caret { e.put_caret(c) } });
         self.editor_sub = Some(cx.subscribe_in(&editor, window, |this, ed, ev: &EditorEvent, window, cx| match ev {
             // a tab behind (tabs.rs): only what touches the library is the window's
             EditorEvent::LibraryChanged | EditorEvent::NoteSaved(_) => this.library_event(ev, cx),
@@ -2653,6 +2661,7 @@ impl Render for Workspace {
         // with no folder open, the empty state. There is no page above the top-level folders.
         self.settle_default(cx);
         self.note_shown(cx);
+        self.note_place(cx);
         crate::design::menu::set_viewport(window);
         self.sync_note_rows();
         self.phone_tick(window);
